@@ -1,0 +1,18 @@
+# .NET
+bin/
+obj/
+*.user
+.vs/
+TestResults/
+# Local data and secrets
+*.db
+*.db-shm
+*.db-wal
+.env
+backend/backups/
+# Unreal Engine (for the future game/ project)
+game/**/Binaries/
+game/**/Intermediate/
+game/**/Saved/
+game/**/DerivedDataCache/
+game/**/.vs/

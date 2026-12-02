@@ -1,0 +1,36 @@
+# Backend + PostgreSQL. Secrets come from backend/.env (copy .env.example).
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ashkarrow
+      POSTGRES_USER: ashkarrow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ashkarrow -d ashkarrow"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    ports:
+      - "127.0.0.1:5432:5432"   # local only; remove in production if not needed
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ConnectionStrings__Game: "Host=db;Database=ashkarrow;Username=ashkarrow;Password=${POSTGRES_PASSWORD}"
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:?set JWT_SIGNING_KEY in .env}
+      GameServer__ApiKeys__0__Name: ${GAME_SERVER_NAME:-server-01}
+      GameServer__ApiKeys__0__Key: ${GAME_SERVER_KEY:?set GAME_SERVER_KEY in .env}
+      Bootstrap__OwnerAccountId: ${BOOTSTRAP_OWNER_ACCOUNT_ID:-}
+    ports:
+      - "8080:8080"
+
+volumes:
+  pgdata:
