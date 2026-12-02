@@ -1,0 +1,119 @@
+using Godot;
+
+namespace Ashkarrow.Net;
+
+/// <summary>
+/// Single RPC endpoint present at the same path on every peer. Client→server calls are forwarded to
+/// <see cref="ServerGame"/> (only on the authoritative server); server→client calls go to <see cref="ClientGame"/>.
+/// All RPCs allow local calls so the host (listen server) works exactly like a remote client.
+/// </summary>
+public partial class GameNet : Node
+{
+    public const int Port = 7777;
+    public ServerGame? Server { get; set; }
+    public ClientGame? Client { get; set; }
+
+    int Sender()
+    {
+        var s = Multiplayer.GetRemoteSenderId();
+        return s == 0 ? Multiplayer.GetUniqueId() : s;
+    }
+
+    // ---------------------------------------------------------------- client → server
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void Hello(string token) => Server?.OnHello(Sender(), token);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
+    public void Move(Vector3 pos, float yaw, float pitch, int flags) => Server?.OnMove(Sender(), pos, yaw, pitch, flags);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void Fire(Vector3 origin, Vector3 dir) => Server?.OnFire(Sender(), origin, dir);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void Reload() => Server?.OnReload(Sender());
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void UseItem(string itemId) => Server?.OnUseItem(Sender(), itemId);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void Equip(string itemId) => Server?.OnEquip(Sender(), itemId);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void OpenContainer(string containerId) => Server?.OnOpenContainer(Sender(), containerId);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void TakeItem(string containerId, string itemId) => Server?.OnTake(Sender(), containerId, itemId);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void PutItem(string containerId, string itemId) => Server?.OnPut(Sender(), containerId, itemId);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void RequestRespawn() => Server?.OnRespawn(Sender());
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void Chat(string text) => Server?.OnChat(Sender(), text);
+
+    // ---------------------------------------------------------------- server → client
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Welcome(string json) => Client?.OnWelcome(json);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Rejected(string reason) => Client?.OnRejected(reason);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void PlayerInfo(int peer, string name) => Client?.OnPlayerInfo(peer, name);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void PlayerLeft(int peer) => Client?.OnPlayerLeft(peer);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
+    public void Players(int[] ids, float[] data) => Client?.OnPlayers(ids, data);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
+    public void Zombies(int[] ids, float[] data) => Client?.OnZombies(ids, data);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void PrivateState(string json) => Client?.OnPrivateState(json);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Inventory(string json) => Client?.OnInventory(json);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void ContainerContents(string json) => Client?.OnContainer(json);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void LootState(string containerId, bool hasItems) => Client?.OnLootState(containerId, hasItems);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void CorpseAdded(string containerId, Vector3 pos, string name) => Client?.OnCorpseAdded(containerId, pos, name);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void CorpseRemoved(string containerId) => Client?.OnCorpseRemoved(containerId);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Unreliable)]
+    public void Effect(int kind, Vector3 a, Vector3 b) => Client?.OnEffect(kind, a, b);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Hurt(float amount, Vector3 from) => Client?.OnHurt(amount, from);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Died(string cause) => Client?.OnDied(cause);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Respawned(Vector3 pos) => Client?.OnRespawned(pos);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Notice(string text) => Client?.OnNotice(text);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Clock(float hour, string weather) => Client?.OnClock(hour, weather);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Correct(Vector3 pos) => Client?.OnCorrect(pos);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void ChatMessage(string from, string text) => Client?.OnChat(from, text);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Kicked(string reason) => Client?.OnRejected(reason);
+}

@@ -1,57 +1,58 @@
-# ASHKARROW
+﻿# ASHKARROW
 
-Jogo multiplayer de sobrevivência em mundo aberto (PvP/PvE, construção e invasão de bases), com servidores dedicados autoritativos e totalmente configuráveis.
+Jogo multiplayer de sobrevivÃªncia em mundo aberto (PvP/PvE, construÃ§Ã£o e invasÃ£o de bases), com servidores dedicados autoritativos e totalmente configurÃ¡veis.
 
 ## Estado atual (honesto)
 
 | Parte | Estado |
 |---|---|
-| **Backend autoritativo** (`backend/`) | **Funcional e testado.** 46 testes de integração passando em SQLite e em PostgreSQL 17 real. Imagem Docker de produção validada. |
-| **Cliente / servidor dedicado UE5** (`game/`) | **Não iniciado.** Unreal Engine 5 ainda não está instalado nesta máquina. Ver [game/README.md](game/README.md). |
+| **Backend autoritativo** (`backend/`) | **Funcional e testado.** 47 testes de integraÃ§Ã£o passando em SQLite e em PostgreSQL 17 real. Imagem Docker de produÃ§Ã£o validada. |
+| **Jogo â€” cliente e servidor** (`game/`, Godot 4 .NET) | **ProtÃ³tipo jogÃ¡vel.** Login, partida local/multiplayer, mapa com regiÃµes, dia/noite e chuva, loot, inventÃ¡rio, sobrevivÃªncia, combate, infectados, morte e renascimento â€” tudo ligado ao backend. Visual ainda provisÃ³rio (formas geomÃ©tricas). Ver [game/README.md](game/README.md). |
 
-Nada do lado visual (mapa, personagem, HUD, veículos dirigíveis, zumbis, efeitos) existe ainda. O que existe é a camada que o servidor de jogo UE5 vai usar para tudo que precisa ser persistente e à prova de trapaça.
+**Para jogar:** `powershell -ExecutionPolicy Bypass -File run-local.ps1` na raiz do repositÃ³rio.
 
-### O que o backend já faz (validado por testes)
+### O que o backend jÃ¡ faz (validado por testes)
 
-- **Contas e autenticação**: cadastro/login com senha em hash (PBKDF2), tokens JWT com expiração, limite de tentativas por IP.
-- **Primeiro administrador** definido por configuração segura (ID da conta em variável de ambiente), sem credenciais no código. Ver [docs/PRIMEIRO_ADMIN.md](docs/PRIMEIRO_ADMIN.md).
-- **Hierarquia Owner > Administrador > Moderador > Suporte > Jogador**, com permissões configuráveis por cargo e regra de patente (ninguém age sobre cargo igual ou superior). Rebaixamentos e banimentos valem na hora, mesmo com token antigo.
-- **Painel administrativo (API)**: jogadores online/offline, teleporte, reviver, curar, espectar, invisível/invencível, expulsar, banir (temporário/permanente), dinheiro, itens, inventário, histórico de punições; veículos (criar, dono, reparar, abastecer, teleportar, excluir, localizar); bases (criar qualquer nível, dono, posição, resistência, senha, reparar, excluir, proteção, histórico de invasões); configurações gerais.
-- **Log de auditoria** de toda ação administrativa: responsável, horário, jogador afetado, valor antes/depois.
-- **Personagem persistente**: vida, fome, sede, energia, estamina, temperatura, sangramento, infecção, fraturas, posição.
-- **Morte**: todo o equipamento fica no corpo, saqueável por outros jogadores; o corpo some após o tempo configurado.
-- **Inventário sem duplicação**: toda operação tem ID único (repetir a chamada não aplica duas vezes) e controle de versão (duas operações simultâneas sobre o mesmo item: só uma vence). Peso e espaços validados no servidor.
-- **Loot** com 5 raridades, tabelas por nível de perigo da região, multiplicador configurável e reaparecimento que não duplica com reinícios.
-- **Bases de 5 níveis** com HP, C4 por estrutura, capacidade de membros, custos — tudo editável pelo admin. Upgrade de nível sem reconstruir. Senhas em portas/cofres com bloqueio após tentativas erradas. Manutenção periódica com decaimento e remoção de bases abandonadas.
-- **Raid**: dano por estrutura individual (C4 exato por nível, conforme a tabela do projeto), horários de raid, proteção de novos jogadores, proteção offline opcional, alarmes, histórico de danos com autor, bloqueio de reparo logo após dano, cofre destruído vira saqueável.
-- **Veículos**: os 8 tipos com atributos próprios, chaves (trocadas ao mudar de dono), trancamento, combustível, peças com dano individual (motor, bateria, 4 pneus, carroceria, faróis), reparo consumindo itens reais, persistência.
-- **Economia virtual**: carteira e banco, comerciantes com preços configuráveis, transferências entre jogadores, recompensas, histórico de transações.
-- **Anti-trapaça**: servidor dedicado autenticado por chave; detecção de velocidade/teleporte impossível; combustível e vida de peças só aumentam via ações que consomem itens.
-- **Backup e restauração** do PostgreSQL por script (testados).
+- **Contas e autenticaÃ§Ã£o**: cadastro/login com senha em hash (PBKDF2), tokens JWT com expiraÃ§Ã£o, limite de tentativas por IP.
+- **Primeiro administrador** definido por configuraÃ§Ã£o segura (ID da conta em variÃ¡vel de ambiente), sem credenciais no cÃ³digo. Ver [docs/PRIMEIRO_ADMIN.md](docs/PRIMEIRO_ADMIN.md).
+- **Hierarquia Owner > Administrador > Moderador > Suporte > Jogador**, com permissÃµes configurÃ¡veis por cargo e regra de patente (ninguÃ©m age sobre cargo igual ou superior). Rebaixamentos e banimentos valem na hora, mesmo com token antigo.
+- **Painel administrativo (API)**: jogadores online/offline, teleporte, reviver, curar, espectar, invisÃ­vel/invencÃ­vel, expulsar, banir (temporÃ¡rio/permanente), dinheiro, itens, inventÃ¡rio, histÃ³rico de puniÃ§Ãµes; veÃ­culos (criar, dono, reparar, abastecer, teleportar, excluir, localizar); bases (criar qualquer nÃ­vel, dono, posiÃ§Ã£o, resistÃªncia, senha, reparar, excluir, proteÃ§Ã£o, histÃ³rico de invasÃµes); configuraÃ§Ãµes gerais.
+- **Log de auditoria** de toda aÃ§Ã£o administrativa: responsÃ¡vel, horÃ¡rio, jogador afetado, valor antes/depois.
+- **Personagem persistente**: vida, fome, sede, energia, estamina, temperatura, sangramento, infecÃ§Ã£o, fraturas, posiÃ§Ã£o.
+- **Morte**: todo o equipamento fica no corpo, saqueÃ¡vel por outros jogadores; o corpo some apÃ³s o tempo configurado.
+- **InventÃ¡rio sem duplicaÃ§Ã£o**: toda operaÃ§Ã£o tem ID Ãºnico (repetir a chamada nÃ£o aplica duas vezes) e controle de versÃ£o (duas operaÃ§Ãµes simultÃ¢neas sobre o mesmo item: sÃ³ uma vence). Peso e espaÃ§os validados no servidor.
+- **Loot** com 5 raridades, tabelas por nÃ­vel de perigo da regiÃ£o, multiplicador configurÃ¡vel e reaparecimento que nÃ£o duplica com reinÃ­cios.
+- **Bases de 5 nÃ­veis** com HP, C4 por estrutura, capacidade de membros, custos â€” tudo editÃ¡vel pelo admin. Upgrade de nÃ­vel sem reconstruir. Senhas em portas/cofres com bloqueio apÃ³s tentativas erradas. ManutenÃ§Ã£o periÃ³dica com decaimento e remoÃ§Ã£o de bases abandonadas.
+- **Raid**: dano por estrutura individual (C4 exato por nÃ­vel, conforme a tabela do projeto), horÃ¡rios de raid, proteÃ§Ã£o de novos jogadores, proteÃ§Ã£o offline opcional, alarmes, histÃ³rico de danos com autor, bloqueio de reparo logo apÃ³s dano, cofre destruÃ­do vira saqueÃ¡vel.
+- **VeÃ­culos**: os 8 tipos com atributos prÃ³prios, chaves (trocadas ao mudar de dono), trancamento, combustÃ­vel, peÃ§as com dano individual (motor, bateria, 4 pneus, carroceria, farÃ³is), reparo consumindo itens reais, persistÃªncia.
+- **Economia virtual**: carteira e banco, comerciantes com preÃ§os configurÃ¡veis, transferÃªncias entre jogadores, recompensas, histÃ³rico de transaÃ§Ãµes.
+- **Anti-trapaÃ§a**: servidor dedicado autenticado por chave; detecÃ§Ã£o de velocidade/teleporte impossÃ­vel; combustÃ­vel e vida de peÃ§as sÃ³ aumentam via aÃ§Ãµes que consomem itens.
+- **Backup e restauraÃ§Ã£o** do PostgreSQL por script (testados).
 
 ## Estrutura
 
 ```
 backend/            API autoritativa (.NET 10, ASP.NET Core, EF Core, PostgreSQL)
-  src/Ashkarrow.Api/   código
-  tests/Ashkarrow.Tests/ testes de integração (API real + banco real)
-  scripts/            backup, restauração, geração de segredos
+  src/Ashkarrow.Api/   cÃ³digo
+  tests/Ashkarrow.Tests/ testes de integraÃ§Ã£o (API real + banco real)
+  scripts/            backup, restauraÃ§Ã£o, geraÃ§Ã£o de segredos
   docker-compose.yml  PostgreSQL + API
-docs/               documentação
-game/               (futuro) projeto Unreal Engine 5
+docs/               documentaÃ§Ã£o
+game/               jogo em Godot 4 (.NET): cliente, host local e servidor dedicado
+run-local.ps1       sobe backend + jogo para testes locais
 ```
 
-## Documentação
+## DocumentaÃ§Ã£o
 
 - [Arquitetura](docs/ARQUITETURA.md)
-- [Instalação e operação](docs/INSTALACAO.md)
+- [InstalaÃ§Ã£o e operaÃ§Ã£o](docs/INSTALACAO.md)
 - [Cadastro do primeiro administrador](docs/PRIMEIRO_ADMIN.md)
-- [Configuração do servidor](docs/CONFIGURACAO_SERVIDOR.md)
+- [ConfiguraÃ§Ã£o do servidor](docs/CONFIGURACAO_SERVIDOR.md)
 - [Banco de dados](docs/BANCO_DE_DADOS.md)
 - [API para o servidor de jogo e painel](docs/API.md)
 - [Roteiro por etapas](docs/ROADMAP.md)
 
-## Início rápido (desenvolvimento)
+## InÃ­cio rÃ¡pido (desenvolvimento)
 
 ```powershell
 cd backend

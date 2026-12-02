@@ -231,6 +231,16 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
     // -----------------------------------------------------------------------
 
     public record SpawnPointInput(Guid? Id, string Region, int DangerTier, string? Categories, Vec3 Position);
+    public record SpawnPointDto(Guid Id, Guid ContainerId, string Region, int DangerTier, Vec3 Position, bool HasItems);
+
+    public async Task<IReadOnlyList<SpawnPointDto>> ListSpawnPointsAsync(CancellationToken ct)
+    {
+        var points = await db.LootSpawnPoints.AsNoTracking().ToListAsync(ct);
+        var withItems = (await db.Items.AsNoTracking()
+            .Where(i => db.LootSpawnPoints.Any(p => p.ContainerId == i.ContainerId))
+            .Select(i => i.ContainerId).Distinct().ToListAsync(ct)).ToHashSet();
+        return points.Select(p => new SpawnPointDto(p.Id, p.ContainerId, p.Region, p.DangerTier, new Vec3(p.PosX, p.PosY, p.PosZ), withItems.Contains(p.ContainerId))).ToList();
+    }
 
     public async Task<int> UpsertSpawnPointsAsync(IReadOnlyList<SpawnPointInput> points, CancellationToken ct)
     {

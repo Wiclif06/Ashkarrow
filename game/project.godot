@@ -1,0 +1,21 @@
+; Ashkarrow - Godot 4 project
+config_version=5
+
+[application]
+config/name="Ashkarrow"
+run/main_scene="res://Main.tscn"
+config/features=PackedStringArray("4.7", "C#", "Forward Plus")
+
+[dotnet]
+project/assembly_name="Ashkarrow"
+
+[display]
+window/size/viewport_width=1600
+window/size/viewport_height=900
+
+[physics]
+common/physics_ticks_per_second=60
+
+[rendering]
+anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/screen_space_aa=1

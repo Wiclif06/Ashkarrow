@@ -1,18 +1,71 @@
-# Projeto Unreal Engine 5 (ainda não criado)
+# Jogo (Godot 4 .NET)
 
-Esta pasta receberá o projeto `Ashkarrow.uproject` (C++). Ele ainda não existe porque o Unreal Engine 5 não está instalado nesta máquina, e nenhum código de jogo será considerado pronto sem compilar e rodar.
+Cliente e servidor do Ashkarrow, em **Godot 4.7 com C#**. O mesmo projeto roda como:
 
-## O que instalar
+- **Cliente** (menu, login, jogo);
+- **Host de partida local** (servidor autoritativo + jogador no mesmo processo);
+- **Servidor dedicado** headless (`-- --server`).
 
-1. **Epic Games Launcher → Unreal Engine → Biblioteca → instalar a versão 5.x mais recente.** Nas opções de instalação, marque também *Editor symbols for debugging* (útil para C++) e as plataformas *Linux* se o servidor dedicado for rodar em Linux. Ocupa ~60–100 GB.
-2. **Visual Studio** (já instalado: Community 2026). No Visual Studio Installer, confirme a carga de trabalho **Desenvolvimento de jogos com C++** com os componentes *Unreal Engine installer* e o *Windows SDK* mais recente.
-3. **Servidor dedicado**: o executável de servidor dedicado exige o Unreal Engine compilado a partir do código-fonte (GitHub da Epic, requer vincular a conta Epic ao GitHub). Para desenvolver e testar o multiplayer no início, o editor roda o modo "Play as Listen/Client + Dedicated Server" sem isso.
+Todo o estado persistente e com valor (contas, personagem, inventário, loot, mortes, punições) passa pelo backend em `../backend`.
 
-A máquina atende bem: RTX 4060, 32 GB de RAM, 207 GB livres.
+> O projeto começou planejado para Unreal Engine 5. Para ficar jogável já, a engine escolhida foi Godot 4 (instalável sem conta, tudo em arquivos de texto, multiplayer e servidor dedicado nativos). O backend é independente de engine.
 
-## Plano da Etapa 1 (lado UE5)
+## Como jogar localmente
 
-- Módulos C++: `AshkarrowCore` (tipos comuns, cliente HTTP do backend), `AshkarrowGame` (GameMode, PlayerController, Character com câmera 1ª/3ª pessoa e movimento replicado), `AshkarrowUI` (menus e HUD).
-- `UBackendSubsystem` (GameInstanceSubsystem no servidor): chama `/server/auth/validate`, `/join`, `/leave`, salva estado a cada 30 s e executa a fila `/server/commands/pending`, com `operationId` persistido para repetição segura.
-- Login no cliente via `/auth/login`; o token vai na URL de conexão (`?token=...`) e é validado em `PreLogin` antes de aceitar o jogador.
-- Mapa inicial com **World Partition** (8×8 km), Nanite e Lumen ligados, com perfis de escalabilidade para máquinas intermediárias.
+Na raiz do repositório:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File run-local.ps1
+```
+
+O script cria uma chave de servidor de desenvolvimento em `local/`, inicia o backend (SQLite em `local/ashkarrow-dev.db`), compila e abre o jogo. No menu: **CRIAR CONTA** → **HOSPEDAR PARTIDA LOCAL**.
+
+Para um segundo jogador na mesma rede: abra o jogo em outro PC (ou outra janela), faça login no mesmo backend e use **CONECTAR** com o IP de quem hospeda (porta UDP 7777).
+
+Requisitos: Godot 4.7 .NET (`winget install GodotEngine.GodotEngine.Mono`) e .NET SDK 8+.
+
+## Controles
+
+| Tecla | Ação |
+|---|---|
+| WASD | mover |
+| Shift | correr (gasta fôlego) |
+| C | agachar (infectados percebem menos) |
+| Espaço | pular |
+| Mouse esquerdo / direito | atacar / mirar |
+| R | recarregar (usa munição do inventário) |
+| E | vasculhar caixa ou corpo |
+| Tab | inventário (usar, equipar, guardar, pegar) |
+| V | 1ª / 3ª pessoa (se o servidor permitir) |
+| Enter | chat por proximidade (60 m) |
+| Esc | menu |
+
+## O que já funciona (verificado pelo teste automatizado)
+
+- Login e cadastro no backend; host local e conexão de um segundo jogador pela rede.
+- Mapa de 512 × 512 m gerado de forma determinística: vila com hospital e delegacia, base militar com torres, fazenda, posto de combustível, zona contaminada com névoa, lago, floresta, rochas.
+- Ciclo dia/noite, chuva, neblina, sombras, oclusão de ambiente.
+- Personagem com câmera 1ª/3ª pessoa, corrida, agachar, pulo, passos.
+- 88 pontos de loot ligados ao backend, com raridade por nível de perigo da região; caixas vasculhadas ficam abertas e reabastecem pelo tempo configurado.
+- Inventário com peso, uso de consumíveis (comida, água, curativo, tala, antibiótico, bolsa de sangue, morfina) e equipamento de armas.
+- Sobrevivência no servidor: fome, sede, energia, fôlego, temperatura, sangramento, infecção, fraturas, regeneração.
+- Combate: 8 armas de fogo e 2 brancas com cadência, carregador, recarga, dispersão, recuo, alcance e dano por região do corpo (cabeça ×2,5); PvP e PvE com os multiplicadores do servidor.
+- Infectados (comum, corredor, militar, brutamontes) que reagem a movimento, corrida e tiros, perseguem e atacam (dano, sangramento, infecção, fratura); mortos reaparecem longe dos jogadores.
+- Morte: todos os itens vão para o corpo, saqueável por qualquer jogador; tela de morte e renascimento com kit inicial.
+- Comandos administrativos do painel aplicados ao vivo (teleporte, curar, reviver, expulsar, invencível, invisível).
+- Salvamento automático a cada 20 s e ao sair; anti-teleporte no servidor.
+
+## Teste automatizado
+
+```powershell
+powershell -ExecutionPolicy Bypass -File run-local.ps1 -AutoTest
+```
+
+Cria uma conta de teste, hospeda, percorre o mapa, vasculha uma caixa, luta, morre, renasce e salva capturas de tela em `local/screens/`.
+
+## Limitações atuais
+
+- **Visual provisório**: personagens, árvores e prédios são formas geométricas sem texturas. O próximo passo visual é importar modelos e texturas reais (por exemplo, pacotes CC0) e personagens com animação.
+- Infectados não usam navegação por malha (podem ficar presos em paredes).
+- Ainda não há construção de bases, raid, veículos, clãs ou economia **dentro do jogo** — essas regras já existem no backend e serão ligadas nas próximas etapas.
+- Sons são sintetizados (placeholder); chat de voz não implementado.

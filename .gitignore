@@ -16,3 +16,8 @@ game/**/Intermediate/
 game/**/Saved/
 game/**/DerivedDataCache/
 game/**/.vs/
+# Godot
+game/.godot/
+game/*.import
+# Local dev data (keys, dev database, screenshots)
+local/

@@ -174,8 +174,14 @@ public class InventoryTests
             new { id = pointId, region = "Hospital", dangerTier = 3, categories = "Medical", position = new Vec3(10, 10, 0) },
         });
 
+        var listed = Assert.Single(await Get<List<InventoryService.SpawnPointDto>>(server, "/server/loot/spawn-points"));
+        Assert.Equal(pointId, listed.Id);
+        Assert.False(listed.HasItems);
+
         var first = await Post<List<SpawnedLoot>>(server, "/server/loot/tick", new { maxPoints = 100 });
         var spawned = Assert.Single(first);
+        Assert.True(Assert.Single(await Get<List<InventoryService.SpawnPointDto>>(server, "/server/loot/spawn-points")).HasItems);
+        Assert.Single((await Get<ContainerDto>(server, $"/server/containers/{listed.ContainerId}")).Items);
         Assert.StartsWith("med_", spawned.DefinitionId);
         // Repeated ticks (or a server restart) never stack more loot on the same point.
         Assert.Empty(await Post<List<SpawnedLoot>>(server, "/server/loot/tick", new { maxPoints = 100 }));

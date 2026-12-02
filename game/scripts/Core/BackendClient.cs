@@ -1,0 +1,104 @@
+using System;
+using System.Collections.Generic;
+using System.Net.Http;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading.Tasks;
+
+namespace Ashkarrow.Core;
+
+public class BackendException(int status, string code, string message) : Exception(message)
+{
+    public int Status { get; } = status;
+    public string Code { get; } = code;
+}
+
+public record Vec3(double X, double Y, double Z);
+public record AuthResult(string Token, Guid AccountId, string Username, string Role);
+public record ValidateResult(Guid AccountId, string Username, string Role, bool Banned, string? BanReason);
+public record CharacterDto(Guid Id, Guid AccountId, string Name, bool Alive, double Health, double Hunger, double Thirst,
+    double Energy, double Stamina, double BodyTemperature, double BleedingRate, double Infection, string Fractures,
+    Vec3 Position, double Yaw, Guid InventoryContainerId, int Kills, int Deaths);
+public record JoinResult(CharacterDto Character, bool Created, bool NewPlayerProtected, List<AdminCommandDto> PendingCommands);
+public record AdminCommandDto(Guid Id, Guid TargetAccountId, string Type, string PayloadJson, DateTime IssuedAt);
+public record ItemDto(Guid Id, string DefinitionId, string Name, string Category, string Rarity, int Quantity, double Durability,
+    double Weight, int? Slot, string? Metadata, int Version);
+public record ContainerDto(Guid Id, string Kind, Guid? OwnerRefId, double MaxWeight, int MaxSlots, double CurrentWeight, Vec3 Position,
+    DateTime? ExpiresAt, List<ItemDto> Items);
+public record MoveResult(Guid MovedItemId, Guid? RemainderItemId, int MovedQuantity, Guid FromContainerId, Guid ToContainerId);
+public record ConsumeResult(Guid ItemId, int ConsumedQuantity, int RemainingQuantity, string DefinitionId);
+public record DeathResult(Guid CharacterId, Guid CorpseContainerId, int ItemsDropped, Vec3 Position);
+public record SpawnedLoot(Guid SpawnPointId, Guid ItemId, string DefinitionId, int Quantity);
+public record SpawnPointDto(Guid Id, Guid ContainerId, string Region, int DangerTier, Vec3 Position, bool HasItems);
+public record StateSaveResult(bool Accepted, bool PositionRejected, Vec3 Position, string? Reason);
+public record ServerSettings(string ServerName, int MaxPlayers, string Perspective, string Weather, double WorldTimeScale,
+    double? FixedWorldHour, double LootMultiplier, double PvpDamageMultiplier, double PveDamageMultiplier, double InfectedDensity);
+
+/// <summary>HTTP client for the Ashkarrow backend. Clients use the auth endpoints; the game server also sends its X-Server-Key.</summary>
+public class BackendClient
+{
+    static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
+    readonly HttpClient _http;
+
+    public BackendClient(string baseUrl, string? serverKey = null)
+    {
+        _http = new HttpClient { BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(10) };
+        if (!string.IsNullOrEmpty(serverKey)) _http.DefaultRequestHeaders.Add("X-Server-Key", serverKey);
+    }
+
+    public static string NewOp() => "op-" + Guid.NewGuid().ToString("N");
+
+    async Task<T> Send<T>(HttpMethod method, string path, object? body = null)
+    {
+        using var req = new HttpRequestMessage(method, path.TrimStart('/'));
+        if (body is not null) req.Content = JsonContent.Create(body, options: Json);
+        HttpResponseMessage res;
+        try { res = await _http.SendAsync(req); }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            throw new BackendException(0, "unreachable", "Backend indisponível: " + ex.Message);
+        }
+        using (res)
+        {
+            if (!res.IsSuccessStatusCode)
+            {
+                string code = "error", message = $"HTTP {(int)res.StatusCode}";
+                try
+                {
+                    var err = await res.Content.ReadFromJsonAsync<JsonElement>();
+                    code = err.GetProperty("error").GetString() ?? code;
+                    message = err.GetProperty("message").GetString() ?? message;
+                }
+                catch (Exception) { /* empty body */ }
+                throw new BackendException((int)res.StatusCode, code, message);
+            }
+            if (typeof(T) == typeof(bool)) return (T)(object)true;
+            return (await res.Content.ReadFromJsonAsync<T>(Json))!;
+        }
+    }
+
+    // Player -----------------------------------------------------------------
+    public Task<AuthResult> Login(string user, string pass) => Send<AuthResult>(HttpMethod.Post, "/auth/login", new { username = user, password = pass });
+    public Task<AuthResult> Register(string user, string pass) => Send<AuthResult>(HttpMethod.Post, "/auth/register", new { username = user, password = pass });
+
+    // Game server ---------------------------------------------------------------
+    public Task<ValidateResult> Validate(string token) => Send<ValidateResult>(HttpMethod.Post, "/server/auth/validate", new { token });
+    public Task<JoinResult> Join(Guid accountId, Vec3? spawn) => Send<JoinResult>(HttpMethod.Post, $"/server/players/{accountId}/join", new { spawn });
+    public Task<bool> Leave(Guid accountId) => Send<bool>(HttpMethod.Post, $"/server/players/{accountId}/leave");
+    public Task<ServerSettings> Settings() => Send<ServerSettings>(HttpMethod.Get, "/server/settings");
+    public Task<StateSaveResult> SaveState(Guid characterId, object state) => Send<StateSaveResult>(HttpMethod.Put, $"/server/characters/{characterId}/state", state);
+    public Task<DeathResult> Die(string op, Guid characterId, Guid? killer, string cause) =>
+        Send<DeathResult>(HttpMethod.Post, $"/server/characters/{characterId}/death", new { operationId = op, killerCharacterId = killer, cause });
+    public Task<CharacterDto> Respawn(Guid characterId, Vec3 pos) => Send<CharacterDto>(HttpMethod.Post, $"/server/characters/{characterId}/respawn", new { position = pos });
+    public Task<ContainerDto> Container(Guid id) => Send<ContainerDto>(HttpMethod.Get, $"/server/containers/{id}");
+    public Task<MoveResult> Move(string op, Guid itemId, Guid to, Guid? actor, int? qty = null) =>
+        Send<MoveResult>(HttpMethod.Post, "/server/items/move", new { operationId = op, itemId, toContainerId = to, quantity = qty, actorCharacterId = actor });
+    public Task<ConsumeResult> Consume(string op, Guid itemId, int qty, Guid? actor) =>
+        Send<ConsumeResult>(HttpMethod.Post, "/server/items/consume", new { operationId = op, itemId, quantity = qty, actorCharacterId = actor });
+    public Task<bool> UpsertSpawnPoints(object points) => Send<bool>(HttpMethod.Post, "/server/loot/spawn-points", points);
+    public Task<List<SpawnPointDto>> SpawnPoints() => Send<List<SpawnPointDto>>(HttpMethod.Get, "/server/loot/spawn-points");
+    public Task<List<SpawnedLoot>> LootTick(int max) => Send<List<SpawnedLoot>>(HttpMethod.Post, "/server/loot/tick", new { maxPoints = max });
+    public Task<List<AdminCommandDto>> PendingCommands() => Send<List<AdminCommandDto>>(HttpMethod.Get, "/server/commands/pending");
+    public Task<bool> AckCommand(Guid id, string result) => Send<bool>(HttpMethod.Post, $"/server/commands/{id}/ack", new { result });
+}

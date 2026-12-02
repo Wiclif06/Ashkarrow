@@ -80,6 +80,7 @@ public static class ServerEndpoints
         s.MapPut("/items/{id:guid}/durability", (Guid id, DurabilityRequest r, InventoryService inv, CancellationToken ct) => inv.SetDurabilityAsync(id, r.Durability, ct));
         s.MapPost("/loot/spawn-points", async (List<InventoryService.SpawnPointInput> points, InventoryService inv, CancellationToken ct) =>
             new { upserted = await inv.UpsertSpawnPointsAsync(points, ct) });
+        s.MapGet("/loot/spawn-points", (InventoryService inv, CancellationToken ct) => inv.ListSpawnPointsAsync(ct));
         s.MapPost("/loot/tick", (LootTickRequest r, InventoryService inv, CancellationToken ct) => inv.SpawnTickAsync(r.MaxPoints, ct));
 
         // Bases & raids ------------------------------------------------------------
