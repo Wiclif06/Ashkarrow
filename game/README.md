@@ -39,6 +39,7 @@ Requisitos: Godot 4.7 .NET (`winget install GodotEngine.GodotEngine.Mono`) e .NE
 | E | pegar item do chão, abrir/fechar porta, vasculhar corpo |
 | F1 | mostrar a ajuda de teclas |
 | Tab | inventário (usar, equipar, guardar, pegar) |
+| M | mapa (roda do mouse: zoom, arrastar: mover, Espaço: centralizar) |
 | V | 1ª / 3ª pessoa (se o servidor permitir) |
 | Enter | chat por proximidade (60 m) |
 | Esc | menu |

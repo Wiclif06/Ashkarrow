@@ -43,6 +43,8 @@ public class WorldGen
     readonly List<(Vector2 C, float R, float Depth)> _lakes = [];
     readonly List<(Vector2 A, Vector2 B, float Width)> _roads = [];
     readonly List<(Vector2 C, Vector2 Half, float Yaw)> _blockers = [];
+    readonly List<(Vector3 C, float HalfW, float HalfD, float Yaw)> _footprints = [];   // buildings, for the map
+    readonly List<(Vector2 A, Vector2 B, float Width)> _streets = [];   // town streets, for the map
     readonly Dictionary<(int, int), List<int>> _blockerGrid = new();   // 64 m cells → blockers touching them
     const float BlockerCell = 64;
     float[]? _heights;
@@ -202,6 +204,116 @@ public class WorldGen
         var h01 = _heights[(iz + 1) * Res + ix];
         var h11 = _heights[(iz + 1) * Res + ix + 1];
         return Mathf.Lerp(Mathf.Lerp(h00, h10, fx), Mathf.Lerp(h01, h11, fx), fz);
+    }
+
+    /// <summary>
+    /// Top-down map picture of the whole world (north = -Z at the top): shaded relief, fields and forest, lakes,
+    /// town ground, roads and building footprints. Pure CPU work (safe on a worker thread once <see cref="Build"/> ran).
+    /// </summary>
+    public Image MapImage(int n = 1024)
+    {
+        var s = (float)Size / n;
+        var px = new byte[n * n * 3];
+        var light = new Vector3(-1, 1.7f, -1).Normalized();
+        // Forest density is the expensive part: sample it on a half-resolution grid.
+        var fn = n / 2 + 1;
+        var forest = new float[fn * fn];
+        for (var j = 0; j < fn; j++)
+            for (var i = 0; i < fn; i++) forest[j * fn + i] = ForestDensity(-Half + i * 2 * s, -Half + j * 2 * s);
+        var grass = new Color(0.47f, 0.52f, 0.33f);
+        var woods = new Color(0.20f, 0.30f, 0.17f);
+        var rock = new Color(0.58f, 0.55f, 0.47f);
+        var water = new Color(0.20f, 0.33f, 0.42f);
+        var townGround = new Color(0.60f, 0.58f, 0.53f);
+        for (var y = 0; y < n; y++)
+        {
+            var z = -Half + (y + 0.5f) * s;
+            for (var x = 0; x < n; x++)
+            {
+                var wx = -Half + (x + 0.5f) * s;
+                var h = Height(wx, z);
+                Color c;
+                if (h < WaterLevel - 0.25f)
+                {
+                    var depth = Mathf.Clamp((WaterLevel - h) / 6f, 0, 1);
+                    c = water.Darkened(depth * 0.35f);
+                }
+                else
+                {
+                    // Sites (towns, farms, airport…) have no trees: cleared ground instead of forest.
+                    var site = 0f;
+                    foreach (var r in Regions)
+                    {
+                        var d = new Vector2(wx - r.Center.X, z - r.Center.Z).Length();
+                        if (d < r.Radius * 1.15f) { site = 1 - Mathf.SmoothStep(r.Radius * 0.85f, r.Radius * 1.15f, d); break; }
+                    }
+                    var f = forest[(y / 2) * fn + x / 2] * (1 - site);
+                    c = grass.Lerp(woods, Mathf.SmoothStep(0.15f, 0.7f, f));
+                    c = c.Lerp(rock, Mathf.Clamp((h - 45f) / 60f, 0, 0.55f));
+                    c = c.Lerp(townGround, 0.6f * site);
+                    var nrm = new Vector3(Height(wx - s, z) - Height(wx + s, z), 2 * s, Height(wx, z - s) - Height(wx, z + s)).Normalized();
+                    var shade = Mathf.Clamp(0.45f + 0.75f * nrm.Dot(light), 0.35f, 1.25f);
+                    c = new Color(c.R * shade, c.G * shade, c.B * shade);
+                }
+                var o = (y * n + x) * 3;
+                px[o] = (byte)Mathf.Clamp(c.R * 255, 0, 255);
+                px[o + 1] = (byte)Mathf.Clamp(c.G * 255, 0, 255);
+                px[o + 2] = (byte)Mathf.Clamp(c.B * 255, 0, 255);
+            }
+        }
+
+        void Plot(float wx, float wz, float radiusPx, Color c)
+        {
+            var cx = (wx + Half) / s - 0.5f;
+            var cy = (wz + Half) / s - 0.5f;
+            var r = Mathf.CeilToInt(radiusPx);
+            for (var yy = (int)cy - r; yy <= (int)cy + r + 1; yy++)
+                for (var xx = (int)cx - r; xx <= (int)cx + r + 1; xx++)
+                {
+                    if (xx < 0 || yy < 0 || xx >= n || yy >= n) continue;
+                    var d = new Vector2(xx - cx, yy - cy).Length();
+                    if (d > radiusPx + 0.5f) continue;
+                    var a = Mathf.Clamp(radiusPx + 0.5f - d, 0, 1);
+                    var o = (yy * n + xx) * 3;
+                    px[o] = (byte)Mathf.Lerp(px[o], c.R * 255, a);
+                    px[o + 1] = (byte)Mathf.Lerp(px[o + 1], c.G * 255, a);
+                    px[o + 2] = (byte)Mathf.Lerp(px[o + 2], c.B * 255, a);
+                }
+        }
+
+        // Roads: dark casing first, then the asphalt on top.
+        foreach (var pass in new[] { 0, 1 })
+            foreach (var (a, b, width) in (List<(Vector2 A, Vector2 B, float Width)>)[.. _roads, .. _streets])
+            {
+                var len = a.DistanceTo(b);
+                var steps = Mathf.CeilToInt(len / (s * 0.5f));
+                var rad = Mathf.Max(width / s * 0.5f, 1.1f) + (pass == 0 ? 0.9f : 0);
+                var col = pass == 0 ? new Color(0.18f, 0.17f, 0.15f) : new Color(0.86f, 0.80f, 0.64f);
+                for (var i = 0; i <= steps; i++)
+                {
+                    var p = a.Lerp(b, i / (float)steps);
+                    Plot(p.X, p.Y, rad, col);
+                }
+            }
+
+        // Building footprints (houses, blocks, hangars…): rotated rectangles.
+        var roof = new Color(0.33f, 0.30f, 0.29f);
+        foreach (var (c, hw, hd, yaw) in _footprints)
+        {
+            var ext = new Vector2(hw, hd).Length();
+            int x0 = (int)((c.X - ext + Half) / s), x1 = (int)((c.X + ext + Half) / s);
+            int y0 = (int)((c.Z - ext + Half) / s), y1 = (int)((c.Z + ext + Half) / s);
+            var toLocal = new Basis(Vector3.Up, yaw).Transposed();
+            for (var yy = Math.Max(y0, 0); yy <= Math.Min(y1, n - 1); yy++)
+                for (var xx = Math.Max(x0, 0); xx <= Math.Min(x1, n - 1); xx++)
+                {
+                    var l = toLocal * new Vector3(-Half + (xx + 0.5f) * s - c.X, 0, -Half + (yy + 0.5f) * s - c.Z);
+                    if (Mathf.Abs(l.X) > hw + s * 0.3f || Mathf.Abs(l.Z) > hd + s * 0.3f) continue;
+                    var o = (yy * n + xx) * 3;
+                    px[o] = (byte)(roof.R * 255); px[o + 1] = (byte)(roof.G * 255); px[o + 2] = (byte)(roof.B * 255);
+                }
+        }
+        return Image.CreateFromData(n, n, false, Image.Format.Rgb8, px);
     }
 
     public Region? RegionAt(Vector3 p)
@@ -611,6 +723,7 @@ public class WorldGen
         var h = twoStorey ? 5.6f : 2.9f;
         const float t = 0.25f, door = 1.1f, doorH = 2.15f;
         Block(pos, w + 1.5f, d + 1.5f, yaw);
+        _footprints.Add((pos, w / 2, d / 2, yaw));
 
         // Plinth + floor.
         BoxT(X(0, 0.15f, 0), new Vector3(w + 0.3f, 0.5f, d + 0.3f), Plinth);
@@ -813,6 +926,7 @@ public class WorldGen
         Transform3D X(float lx, float ly, float lz) => new(basis, W(lx, ly, lz));
         const float t = 0.3f, door = 1.8f, doorH = 2.6f;
         Block(pos, w + 1.5f, d + 1.5f, yaw);
+        _footprints.Add((pos, w / 2, d / 2, yaw));
         BoxT(X(0, 0.1f, 0), new Vector3(w + 0.4f, 0.5f, d + 0.4f), Plinth);
         var f = 0.35f;
         BoxT(X(0, f + h / 2, -d / 2 + t / 2), new Vector3(w, h, t), wall);
@@ -951,6 +1065,8 @@ public class WorldGen
             Box(new Vector3(c.X + k * TownGrid, g - 0.46f, c.Z), new Vector3(Street, 1, 2 * half + Street), 0, asphalt);
             Block(new Vector3(c.X, g, c.Z + k * TownGrid), 2 * half + Street, Street, 0);
             Block(new Vector3(c.X + k * TownGrid, g, c.Z), Street, 2 * half + Street, 0);
+            _streets.Add((new Vector2(c.X - half, c.Z + k * TownGrid), new Vector2(c.X + half, c.Z + k * TownGrid), Street));
+            _streets.Add((new Vector2(c.X + k * TownGrid, c.Z - half), new Vector2(c.X + k * TownGrid, c.Z + half), Street));
         }
         // Main avenues: lamps on both sides.
         var main = StreetHalf(t, 0);

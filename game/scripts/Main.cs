@@ -86,7 +86,7 @@ public partial class Main : Node
         Key("move_forward", Godot.Key.W); Key("move_back", Godot.Key.S); Key("move_left", Godot.Key.A); Key("move_right", Godot.Key.D);
         Key("jump", Godot.Key.Space); Key("sprint", Godot.Key.Shift); Key("crouch", Godot.Key.C); Key("interact", Godot.Key.E);
         Key("inventory", Godot.Key.Tab); Key("reload", Godot.Key.R); Key("toggle_view", Godot.Key.V); Key("chat", Godot.Key.Enter);
-        Key("weapon_1", Godot.Key.Key1); Key("weapon_2", Godot.Key.Key2); Key("weapon_3", Godot.Key.Key3); Key("holster", Godot.Key.X);
+        Key("weapon_1", Godot.Key.Key1); Key("weapon_2", Godot.Key.Key2); Key("weapon_3", Godot.Key.Key3); Key("holster", Godot.Key.X); Key("map", Godot.Key.M);
         Mouse("fire", MouseButton.Left); Mouse("aim", MouseButton.Right);
     }
 
@@ -434,6 +434,22 @@ public partial class Main : Node
             }
         }
         else Log("WARN: no house door found");
+
+        // World map (M), opened through the real input action.
+        for (var i = 0; i < 40 && !c.MapScreen.Ready; i++) await Wait(0.25);
+        Log($"map ready={c.MapScreen.Ready}");
+        Input.ParseInputEvent(new InputEventAction { Action = "map", Pressed = true });
+        await Wait(0.5);
+        Log($"map open after M: {c.MapScreen.IsOpen}");
+        c.MapScreen.DebugView(1);
+        await Wait(0.4);
+        Shot("05m_mapa.png");
+        c.MapScreen.DebugView(5);
+        await Wait(0.4);
+        Shot("05n_mapa_zoom.png");
+        Input.ParseInputEvent(new InputEventAction { Action = "map", Pressed = true });
+        await Wait(0.3);
+        Log($"map open after second M: {c.MapScreen.IsOpen}");
 
         // Night.
         c.OnClock(22.5f, "Clear");

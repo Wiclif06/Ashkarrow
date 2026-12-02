@@ -21,6 +21,7 @@ public partial class ClientGame : Node3D
     CanvasLayer _ui = null!;
     Hud _hud = null!;
     InventoryUi _inv = null!;
+    MapUi _map = null!;
     DeathScreen _death = null!;
     PauseMenu _pause = null!;
     LineEdit _chat = null!;
@@ -46,6 +47,7 @@ public partial class ClientGame : Node3D
     public LocalPlayer? Me => _me;
     public Hud Hud => _hud;
     public InventoryUi InventoryScreen => _inv;
+    public MapUi MapScreen => _map;
 
     public ClientGame(GameNet net)
     {
@@ -74,6 +76,8 @@ public partial class ClientGame : Node3D
             OnPut = (c, i) => ToServer(GameNet.MethodName.PutItem, c, i),
         };
         root.AddChild(_inv);
+        _map = new MapUi { Player = () => _me is null ? null : (_me.GlobalPosition, _me.Rotation.Y) };
+        root.AddChild(_map);
         _death = new DeathScreen { OnRespawn = () => ToServer(GameNet.MethodName.RequestRespawn) };
         root.AddChild(_death);
         _pause = new PauseMenu
@@ -107,6 +111,7 @@ public partial class ClientGame : Node3D
         AddChild(worldRoot);
         // On a host the server simulation already provides collision in this same physics space.
         _world.Build(worldRoot, visuals: true, collision: !Multiplayer.IsServer());
+        _map.Prepare(_world);
 
         foreach (var l in w.GetProperty("loot").EnumerateArray())
             AddLoot(l.GetProperty("c").GetString()!, Vec(l.GetProperty("p")), l.GetProperty("i").GetString()!, l.GetProperty("n").GetString()!);
@@ -282,7 +287,7 @@ public partial class ClientGame : Node3D
         _hour = (_hour + (float)delta * 6f / 3600f) % 24f;
         var region = _world?.RegionAt(_me.GlobalPosition);
         _hud.SetRegion(region?.Name ?? "Floresta", region?.DangerTier ?? 1, _hour);
-        _hud.SetCrosshair(!_inv.IsOpen && _alive);
+        _hud.SetCrosshair(!_inv.IsOpen && !_map.IsOpen && _alive);
         _hud.SetHeading(_me.Rotation.Y);
 
         // Interaction prompt.
@@ -331,7 +336,7 @@ public partial class ClientGame : Node3D
         _me.Camera.Fov = Mathf.Lerp(_me.Camera.Fov, Input.IsActionPressed("aim") && CanAct() ? 50 : 75, (float)delta * 10);
     }
 
-    bool CanAct() => _me is not null && _alive && !_inv.IsOpen && !_pause.Visible && !_chat.Visible && Input.MouseMode == Input.MouseModeEnum.Captured;
+    bool CanAct() => _me is not null && _alive && !_inv.IsOpen && !_map.IsOpen && !_pause.Visible && !_chat.Visible && Input.MouseMode == Input.MouseModeEnum.Captured;
 
     public override void _UnhandledInput(InputEvent e)
     {
@@ -341,6 +346,7 @@ public partial class ClientGame : Node3D
         {
             if (_chat.Visible) { _chat.Visible = false; Input.MouseMode = Input.MouseModeEnum.Captured; }
             else if (_inv.IsOpen) _inv.Close();
+            else if (_map.IsOpen) _map.Close();
             else if (_alive)
             {
                 _pause.Visible = !_pause.Visible;
@@ -350,7 +356,13 @@ public partial class ClientGame : Node3D
             return;
         }
         if (_chat.Visible || _pause.Visible || !_alive) return;
-        if (e.IsActionPressed("inventory"))
+        if (e.IsActionPressed("map"))
+        {
+            if (_inv.IsOpen) _inv.Close();
+            _map.Toggle();
+        }
+        else if (_map.IsOpen) return;
+        else if (e.IsActionPressed("inventory"))
         {
             if (_inv.IsOpen) _inv.Close(); else _inv.Open();
         }
@@ -373,7 +385,7 @@ public partial class ClientGame : Node3D
             _chat.GrabFocus();
             GetViewport().SetInputAsHandled();
         }
-        else if (e is InputEventMouseButton { Pressed: true } && Input.MouseMode != Input.MouseModeEnum.Captured && !_inv.IsOpen)
+        else if (e is InputEventMouseButton { Pressed: true } && Input.MouseMode != Input.MouseModeEnum.Captured && !_inv.IsOpen && !_map.IsOpen)
             Input.MouseMode = Input.MouseModeEnum.Captured;
     }
 
@@ -697,6 +709,7 @@ public partial class ClientGame : Node3D
     {
         _alive = false;
         if (_me is not null) { _me.Alive = false; _me.Velocity = Vector3.Zero; }
+        if (_map.IsOpen) _map.Close();
         _inv.Close();
         _pause.Visible = false;
         _death.Show(cause);
