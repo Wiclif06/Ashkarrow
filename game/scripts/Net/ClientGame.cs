@@ -102,7 +102,8 @@ public partial class ClientGame : Node3D
         _world = new WorldGen(w.GetProperty("seed").GetInt32());
         var worldRoot = new Node3D { Name = "WorldVisual" };
         AddChild(worldRoot);
-        _world.Build(worldRoot, visuals: true);
+        // On a host the server simulation already provides collision in this same physics space.
+        _world.Build(worldRoot, visuals: true, collision: !Multiplayer.IsServer());
 
         foreach (var l in w.GetProperty("loot").EnumerateArray())
             AddLoot(l.GetProperty("c").GetString()!, Vec(l.GetProperty("p")), l.GetProperty("h").GetBoolean());
@@ -118,6 +119,8 @@ public partial class ClientGame : Node3D
         _me.Rotation = new Vector3(0, w.GetProperty("yaw").GetSingle(), 0);
         _me.ApplyView();
         _atmo.Follow = _me;
+        _atmo.AddLamps(_world.LampPositions);
+        AddChild(new GrassField(_world) { Name = "Grass", Follow = _me });
         _hour = w.GetProperty("hour").GetSingle();
         _atmo.Hour = _hour;
         _atmo.Weather = w.GetProperty("weather").GetString()!;
@@ -352,7 +355,8 @@ public partial class ClientGame : Node3D
 
     public string DebugSummary() =>
         $"loot={_loot.Count} withItems={_loot.Values.Count(l => l.Has)} infected={_zombies.Count} otherPlayers={_others.Count} corpses={_corpses.Count} " +
-        $"inventoryItems={(_lastInventory?.GetProperty("items").GetArrayLength() ?? -1)} pos={_me?.GlobalPosition}";
+        $"inventoryItems={(_lastInventory?.GetProperty("items").GetArrayLength() ?? -1)} pos={_me?.GlobalPosition} " +
+        $"fps={Engine.GetFramesPerSecond()} triangles={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TotalPrimitivesInFrame):N0} drawCalls={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TotalDrawCallsInFrame)}";
 
     public void DebugTeleport(Vector3 xz, float yaw)
     {
@@ -385,6 +389,26 @@ public partial class ClientGame : Node3D
     }
 
     public void DebugRespawn() => ToServer(GameNet.MethodName.RequestRespawn);
+
+    /// <summary>Performance probe: toggles one rendering feature.</summary>
+    public void DebugToggle(string feature, bool on)
+    {
+        var env = _atmo.GetChildren().OfType<WorldEnvironment>().First().Environment;
+        switch (feature)
+        {
+            case "volumetric": env.VolumetricFogEnabled = on; break;
+            case "ssao": env.SsaoEnabled = on; break;
+            case "glow": env.GlowEnabled = on; break;
+            case "shadows": foreach (var l in _atmo.GetChildren().OfType<DirectionalLight3D>()) l.ShadowEnabled = on && l.LightEnergy > 0.2f; break;
+            case "grass": foreach (var g in GetChildren().OfType<GrassField>()) g.Visible = on; break;
+            case "vegetation":
+                foreach (var m in GetNode("WorldVisual").GetChildren().OfType<MultiMeshInstance3D>()) m.Visible = on;
+                break;
+            case "terrain":
+                foreach (var m in GetNode("WorldVisual").GetChildren().OfType<MeshInstance3D>().Where(n => n.Name.ToString().StartsWith("Terrain"))) m.Visible = on;
+                break;
+        }
+    }
 
     public void DebugOpenNearest()
     {

@@ -63,9 +63,17 @@ powershell -ExecutionPolicy Bypass -File run-local.ps1 -AutoTest
 
 Cria uma conta de teste, hospeda, percorre o mapa, vasculha uma caixa, luta, morre, renasce e salva capturas de tela em `local/screens/`.
 
+## Arte
+
+- **Mapa**: texturas fotográficas, céu HDRI, abetos escaneados, grama, samambaias, arbustos, rochas com musgo, troncos, postes e sacos de lixo do [Poly Haven](https://polyhaven.com) (CC0). Baixados por `tools/fetch-assets.mjs` (com verificação MD5) e não versionados no Git.
+- **Árvores**: `tools/build-trees.mjs` converte os abetos escaneados (4 milhões de triângulos cada) em 3 níveis de detalhe (até ~167k / ~55k / ~15k), com casca repetível no tronco e agulhas em recorte alfa.
+- **Personagens**: modelos e animações do Mixamo — ver [docs/PERSONAGENS_MIXAMO.md](../docs/PERSONAGENS_MIXAMO.md). Até os arquivos serem adicionados, jogador e infectados usam bonecos provisórios.
+- **Física**: Jolt, com colisão estática dividida em blocos de 64 m.
+
 ## Limitações atuais
 
-- **Visual provisório**: personagens, árvores e prédios são formas geométricas sem texturas. O próximo passo visual é importar modelos e texturas reais (por exemplo, pacotes CC0) e personagens com animação.
+- **Personagem e infectados ainda provisórios** até os arquivos do Mixamo serem adicionados.
+- Prédios ainda são volumes simples (com texturas, janelas e telhado); o próximo passo é usar modelos modulares.
 - Infectados não usam navegação por malha (podem ficar presos em paredes).
 - Ainda não há construção de bases, raid, veículos, clãs ou economia **dentro do jogo** — essas regras já existem no backend e serão ligadas nas próximas etapas.
 - Sons são sintetizados (placeholder); chat de voz não implementado.

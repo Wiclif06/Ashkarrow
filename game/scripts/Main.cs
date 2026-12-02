@@ -32,6 +32,9 @@ public partial class Main : Node
     AuthResult? _auth;
     string[] _args = [];
 
+    /// <summary>Automated tests use their own port so they never clash with a match you are playing.</summary>
+    int MatchPort => _args.Contains("--autotest") || _args.Contains("--autojoin") ? 7799 : int.TryParse(Arg("--port"), out var p) ? p : GameNet.Port;
+
     static string RepoRoot => Path.GetFullPath(Path.Combine(ProjectSettings.GlobalizePath("res://"), ".."));
 
     public override void _Ready()
@@ -131,8 +134,8 @@ public partial class Main : Node
     {
         if (string.IsNullOrEmpty(_serverKey)) return "Chave de servidor ausente. Inicie pelo run-local.ps1.";
         var peer = new ENetMultiplayerPeer();
-        var err = peer.CreateServer(GameNet.Port, 32);
-        if (err != Error.Ok) return $"Não foi possível abrir a porta {GameNet.Port}: {err}";
+        var err = peer.CreateServer(MatchPort, 32);
+        if (err != Error.Ok) return $"Não foi possível abrir a porta {MatchPort}: {err}";
         Multiplayer.MultiplayerPeer = peer;
         StartServerSimulation();
         StartClient();
@@ -143,7 +146,7 @@ public partial class Main : Node
     void Join(string ip)
     {
         var peer = new ENetMultiplayerPeer();
-        var err = peer.CreateClient(string.IsNullOrEmpty(ip) ? "127.0.0.1" : ip, GameNet.Port);
+        var err = peer.CreateClient(string.IsNullOrEmpty(ip) ? "127.0.0.1" : ip, MatchPort);
         if (err != Error.Ok) { _menu?.SetStatus($"Falha ao conectar: {err}"); return; }
         Multiplayer.MultiplayerPeer = peer;
         _menu?.SetStatus("Conectando…");
@@ -282,6 +285,26 @@ public partial class Main : Node
         c.DebugServerTeleport = pos => _server?.DebugTeleport(1, pos);
         await Wait(4.0);
         Shot("01_spawn.png");
+
+        if (_args.Contains("--perfprobe"))
+        {
+            // Look across the forest and measure FPS with each feature switched off in turn.
+            c.DebugTeleport(new Vector3(-20, 0, -120), 0.6f);
+            await Wait(5.0);
+            Log($"probe baseline fps={Engine.GetFramesPerSecond()} cpu_process_ms={Performance.GetMonitor(Performance.Monitor.TimeProcess) * 1000:0.0} physics_ms={Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000:0.0}");
+            foreach (var f in new[] { "volumetric", "ssao", "glow", "shadows", "grass", "vegetation", "terrain" })
+            {
+                c.DebugToggle(f, false);
+                await Wait(2.5);
+                Log($"probe without {f,-11} fps={Engine.GetFramesPerSecond()} {c.DebugSummary().Split(" fps=")[1]}");
+                c.DebugToggle(f, true);
+            }
+            foreach (var f in new[] { "volumetric", "ssao", "glow", "shadows", "grass", "vegetation", "terrain" }) c.DebugToggle(f, false);
+            await Wait(2.5);
+            Log($"probe everything off fps={Engine.GetFramesPerSecond()} physics_ms={Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000:0.0}");
+            Quit();
+            return;
+        }
         Log($"debug: {c.DebugSummary()}");
 
         // Loot: teleport next to a crate with items, open it, take the first item.
@@ -303,17 +326,23 @@ public partial class Main : Node
         c.Me!.ToggleView();
         await Wait(1.5);
         Shot("04_town_third_person.png");
+        await Wait(3.0);
+        Log("perf: " + c.DebugSummary());
         c.Me.ToggleView();
 
         // Military base and the infected.
         c.DebugTeleport(new Vector3(150, 0, -85), 0);
         await Wait(3.0);
         Shot("05_military_base.png");
+        await Wait(3.0);
+        Log("perf: " + c.DebugSummary());
 
         // Night.
         c.OnClock(22.5f, "Clear");
         await Wait(1.0);
         Shot("06_night.png");
+        await Wait(3.0);
+        Log("perf: " + c.DebugSummary());
         c.OnClock(10f, "Clear");
 
         // Combat: fight the nearest infected with bare hands (they fight back).

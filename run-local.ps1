@@ -54,11 +54,20 @@ $godot = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -F
     Where-Object { $_.Name -notmatch 'console' } | Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $godot) { throw "Godot 4 (.NET) não encontrado. Instale com: winget install GodotEngine.GodotEngine.Mono" }
 $game = Join-Path $root "game"
+# Third-party art is not stored in git: download (Poly Haven, CC0) and build the tree LODs on first run.
+if (-not (Test-Path (Join-Path $game "assets/ph/textures"))) {
+    Write-Host "Baixando arte CC0 do Poly Haven (~650 MB, só na primeira vez)..."
+    node (Join-Path $root "tools/fetch-assets.mjs"); if ($LASTEXITCODE -ne 0) { throw "Falha ao baixar os assets." }
+}
+if (-not (Test-Path (Join-Path $game "assets/generated/trees"))) {
+    Write-Host "Gerando árvores otimizadas..."
+    node --max-old-space-size=12000 (Join-Path $root "tools/build-trees.mjs"); if ($LASTEXITCODE -ne 0) { throw "Falha ao gerar as árvores." }
+}
 Write-Host "Compilando o jogo..."
 dotnet build (Join-Path $game "Ashkarrow.csproj") -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar o jogo." }
-if (-not (Test-Path (Join-Path $game ".godot"))) {
-    Write-Host "Primeira execução: importando recursos..."
+if ($true) {
+    Write-Host "Importando recursos (rápido quando nada mudou)..."
     & ($godot.FullName -replace '\.exe$', '_console.exe') --headless --path $game --import 2>&1 | Out-Null
 }
 $userArgs = @()

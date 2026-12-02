@@ -1,11 +1,19 @@
 shader_type spatial;
+render_mode cull_back;
 
-// Procedural terrain material: grass/dirt/rock blend by slope, height and noise (no texture assets needed).
-uniform vec3 grass_a : source_color = vec3(0.19, 0.23, 0.11);
-uniform vec3 grass_b : source_color = vec3(0.29, 0.29, 0.15);
-uniform vec3 dry_grass : source_color = vec3(0.36, 0.33, 0.20);
-uniform vec3 dirt : source_color = vec3(0.27, 0.22, 0.16);
-uniform vec3 rock : source_color = vec3(0.34, 0.33, 0.31);
+// Photographic terrain (Poly Haven CC0 textures) blended by slope, height and noise masks.
+uniform sampler2D grass_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D grass_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D grass_rough : hint_roughness_r, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D forest_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D forest_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D forest_rough : hint_roughness_r, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D mud_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D mud_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D rock_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D rock_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D rock_rough : hint_roughness_r, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform float tile = 0.22;          // texture repeats per metre
 uniform float water_level = 1.5;
 
 varying vec3 wpos;
@@ -21,9 +29,12 @@ float vnoise(vec2 p) {
 float fbm(vec2 p) {
 	float v = 0.0;
 	float a = 0.5;
-	for (int i = 0; i < 5; i++) { v += a * vnoise(p); p *= 2.03; a *= 0.5; }
+	for (int i = 0; i < 4; i++) { v += a * vnoise(p); p *= 2.03; a *= 0.5; }
 	return v;
 }
+
+// Two scales, blended by noise, to break visible repetition.
+vec3 tex2(sampler2D t, vec2 uv, float m) { return mix(texture(t, uv).rgb, texture(t, uv * 0.27 + 0.37).rgb, m); }
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -31,18 +42,35 @@ void vertex() {
 }
 
 void fragment() {
-	float large = fbm(wpos.xz * 0.025);
-	float medium = fbm(wpos.xz * 0.11);
-	float fine = fbm(wpos.xz * 1.3);
-	vec3 g = mix(grass_a, grass_b, medium);
-	g = mix(g, dry_grass, smoothstep(0.55, 0.75, large));
-	g *= 0.82 + 0.36 * fine;
+	vec2 uv = wpos.xz * tile;
+	float m = smoothstep(0.35, 0.65, fbm(wpos.xz * 0.04));
+
 	float slope = 1.0 - clamp(wnorm.y, 0.0, 1.0);
-	vec3 c = mix(g, dirt * (0.85 + 0.3 * fine), smoothstep(0.58, 0.72, fbm(wpos.xz * 0.045 + 13.0)));
-	c = mix(c, rock * (0.75 + 0.5 * fine), smoothstep(0.22, 0.40, slope));
-	float shore = 1.0 - smoothstep(water_level - 0.2, water_level + 1.2, wpos.y);
-	c = mix(c, dirt * 0.55, shore);
-	ALBEDO = c;
-	ROUGHNESS = mix(0.95, 0.6, shore);
-	SPECULAR = 0.25;
+	float forest = smoothstep(0.48, 0.62, fbm(wpos.xz * 0.018 + 4.0));
+	float mud = smoothstep(0.62, 0.74, fbm(wpos.xz * 0.05 + 11.0));
+	float rock = smoothstep(0.20, 0.38, slope + (fbm(wpos.xz * 0.2) - 0.5) * 0.12);
+	float shore = 1.0 - smoothstep(water_level - 0.2, water_level + 1.0, wpos.y);
+	mud = max(mud, shore);
+
+	// Grade the dry-grass scan towards a muted, damp olive.
+	vec3 alb = tex2(grass_albedo, uv, m) * vec3(0.72, 0.80, 0.58);
+	vec3 nrm = tex2(grass_normal, uv, m);
+	float rgh = tex2(grass_rough, uv, m).r;
+	alb = mix(alb, tex2(forest_albedo, uv * 1.4, m), forest);
+	nrm = mix(nrm, tex2(forest_normal, uv * 1.4, m), forest);
+	rgh = mix(rgh, tex2(forest_rough, uv * 1.4, m).r, forest);
+	alb = mix(alb, tex2(mud_albedo, uv * 1.6, m), mud);
+	nrm = mix(nrm, tex2(mud_normal, uv * 1.6, m), mud);
+	rgh = mix(rgh, 0.55, mud * shore);
+	alb = mix(alb, tex2(rock_albedo, uv * 0.6, m), rock);
+	nrm = mix(nrm, tex2(rock_normal, uv * 0.6, m), rock);
+	rgh = mix(rgh, tex2(rock_rough, uv * 0.6, m).r, rock);
+
+	// Large-scale tonal variation so fields are not uniformly coloured.
+	alb *= 0.80 + 0.26 * fbm(wpos.xz * 0.012 + 20.0);
+	ALBEDO = alb;
+	NORMAL_MAP = nrm;
+	NORMAL_MAP_DEPTH = 1.2;
+	ROUGHNESS = clamp(rgh, 0.35, 1.0);
+	SPECULAR = 0.3;
 }

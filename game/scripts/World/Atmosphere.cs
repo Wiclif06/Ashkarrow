@@ -9,6 +9,20 @@ public partial class Atmosphere : Node3D
     DirectionalLight3D _moon = null!;
     Godot.Environment _env = null!;
     ProceduralSkyMaterial _sky = null!;
+    PanoramaSkyMaterial? _pano;
+    readonly System.Collections.Generic.List<OmniLight3D> _lamps = new();
+
+    /// <summary>Street lamps that switch on at dusk.</summary>
+    public void AddLamps(System.Collections.Generic.IEnumerable<Vector3> positions)
+    {
+        foreach (var p in positions)
+        {
+            var l = new OmniLight3D { LightColor = new Color(1f, 0.78f, 0.5f), LightEnergy = 0, OmniRange = 14, ShadowEnabled = false, DistanceFadeEnabled = true, DistanceFadeBegin = 120, DistanceFadeLength = 30 };
+            AddChild(l);
+            l.GlobalPosition = p;
+            _lamps.Add(l);
+        }
+    }
     GpuParticles3D _rain = null!;
     float _rainTarget;
     float _rainAmount;
@@ -26,26 +40,30 @@ public partial class Atmosphere : Node3D
             GroundBottomColor = new Color(0.08f, 0.08f, 0.07f), GroundHorizonColor = new Color(0.40f, 0.40f, 0.38f),
             SunAngleMax = 20, SunCurve = 0.12f,
         };
+        // Real overcast sky (Poly Haven HDRI) when available; procedural sky as fallback.
+        Material skyMat = _sky;
+        if (Core.AssetLib.Texture("res://assets/ph/hdri/overcast_soil_puresky_2k.hdr") is { } hdr)
+            skyMat = _pano = new PanoramaSkyMaterial { Panorama = hdr, EnergyMultiplier = 1f };
         _env = new Godot.Environment
         {
             BackgroundMode = Godot.Environment.BGMode.Sky,
-            Sky = new Sky { SkyMaterial = _sky },
+            Sky = new Sky { SkyMaterial = skyMat, ProcessMode = Sky.ProcessModeEnum.Realtime, RadianceSize = Sky.RadianceSizeEnum.Size256 },
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
             TonemapMode = Godot.Environment.ToneMapper.Aces,
-            TonemapExposure = 1.0f,
+            TonemapExposure = 0.68f, TonemapWhite = 6f,
             SsaoEnabled = true, SsaoRadius = 1.2f, SsaoIntensity = 1.6f,
             GlowEnabled = true, GlowIntensity = 0.35f, GlowBloom = 0.05f,
             FogEnabled = true, FogLightColor = new Color(0.55f, 0.56f, 0.55f), FogDensity = 0.0035f, FogAerialPerspective = 0.4f,
             VolumetricFogEnabled = true, VolumetricFogDensity = 0.012f, VolumetricFogAlbedo = new Color(0.8f, 0.8f, 0.78f),
             VolumetricFogLength = 120,
-            AdjustmentEnabled = true, AdjustmentSaturation = 0.82f, AdjustmentContrast = 1.08f,
+            AdjustmentEnabled = true, AdjustmentSaturation = 0.9f, AdjustmentContrast = 1.1f,
         };
         AddChild(new WorldEnvironment { Environment = _env });
 
         _sun = new DirectionalLight3D
         {
             ShadowEnabled = true, LightEnergy = 1.4f, LightColor = new Color(1f, 0.93f, 0.82f),
-            DirectionalShadowMaxDistance = 220, DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel4Splits,
+            DirectionalShadowMaxDistance = 110, DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits, ShadowBlur = 1.5f, DirectionalShadowBlendSplits = true,
         };
         _moon = new DirectionalLight3D { ShadowEnabled = false, LightEnergy = 0.08f, LightColor = new Color(0.55f, 0.62f, 0.85f) };
         AddChild(_sun);
@@ -83,7 +101,7 @@ public partial class Atmosphere : Node3D
 
         var day = Mathf.SmoothStep(-0.12f, 0.25f, elevation);
         var dusk = Mathf.Clamp(1f - Mathf.Abs(elevation) * 4f, 0f, 1f);
-        _sun.LightEnergy = 1.5f * day * (1f - _rainAmount * 0.55f);
+        _sun.LightEnergy = (_pano is null ? 1.5f : 0.95f) * day * (1f - _rainAmount * 0.55f);
         _sun.Visible = day > 0.01f;
         _sun.LightColor = new Color(1f, 0.93f, 0.82f).Lerp(new Color(1f, 0.55f, 0.3f), dusk);
         _moon.Visible = day < 0.6f;
@@ -95,8 +113,15 @@ public partial class Atmosphere : Node3D
         _sky.SkyTopColor = nightTop.Lerp(dayTop, day);
         _sky.SkyHorizonColor = nightHorizon.Lerp(dayHorizon, day).Lerp(new Color(0.75f, 0.45f, 0.28f), dusk * 0.5f * day);
         _sky.GroundHorizonColor = _sky.SkyHorizonColor * 0.7f;
-        _env.AmbientLightEnergy = Mathf.Lerp(0.12f, 0.75f, day);
-        _env.FogLightColor = _sky.SkyHorizonColor;
+        _env.AmbientLightEnergy = Mathf.Lerp(0.08f, _pano is null ? 0.75f : 0.45f, day);
+        if (_pano is not null)
+        {
+            _pano.EnergyMultiplier = Mathf.Lerp(0.012f, 1.0f, day) * (1f - _rainAmount * 0.35f);
+            _env.FogLightColor = new Color(0.62f, 0.64f, 0.66f) * Mathf.Lerp(0.05f, 1f, day);
+        }
+        var lampEnergy = day < 0.35f ? Mathf.Lerp(2.2f, 0f, day / 0.35f) : 0f;
+        foreach (var l in _lamps) l.LightEnergy = lampEnergy;
+        if (_pano is null) _env.FogLightColor = _sky.SkyHorizonColor;
         _env.FogDensity = Mathf.Lerp(0.0016f, 0.008f, _rainAmount) + (Weather == "Fog" ? 0.02f : 0f);
         _env.VolumetricFogDensity = Mathf.Lerp(0.004f, 0.02f, _rainAmount) + (Weather == "Fog" ? 0.04f : 0f);
 
