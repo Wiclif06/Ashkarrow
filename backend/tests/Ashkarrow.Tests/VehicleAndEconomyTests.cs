@@ -101,7 +101,7 @@ public class VehicleAndEconomyTests
 
         Assert.Equal(600, (await Get<BalanceDto>(server, $"/server/economy/balance/{p.AccountId}")).Wallet);
         var inv = await Get<ContainerDto>(host.As(p.Token), "/me/inventory");
-        Assert.Single(inv.Items, i => i.DefinitionId == "pistol_vk9");
+        Assert.Equal(2, inv.Items.Count(i => i.DefinitionId == "pistol_vk9")); // starter pistol + exactly one purchased
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public class VehicleAndEconomyTests
         var broke = await server.PostAsJsonAsync("/server/economy/buy", new { operationId = Op(), characterId = c.Id, definitionId = "pistol_vk9", quantity = 1 });
         await Expect(broke, HttpStatusCode.Conflict);
         Assert.Equal("insufficient_funds", await Error(broke));
-        Assert.Equal(3, (await Get<ContainerDto>(host.As(p.Token), "/me/inventory")).Items.Count); // nothing was created
+        Assert.Equal(5, (await Get<ContainerDto>(host.As(p.Token), "/me/inventory")).Items.Count); // nothing was created
 
         var bought = await Post<TradeResult>(server, "/server/economy/buy", new { operationId = Op(), characterId = c.Id, definitionId = "food_beans", quantity = 2 });
         Assert.Equal(220, bought.Wallet);

@@ -47,10 +47,11 @@ public partial class Atmosphere : Node3D
         _env = new Godot.Environment
         {
             BackgroundMode = Godot.Environment.BGMode.Sky,
-            Sky = new Sky { SkyMaterial = skyMat, ProcessMode = Sky.ProcessModeEnum.Realtime, RadianceSize = Sky.RadianceSizeEnum.Size256 },
+            // Incremental: the sky lighting is updated over several frames instead of every frame (it changes slowly).
+            Sky = new Sky { SkyMaterial = skyMat, ProcessMode = Sky.ProcessModeEnum.Incremental, RadianceSize = Sky.RadianceSizeEnum.Size256 },
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-            TonemapMode = Godot.Environment.ToneMapper.Aces,
-            TonemapExposure = 0.68f, TonemapWhite = 6f,
+            TonemapMode = Godot.Environment.ToneMapper.Agx,
+            TonemapExposure = 1.0f, TonemapWhite = 8f,
             SsaoEnabled = true, SsaoRadius = 1.2f, SsaoIntensity = 1.6f,
             GlowEnabled = true, GlowIntensity = 0.35f, GlowBloom = 0.05f,
             FogEnabled = true, FogLightColor = new Color(0.55f, 0.56f, 0.55f), FogDensity = 0.0035f, FogAerialPerspective = 0.4f,
@@ -88,6 +89,27 @@ public partial class Atmosphere : Node3D
             },
         };
         AddChild(_rain);
+        Core.Graphics.Changed += ApplyQuality;
+        ApplyQuality();
+    }
+
+    public override void _ExitTree() => Core.Graphics.Changed -= ApplyQuality;
+
+    /// <summary>Post-processing and shadows per graphics preset.</summary>
+    void ApplyQuality()
+    {
+        var q = Core.Graphics.Preset;
+        _env.SsaoEnabled = Core.Graphics.Ssao;
+        _env.SsilEnabled = Core.Graphics.Ssil;
+        _env.SsilRadius = 6; _env.SsilIntensity = 0.8f;
+        _env.SsrEnabled = Core.Graphics.Ssr;
+        _env.SsrMaxSteps = 48; _env.SsrFadeIn = 0.2f; _env.SsrFadeOut = 2f;
+        _env.GlowEnabled = Core.Graphics.Glow;
+        _env.VolumetricFogEnabled = Core.Graphics.Volumetric;
+        _sun.DirectionalShadowMaxDistance = Core.Graphics.ShadowDistance;
+        _sun.DirectionalShadowMode = q >= Core.Quality.High ? DirectionalLight3D.ShadowMode.Parallel4Splits : DirectionalLight3D.ShadowMode.Parallel2Splits;
+        _sun.ShadowBlur = q == Core.Quality.Low ? 0.5f : 1.5f;
+        _rain.Amount = q switch { Core.Quality.Low => 1500, Core.Quality.Medium => 3000, _ => 6000 };
     }
 
     public override void _Process(double delta)
@@ -101,7 +123,7 @@ public partial class Atmosphere : Node3D
 
         var day = Mathf.SmoothStep(-0.12f, 0.25f, elevation);
         var dusk = Mathf.Clamp(1f - Mathf.Abs(elevation) * 4f, 0f, 1f);
-        _sun.LightEnergy = (_pano is null ? 1.5f : 0.95f) * day * (1f - _rainAmount * 0.55f);
+        _sun.LightEnergy = (_pano is null ? 1.5f : 1.25f) * day * (1f - _rainAmount * 0.55f);
         _sun.Visible = day > 0.01f;
         _sun.LightColor = new Color(1f, 0.93f, 0.82f).Lerp(new Color(1f, 0.55f, 0.3f), dusk);
         _moon.Visible = day < 0.6f;
@@ -126,15 +148,18 @@ public partial class Atmosphere : Node3D
         _env.VolumetricFogDensity = Mathf.Lerp(0.004f, 0.02f, _rainAmount) + (Weather == "Fog" ? 0.04f : 0f);
 
         // Weather: Dynamic cycles rain using the world clock; fixed modes force it.
-        _rainTarget = Weather switch
-        {
-            "Rain" => 1f, "Storm" => 1f, "Clear" => 0f, "Fog" => 0f,
-            // Short showers around ~02h and ~14h; mostly dry otherwise.
-            _ => Mathf.Clamp(Mathf.Sin(Hour * 0.5f + 0.6f) * 3f - 2.4f, 0f, 1f),
-        };
+        _rainTarget = RainAt(Weather, Hour);
         _rainAmount = Mathf.MoveToward(_rainAmount, _rainTarget, (float)delta * 0.05f);
         _rain.Emitting = _rainAmount > 0.05f;
         _rain.AmountRatio = _rainAmount;
         if (Follow is not null) _rain.GlobalPosition = Follow.GlobalPosition + Vector3.Up * 18;
     }
+
+    /// <summary>Rain intensity 0..1 for a weather mode and hour (shared by the client visuals and the server survival rules).</summary>
+    public static float RainAt(string weather, float hour) => weather switch
+    {
+        "Rain" => 1f, "Storm" => 1f, "Clear" => 0f, "Fog" => 0f,
+        // Short showers around ~02h and ~14h; mostly dry otherwise.
+        _ => Mathf.Clamp(Mathf.Sin(hour * 0.5f + 0.6f) * 3f - 2.4f, 0f, 1f),
+    };
 }

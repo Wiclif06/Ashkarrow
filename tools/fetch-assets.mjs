@@ -17,11 +17,29 @@ const models = [
   "boulder_01", "rock_moss_set_01", "rock_moss_set_02", "dead_tree_trunk", "tree_stump_01",
   // town props
   "street_lamp_01", "trashbag", "modular_electricity_poles",
+  // loot containers
+  "wooden_military_crate", "old_military_crate", "wooden_crate_01", "wooden_crate_02", "ammo_box", "medical_box", "metal_tool_chest",
+  // set dressing
+  "concrete_road_barrier", "concrete_road_barrier_02", "covered_car", "old_tyre", "wooden_barrels_01", "Barrel_01", "metal_jerrycan",
+  "propane_tank", "cardboard_box_01", "metal_trash_can", "fire_hydrant", "portable_generator", "flood_lights", "modular_chainlink_fence",
+  "rollershutter_door", "rollershutter_window_01",
+  // first-person weapons
+  "service_pistol", "fish_knife",
+  // city buildings
+  "modular_urban_apartments_facade", "modular_factory_facade", "rollershutter_window_02",
+  // furniture (house interiors)
+  "Sofa_01", "sofa_02", "ArmChair_01", "Rockingchair_01", "CoffeeTable_01", "WoodenTable_02", "dining_table", "WoodenChair_01",
+  "dining_chair_02", "plastic_monobloc_chair_01", "old_bed_frame", "vintage_day_bed", "Shelf_01", "wooden_bookshelf_worn",
+  "drawer_cabinet", "painted_wooden_cabinet", "vintage_cabinet_01", "modern_wooden_cabinet", "ClassicNightstand_01", "side_table_01",
+  "steel_frame_shelves_01", "metal_office_desk", "potted_plant_01", "hanging_picture_frame_01",
 ];
 const rawModels = ["fir_tree_01", "fir_sapling"];   // reduced to game LODs by tools/build-trees.mjs
 const textures = [
   "aerial_grass_rock", "forrest_ground_01", "brown_mud_leaves_01", "rocky_terrain_02",
   "asphalt_02", "brushed_concrete", "brick_4", "plastered_wall", "rusty_metal_02", "wood_planks_dirt", "bark_brown_02",
+  // houses
+  "clay_roof_tiles", "grey_roof_tiles", "red_slate_roof_tiles_01", "beige_wall_001", "blue_plaster_weathered",
+  "brick_wall_001", "brown_planks_05", "broken_wall", "concrete_tile_facade",
 ];
 const hdris = ["overcast_soil_puresky"];
 

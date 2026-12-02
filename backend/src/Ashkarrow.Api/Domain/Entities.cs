@@ -201,6 +201,8 @@ public class LootSpawnPoint
     public Guid ContainerId { get; set; }
     /// <summary>When the point may spawn again; null while its loot is still lying there.</summary>
     public DateTime? NextSpawnAt { get; set; }
+    /// <summary>The item that lay here last, so the next restock brings something different.</summary>
+    [MaxLength(64)] public string? LastDefinitionId { get; set; }
 }
 
 /// <summary>Idempotency record: every state-changing game server call carries an operation id.

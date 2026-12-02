@@ -40,6 +40,7 @@ public partial class Main : Node
     public override void _Ready()
     {
         SetupInput();
+        Sfx.SetupBuses();
         _args = OS.GetCmdlineUserArgs();
         _backendUrl = Arg("--backend") ?? System.Environment.GetEnvironmentVariable("ASHKARROW_BACKEND") ?? _backendUrl;
         _serverKey = System.Environment.GetEnvironmentVariable("ASHKARROW_SERVER_KEY");
@@ -51,8 +52,14 @@ public partial class Main : Node
         GetTree().AutoAcceptQuit = false;
 
         if (_args.Contains("--server")) { StartDedicated(); return; }
+        Graphics.Load();
+        Graphics.ApplyViewport(GetViewport());
+        Graphics.Changed += () => Graphics.ApplyViewport(GetViewport());
         _menuLayer = new CanvasLayer { Layer = 20 };
         AddChild(_menuLayer);
+        var overlay = new CanvasLayer { Layer = 30 };
+        AddChild(overlay);
+        overlay.AddChild(new FpsCounter());
         if (_args.Contains("--autotest")) { _ = AutoTest(); return; }
         if (_args.Contains("--autojoin")) { _ = AutoJoin(); return; }
         ShowMenu();
@@ -79,6 +86,7 @@ public partial class Main : Node
         Key("move_forward", Godot.Key.W); Key("move_back", Godot.Key.S); Key("move_left", Godot.Key.A); Key("move_right", Godot.Key.D);
         Key("jump", Godot.Key.Space); Key("sprint", Godot.Key.Shift); Key("crouch", Godot.Key.C); Key("interact", Godot.Key.E);
         Key("inventory", Godot.Key.Tab); Key("reload", Godot.Key.R); Key("toggle_view", Godot.Key.V); Key("chat", Godot.Key.Enter);
+        Key("weapon_1", Godot.Key.Key1); Key("weapon_2", Godot.Key.Key2); Key("weapon_3", Godot.Key.Key3); Key("holster", Godot.Key.X);
         Mouse("fire", MouseButton.Left); Mouse("aim", MouseButton.Right);
     }
 
@@ -139,7 +147,7 @@ public partial class Main : Node
         Multiplayer.MultiplayerPeer = peer;
         StartServerSimulation();
         StartClient();
-        _net.RpcId(1, GameNet.MethodName.Hello, _auth!.Token);
+        _net.RpcId(1, GameNet.MethodName.Hello, _auth!.Token, CharacterChoice.Saved ?? "");
         return null;
     }
 
@@ -159,7 +167,7 @@ public partial class Main : Node
     {
         Multiplayer.ConnectedToServer -= OnConnected;
         StartClient();
-        _net.RpcId(1, GameNet.MethodName.Hello, _auth!.Token);
+        _net.RpcId(1, GameNet.MethodName.Hello, _auth!.Token, CharacterChoice.Saved ?? "");
     }
 
     void OnConnectionFailed()
@@ -277,19 +285,31 @@ public partial class Main : Node
         }
         catch (BackendException e) { Log("FAIL backend: " + e.Message); Quit(); return; }
 
+        // Character picker: show a man and a woman, keep the woman for the match.
+        var previousChoice = CharacterChoice.Saved;
+        _menu!.ShowPlay(_auth.Username, true);
+        _menu.SelectCharacter("m_leonard");
+        await Wait(2.0);
+        Shot("00b_character_male.png");
+        _menu.SelectCharacter("f_kate");
+        await Wait(2.0);
+        Shot("00c_character_female.png");
+
         var err = Host();
+        CharacterChoice.Saved = previousChoice;   // the test must not change the player's own pick
         if (err is not null) { Log("FAIL host: " + err); Quit(); return; }
         for (var i = 0; i < 100 && _client is { Welcomed: false }; i++) await Wait(0.1);
         if (_client is not { Welcomed: true }) { Log("FAIL: no welcome"); Quit(); return; }
         var c = _client;
         c.DebugServerTeleport = pos => _server?.DebugTeleport(1, pos);
+        _server!.DebugInvincible(1, true);   // the scripted tour measures things; it must not die on the way
         await Wait(4.0);
         Shot("01_spawn.png");
 
         if (_args.Contains("--perfprobe"))
         {
             // Look across the forest and measure FPS with each feature switched off in turn.
-            c.DebugTeleport(new Vector3(-20, 0, -120), 0.6f);
+            c.DebugTeleport(new Vector3(200, 0, -800), 0.6f);
             await Wait(5.0);
             Log($"probe baseline fps={Engine.GetFramesPerSecond()} cpu_process_ms={Performance.GetMonitor(Performance.Monitor.TimeProcess) * 1000:0.0} physics_ms={Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000:0.0}");
             foreach (var f in new[] { "volumetric", "ssao", "glow", "shadows", "grass", "vegetation", "terrain" })
@@ -307,22 +327,44 @@ public partial class Main : Node
         }
         Log($"debug: {c.DebugSummary()}");
 
-        // Loot: teleport next to a crate with items, open it, take the first item.
+        // Ground loot: stand next to an item lying on the floor, look at it, press E.
         if (c.DebugGoToLoot())
         {
             await Wait(1.0);
-            c.DebugOpenNearest();
+            c.Me!.LookDown(0.6f);
+            await Wait(0.6);
+            Shot("02_ground_item.png");
+            var before = c.DebugInventoryList();
+            var picked = c.DebugPickNearest();
             await Wait(1.5);
-            Shot("02_container.png");
-            c.DebugTakeFirst();
-            await Wait(1.5);
-            Shot("03_after_take.png");
+            Log($"picked up '{picked}': before [{before}] after [{c.DebugInventoryList()}]");
+            Shot("03_after_pickup.png");
+            c.Me.LookDown(0);
+        }
+        else Log("WARN: no item on the ground found");
+
+        // Clothing: find a spot with clothes on the floor, pick it up, it is worn automatically.
+        Log($"clothing before: {_server.DebugWorn(1)}");
+        if (await _server.DebugFindLoot("cloth_") is { } cloth && c.DebugGoToLoot(cloth.Pos))
+        {
+            Log($"clothing on the ground: {cloth.Item} at {cloth.Pos}");
+            await Wait(1.0);
+            c.Me!.LookDown(0.6f);
+            await Wait(0.6);
+            Shot("03b_clothing_ground.png");
+            c.DebugPickNearest();
+            await Wait(2.0);
+            Log($"clothing after pickup: {_server.DebugWorn(1)}");
+            c.Me.LookDown(0);
+            c.InventoryScreen.Open();
+            await Wait(0.8);
+            Shot("03c_wearing.png");
             c.InventoryScreen.Close();
         }
-        else Log("WARN: no crate with loot found");
+        else Log("WARN: no clothing on the ground found");
 
         // Third person in town.
-        c.DebugTeleport(new Vector3(-110, 0, 58), 0);
+        c.DebugTeleport(new Vector3(-950, 0, 700), 0);
         c.Me!.ToggleView();
         await Wait(1.5);
         Shot("04_town_third_person.png");
@@ -331,11 +373,67 @@ public partial class Main : Node
         c.Me.ToggleView();
 
         // Military base and the infected.
-        c.DebugTeleport(new Vector3(150, 0, -85), 0);
+        c.DebugTeleport(new Vector3(1250, 0, -1100), 0);
         await Wait(3.0);
         Shot("05_military_base.png");
         await Wait(3.0);
         Log("perf: " + c.DebugSummary());
+
+        // The city and the airport.
+        c.DebugTeleport(new Vector3(950, 0, 1100), 0);
+        await Wait(4.0);
+        Shot("05b_porto_velho.png");
+        Log("perf: " + c.DebugSummary());
+        c.DebugTeleport(new Vector3(-1010, 0, -1190), -1.2f);
+        await Wait(4.0);
+        Shot("05c_aeroporto.png");
+        Log("perf: " + c.DebugSummary());
+        c.DebugTeleport(new Vector3(-950, 0, 660), 0.5f);
+        await Wait(3.0);
+        Shot("05d_casas.png");
+
+        // City landmarks: police station, hospital, market and a church square.
+        foreach (var (sign, idx, file) in new[] { ("POLÍCIA", 1, "05e_delegacia.png"), ("HOSPITAL", 1, "05f_hospital.png"), ("MERCADO", 0, "05g_mercado.png"), ("PREFEITURA", 0, "05h_prefeitura.png") })
+        {
+            if (!c.DebugGoToLandmark(sign, idx)) { Log($"WARN: no {sign} landmark"); continue; }
+            await Wait(3.0);
+            Shot(file);
+        }
+        Log("perf: " + c.DebugSummary());
+
+        // Houses: walk up to a front door, open it with E, step inside.
+        if (c.DebugGoToDoor(-4))
+        {
+            await Wait(2.5);
+            var door = c.DebugNearDoor;
+            Shot("05i_porta_fechada.png");
+            c.DebugToggleDoor();
+            await Wait(1.2);
+            Log($"door {door}: open={(door >= 0 && c.DebugDoorOpen(door))}");
+            Shot("05j_porta_aberta.png");
+            if (door >= 0)
+            {
+                c.DebugEnterDoor(door, 0.9f);
+                c.Me!.RotateY(1.0f);
+                c.Me.LookDown(0.35f);
+                await Wait(1.5);
+                Shot("05k_interior_sala.png");
+                c.Me.RotateY(-2.0f);
+                await Wait(0.5);
+                Shot("05k2_interior_sala.png");
+                c.Me.LookDown(0);
+                c.DebugEnterDoor(door, 4.6f);
+                c.Me!.RotateY(0.5f);
+                await Wait(1.0);
+                Shot("05l_interior_quarto.png");
+                c.DebugGoToDoor(-4);
+                await Wait(0.5);
+                c.DebugToggleDoor();
+                await Wait(1.0);
+                Log($"door {door} after second E: open={c.DebugDoorOpen(door)}");
+            }
+        }
+        else Log("WARN: no house door found");
 
         // Night.
         c.OnClock(22.5f, "Clear");
@@ -345,21 +443,72 @@ public partial class Main : Node
         Log("perf: " + c.DebugSummary());
         c.OnClock(10f, "Clear");
 
-        // Combat: fight the nearest infected with bare hands (they fight back).
-        Log("before combat: " + _server!.DebugState(1));
-        for (var i = 0; i < 40; i++)
+        // Combat: starter kit, then the pistol at 6 m and the knife up close (the infected fight back).
+        Log("starter: " + c.DebugInventoryList() + " | equipped " + c.DebugWeapon);
+        // Weapon keys: 2 holsters the pistol already in hand, 2 again draws it; then it must show in the third-person hand.
+        c.DrawSlot(2);
+        await Wait(0.6);
+        Log("key 2 (holster): equipped " + c.DebugWeapon);
+        c.DrawSlot(2);
+        await Wait(0.12);
+        Shot("07a_drawing_pistol.png");
+        await Wait(0.6);
+        Log("key 2 (draw): equipped " + c.DebugWeapon);
+        c.DebugTeleport(new Vector3(-950, 0, 700), 0);
+        c.Me!.ToggleView();
+        await Wait(1.5);
+        Shot("07b_pistol_third_person.png");
+        c.Me.ToggleView();
+        c.DrawSlot(3);
+        await Wait(0.6);
+        Log("key 3: equipped " + c.DebugWeapon);
+        c.DrawSlot(2);
+        await Wait(0.6);
+        _server!.DebugHeal(1);
+        async Task Fight(string label, float distance, int swings, double interval)
         {
-            if (_server.DebugNearestZombie(c.Me.GlobalPosition) is not { } zp) break;
-            var away = (c.Me.GlobalPosition - zp) with { Y = 0 };
-            var stand = zp + (away.Length() > 0.1f ? away.Normalized() : Vector3.Back) * 1.4f;
-            if (c.Me.GlobalPosition.DistanceTo(stand) > 3) c.DebugTeleport(stand, 0);
-            c.DebugFaceAndAttack(zp);
-            await Wait(0.55);
-            if (i == 6) Shot("07_combat.png");
+            Log($"before {label}: " + _server.DebugState(1));
+            for (var i = 0; i < swings; i++)
+            {
+                if (_server.DebugNearestZombie(c.Me!.GlobalPosition) is not { } zp) break;
+                var away = (c.Me.GlobalPosition - zp) with { Y = 0 };
+                var stand = zp + (away.Length() > 0.1f ? away.Normalized() : Vector3.Back) * distance;
+                if (c.Me.GlobalPosition.DistanceTo(stand) > distance + 2) c.DebugTeleport(stand, 0);
+                Log($"{label} swing {i} at {zp} me={c.Me.GlobalPosition}");
+                c.DebugFaceAndAttack(zp);
+                await Wait(interval);
+                if (i == 4) Shot($"07_combat_{label}.png");
+            }
+            Log($"after {label}: " + _server.DebugState(1));
         }
-        Log("after combat: " + _server.DebugState(1));
+        await Fight("pistol", 6f, 12, 0.35);
+        c.DebugEquip("melee_knife");
+        await Wait(0.5);
+        Log("equipped " + c.DebugWeapon);
+        _server.DebugHeal(1);
+        // Controlled melee check: a fresh infected 1.3 m ahead, then knife swings at it.
+        c.DebugTeleport(new Vector3(-100, 0, 230), 0);
+        await Wait(1.0);
+        if (_server.DebugZombieInFront(1, 1.3f) is { } target)
+        {
+            var before = _server.DebugZombieHits;
+            for (var i = 0; i < 4; i++) { c.DebugFaceAndAttack(target); await Wait(0.5); }
+            Log($"melee check: {_server.DebugZombieHits - before} hits out of 4 swings at 1.3 m");
+            Shot("07_combat_knife_close.png");
+        }
+        // Close look at the infected models and the player character (third person).
+        c.DebugTeleport(new Vector3(-130, 0, 240), 0);
+        await Wait(1.0);
+        _server.DebugZombieInFront(1, 4.5f);
+        _server.DebugZombieInFront(1, 7f);
+        c.Me!.ToggleView();
+        await Wait(2.5);
+        Shot("10_infected_close.png");
+        c.Me.ToggleView();
+        await Fight("knife", 1.3f, 20, 0.5);
 
         // Death: items go to a corpse; respawn with a fresh kit.
+        _server.DebugInvincible(1, false);
         _server.DebugKill(1);
         await Wait(2.5);
         Shot("08_death.png");

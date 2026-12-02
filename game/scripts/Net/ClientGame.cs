@@ -27,8 +27,10 @@ public partial class ClientGame : Node3D
 
     readonly Dictionary<int, (Humanoid Body, Label3D Tag, Vector3 Target, float Yaw)> _others = new();
     readonly Dictionary<int, string> _names = new();
+    readonly Dictionary<int, string> _models = new();
+    readonly Dictionary<int, string> _held = new();
     readonly Dictionary<int, (Humanoid Body, Vector3 Target, float Yaw, double NextGroan)> _zombies = new();
-    readonly Dictionary<string, (Node3D Node, Vector3 Pos, bool Has, MeshInstance3D Lid)> _loot = new();
+    readonly Dictionary<string, (Node3D Node, Vector3 Pos, string Item, string Name)> _loot = new();
     readonly Dictionary<string, (Node3D Node, Vector3 Pos)> _corpses = new();
 
     string _weapon = "fists";
@@ -36,6 +38,7 @@ public partial class ClientGame : Node3D
     bool _alive = true;
     double _nextShot;
     string? _nearContainer;
+    int _nearDoor = -1;
     float _hour = 9;
     public Action? OnLeave;
     public Action<string>? OnDisconnected;
@@ -106,13 +109,20 @@ public partial class ClientGame : Node3D
         _world.Build(worldRoot, visuals: true, collision: !Multiplayer.IsServer());
 
         foreach (var l in w.GetProperty("loot").EnumerateArray())
-            AddLoot(l.GetProperty("c").GetString()!, Vec(l.GetProperty("p")), l.GetProperty("h").GetBoolean());
+            AddLoot(l.GetProperty("c").GetString()!, Vec(l.GetProperty("p")), l.GetProperty("i").GetString()!, l.GetProperty("n").GetString()!);
+        if (w.TryGetProperty("doors", out var openDoors))
+            foreach (var d in openDoors.EnumerateArray())
+                if (_world.DoorNodes.TryGetValue(d.GetInt32(), out var door)) door.SetOpen(true, instant: true);
         foreach (var c in w.GetProperty("corpses").EnumerateArray())
-            OnCorpseAdded(c.GetProperty("c").GetString()!, Vec(c.GetProperty("p")), c.GetProperty("n").GetString()!);
+            OnCorpseAdded(c.GetProperty("c").GetString()!, Vec(c.GetProperty("p")), c.GetProperty("n").GetString()!, c.GetProperty("m").GetString()!);
         foreach (var p in w.GetProperty("players").EnumerateArray())
+        {
             _names[p.GetProperty("peer").GetInt32()] = p.GetProperty("name").GetString()!;
+            _models[p.GetProperty("peer").GetInt32()] = p.GetProperty("model").GetString()!;
+            if (p.TryGetProperty("weapon", out var pw)) _held[p.GetProperty("peer").GetInt32()] = pw.GetString() ?? "";
+        }
 
-        _me = new LocalPlayer { Name = "LocalPlayer", Perspective = w.GetProperty("perspective").GetString()! };
+        _me = new LocalPlayer { Name = "LocalPlayer", Perspective = w.GetProperty("perspective").GetString()!, Model = w.GetProperty("model").GetString()! };
         _me.SendMove = (pos, yaw, pitch, flags) => ToServer(GameNet.MethodName.Move, pos, yaw, pitch, flags);
         AddChild(_me);
         _me.Teleport(Vec(w.GetProperty("pos")));
@@ -134,14 +144,16 @@ public partial class ClientGame : Node3D
 
     public void OnRejected(string reason) => OnDisconnected?.Invoke(reason);
 
-    public void OnPlayerInfo(int peer, string name)
+    public void OnPlayerInfo(int peer, string name, string model)
     {
         _names[peer] = name;
+        _models[peer] = model;
         if (peer != Multiplayer.GetUniqueId() && Welcomed) _hud.Notice($"{name} entrou no servidor.", Ui.Muted);
     }
 
     public void OnPlayerLeft(int peer)
     {
+        _held.Remove(peer);
         if (_others.Remove(peer, out var o)) o.Body.QueueFree();
         if (_names.Remove(peer, out var name)) _hud.Notice($"{name} saiu.", Ui.Muted);
     }
@@ -164,9 +176,10 @@ public partial class ClientGame : Node3D
             var flags = (int)data[i * 6 + 5];
             if (!_others.TryGetValue(id, out var o))
             {
-                var body = Humanoid.Create(HumanoidStyle.Survivor);
+                var body = Humanoid.Create(HumanoidStyle.Survivor, _models.GetValueOrDefault(id));
                 AddChild(body);
                 body.GlobalPosition = pos;
+                body.SetHeld(_held.GetValueOrDefault(id, ""));
                 var tag = new Label3D { Text = _names.GetValueOrDefault(id, "?"), Position = new Vector3(0, 2.15f, 0), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, FontSize = 28, Modulate = new Color(1, 1, 1, 0.8f), NoDepthTest = false };
                 body.AddChild(tag);
                 o = (body, tag, pos, 0);
@@ -211,14 +224,25 @@ public partial class ClientGame : Node3D
             }
             z.Target = pos;
             z.Yaw = data[i * 6 + 3];
+            var wasDead = z.Body.Dead;
+            var wasAttacking = z.Body.Attacking;
             z.Body.Dead = state == ZombieState.Dead;
             z.Body.Attacking = state == ZombieState.Attack;
+            z.Body.Staggering = state == ZombieState.Stagger;
             z.Body.Speed = kindSpeed % 100;
+
+            // Recorded voices: brutes deeper, runners higher; louder and more frequent when hunting.
             var now = Time.GetTicksMsec() / 1000.0;
-            if (state is ZombieState.Chase or ZombieState.Attack && now > z.NextGroan && _me is not null && pos.DistanceTo(_me.GlobalPosition) < 35)
+            var voicePitch = (kind switch { ZombieKind.Brute => 0.72f, ZombieKind.Runner => 1.12f, ZombieKind.Military => 0.9f, _ => 1f }) * (float)GD.RandRange(0.93, 1.07);
+            var head = pos + Vector3.Up * 1.6f;
+            var near = _me is not null && pos.DistanceTo(_me.GlobalPosition) < 45;
+            if (near && z.Body.Dead && !wasDead) Sfx.PlayVoice(this, "death", head, voicePitch, 0);
+            else if (near && z.Body.Attacking && !wasAttacking) { Sfx.PlayVoice(this, "attack", head, voicePitch, 2); z.NextGroan = now + 1.5; }
+            else if (near && !z.Body.Dead && now > z.NextGroan)
             {
-                z.NextGroan = now + GD.RandRange(3, 7);
-                Sfx.PlayAt(this, "groan", pos + Vector3.Up * 1.6f, -6, (float)GD.RandRange(0.8, 1.2), 40);
+                var hunting = state is ZombieState.Chase or ZombieState.Attack;
+                z.NextGroan = now + (hunting ? GD.RandRange(2.5, 5) : GD.RandRange(7, 15));
+                Sfx.PlayVoice(this, "moan", head, voicePitch, hunting ? 0 : -7);
             }
             _zombies[id] = z;
         }
@@ -238,8 +262,17 @@ public partial class ClientGame : Node3D
             o.Body.Rotation = o.Body.Rotation with { Y = Mathf.LerpAngle(o.Body.Rotation.Y, o.Yaw, t) };
             o.Body.Speed = o.Body.GlobalPosition.DistanceTo(o.Target) * 12;
         }
+        var eye = GetViewport().GetCamera3D()?.GlobalPosition ?? Vector3.Zero;
         foreach (var (_, z) in _zombies)
         {
+            // Far infected are hidden and not animated (skinning 240 characters every frame costs more than drawing them).
+            var far = z.Target.DistanceSquaredTo(eye) > 170f * 170f;
+            if (far == z.Body.Visible)
+            {
+                z.Body.Visible = !far;
+                z.Body.ProcessMode = far ? ProcessModeEnum.Disabled : ProcessModeEnum.Inherit;
+            }
+            if (far) { z.Body.GlobalPosition = z.Target; continue; }
             z.Body.GlobalPosition = z.Body.GlobalPosition.Lerp(z.Target, t);
             z.Body.Rotation = z.Body.Rotation with { Y = Mathf.LerpAngle(z.Body.Rotation.Y, z.Yaw, t) };
         }
@@ -250,12 +283,14 @@ public partial class ClientGame : Node3D
         var region = _world?.RegionAt(_me.GlobalPosition);
         _hud.SetRegion(region?.Name ?? "Floresta", region?.DangerTier ?? 1, _hour);
         _hud.SetCrosshair(!_inv.IsOpen && _alive);
+        _hud.SetHeading(_me.Rotation.Y);
 
         // Interaction prompt.
         _nearContainer = null;
         var best = 2.6f;
         foreach (var (id, l) in _loot)
         {
+            if (l.Item == "") continue;   // empty spot: nothing lies there
             var d = l.Pos.DistanceTo(_me.GlobalPosition);
             if (d < best) { best = d; _nearContainer = id; }
         }
@@ -264,8 +299,22 @@ public partial class ClientGame : Node3D
             var d = c.Pos.DistanceTo(_me.GlobalPosition);
             if (d < best) { best = d; _nearContainer = id; }
         }
+        // A door wins when it is nearer than any item (doors are measured from the middle of the leaf).
+        _nearDoor = -1;
+        if (_world is not null)
+        {
+            var doorBest = Mathf.Min(best, 1.9f);
+            var chest = _me.GlobalPosition + Vector3.Up;
+            foreach (var def in _world.Doors)
+            {
+                var dd = def.Center.DistanceTo(chest);
+                if (dd < doorBest) { doorBest = dd; _nearDoor = def.Id; }
+            }
+            if (_nearDoor >= 0) _nearContainer = null;
+        }
         if (!_inv.IsOpen)
-            _hud.SetPrompt(_nearContainer is null || !_alive ? "" : _corpses.ContainsKey(_nearContainer) ? "[E] Revistar corpo" : _loot[_nearContainer].Has ? "[E] Vasculhar" : "[E] Vasculhar (vazio)");
+            _hud.SetPrompt(!_alive ? "" : _nearDoor >= 0 ? (_world!.DoorNodes.TryGetValue(_nearDoor, out var dn) && dn.IsOpen ? "[E] Fechar porta" : "[E] Abrir porta")
+                : _nearContainer is null ? "" : _corpses.ContainsKey(_nearContainer) ? "[E] Revistar corpo" : $"[E] Pegar {_loot[_nearContainer].Name}");
 
         // Firing (automatic weapons fire while held).
         var w = ItemRules.Weapons.GetValueOrDefault(_weapon, ItemRules.Fists);
@@ -276,7 +325,8 @@ public partial class ClientGame : Node3D
             var aim = _me.AimPoint(w.Range);
             var dir = (aim - _me.Eye).Normalized();
             ToServer(GameNet.MethodName.Fire, _me.Eye, dir);
-            if (w.Mode != FireMode.Melee && _mag > 0) _me.Kick(w.Recoil);
+            if (w.Mode == FireMode.Melee) _me.Swing();
+            else if (_mag > 0) _me.Kick(w.Recoil);
         }
         _me.Camera.Fov = Mathf.Lerp(_me.Camera.Fov, Input.IsActionPressed("aim") && CanAct() ? 50 : 75, (float)delta * 10);
     }
@@ -286,6 +336,7 @@ public partial class ClientGame : Node3D
     public override void _UnhandledInput(InputEvent e)
     {
         if (_me is null) return;
+        if (e is InputEventKey { Pressed: true, Echo: false, PhysicalKeycode: Key.F3 }) { Graphics.Set(showFps: !Graphics.ShowFps); return; }
         if (e.IsActionPressed("ui_cancel"))
         {
             if (_chat.Visible) { _chat.Visible = false; Input.MouseMode = Input.MouseModeEnum.Captured; }
@@ -306,9 +357,15 @@ public partial class ClientGame : Node3D
         else if (e.IsActionPressed("interact"))
         {
             if (_inv.IsOpen && _inv.ContainerId is not null) _inv.Close();
+            else if (_nearDoor >= 0) ToServer(GameNet.MethodName.ToggleDoor, _nearDoor);
+            else if (_nearContainer is not null && _loot.ContainsKey(_nearContainer)) PickUp(_nearContainer);
             else if (_nearContainer is not null) ToServer(GameNet.MethodName.OpenContainer, _nearContainer);
         }
         else if (e.IsActionPressed("reload")) ToServer(GameNet.MethodName.Reload);
+        else if (e.IsActionPressed("weapon_1")) DrawSlot(1);
+        else if (e.IsActionPressed("weapon_2")) DrawSlot(2);
+        else if (e.IsActionPressed("weapon_3")) DrawSlot(3);
+        else if (e.IsActionPressed("holster") && _equippedId is not null) ToServer(GameNet.MethodName.Equip, _equippedId);
         else if (e.IsActionPressed("chat"))
         {
             _chat.Visible = true;
@@ -332,13 +389,80 @@ public partial class ClientGame : Node3D
         {
             _me.Stamina = s.GetProperty("stamina").GetSingle();
             _me.LegFracture = s.GetProperty("legFracture").GetBoolean();
-            _me.SetWeaponVisible(s.GetProperty("magSize").GetInt32() > 0);
+            _me.SetWeapon(_weapon, s.GetProperty("magSize").GetInt32() == 0);
         }
+    }
+
+    string? _equippedId;
+
+    /// <summary>Keys 1/2/3: draw the best long gun / pistol / melee weapon in the backpack; same key again holsters it.</summary>
+    public void DrawSlot(int slot)
+    {
+        if (_lastInventory is not { } inv) return;
+        string? best = null;
+        var bestRarity = -1;
+        foreach (var it in inv.GetProperty("items").EnumerateArray())
+        {
+            var def = it.GetProperty("definitionId").GetString()!;
+            if (!WeaponModels.InSlot(def, slot)) continue;
+            var id = it.GetProperty("id").GetString()!;
+            if (id == _equippedId) { best = id; break; }   // already in hand → toggles off
+            var rarity = it.TryGetProperty("durability", out var d) && d.ValueKind == JsonValueKind.Number ? (int)d.GetSingle() : 0;
+            if (rarity > bestRarity) { bestRarity = rarity; best = id; }
+        }
+        if (best is null) { _hud.Notice(slot switch { 1 => "Sem arma longa na mochila.", 2 => "Sem pistola na mochila.", _ => "Sem arma branca na mochila." }, Ui.Muted); return; }
+        ToServer(GameNet.MethodName.Equip, best);
+    }
+
+    public void OnDoorState(int id, bool open)
+    {
+        if (_world is not null && _world.DoorNodes.TryGetValue(id, out var door)) door.SetOpen(open);
+    }
+
+    /// <summary>Test hook: door nearest to the player, or -1.</summary>
+    public int DebugNearDoor => _nearDoor;
+
+    /// <summary>Test hook: stand in front of a house door (outside), facing it.</summary>
+    public bool DebugGoToDoor(int index)
+    {
+        if (_world is null || _me is null) return false;
+        // Negative index: the n-th house front door (house doors are the 1.1 m wide ones).
+        var houses = _world.Doors.FindAll(x => x.Width > 1.0f);
+        if (index < 0) { if (-index - 1 >= houses.Count) return false; index = houses[-index - 1].Id; }
+        if (index >= _world.Doors.Count) return false;
+        var def = _world.Doors[index];
+        var outward = def.Hinge.Basis.Z with { Y = 0 };
+        outward = outward.Normalized();
+        DebugTeleport(def.Center + outward * 1.5f, Mathf.Atan2(outward.X, outward.Z));
+        return true;
+    }
+
+    /// <summary>Test hook: step through the door into the room behind it, looking in.</summary>
+    public void DebugEnterDoor(int id, float depth = 2.6f)
+    {
+        var def = _world!.Doors[id];
+        var outward = (def.Hinge.Basis.Z with { Y = 0 }).Normalized();
+        var p = def.Center - outward * depth;
+        DebugServerTeleport?.Invoke(p);
+        _me!.Teleport(p with { Y = def.Hinge.Origin.Y + 0.1f });
+        _me.Rotation = new Vector3(0, Mathf.Atan2(outward.X, outward.Z), 0);
+    }
+
+    public bool DebugDoorOpen(int id) => _world!.DoorNodes[id].IsOpen;
+
+    public void DebugToggleDoor() { if (_nearDoor >= 0) ToServer(GameNet.MethodName.ToggleDoor, _nearDoor); }
+
+    public void OnPlayerWeapon(int peer, string weaponId)
+    {
+        _held[peer] = weaponId;
+        if (_others.TryGetValue(peer, out var o)) o.Body.SetHeld(weaponId);
     }
 
     public void OnInventory(string json)
     {
         _lastInventory = JsonDocument.Parse(json).RootElement;
+        var eq = _lastInventory.Value.GetProperty("equipped");
+        _equippedId = eq.ValueKind == JsonValueKind.String ? eq.GetString() : null;
         _inv.SetInventory(_lastInventory.Value);
     }
 
@@ -354,7 +478,7 @@ public partial class ClientGame : Node3D
     public Action<Vector3>? DebugServerTeleport;
 
     public string DebugSummary() =>
-        $"loot={_loot.Count} withItems={_loot.Values.Count(l => l.Has)} infected={_zombies.Count} otherPlayers={_others.Count} corpses={_corpses.Count} " +
+        $"loot={_loot.Count} withItems={_loot.Values.Count(l => l.Item != "")} infected={_zombies.Count} otherPlayers={_others.Count} corpses={_corpses.Count} " +
         $"inventoryItems={(_lastInventory?.GetProperty("items").GetArrayLength() ?? -1)} pos={_me?.GlobalPosition} " +
         $"fps={Engine.GetFramesPerSecond()} triangles={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TotalPrimitivesInFrame):N0} drawCalls={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TotalDrawCallsInFrame)}";
 
@@ -367,9 +491,20 @@ public partial class ClientGame : Node3D
         _me.Rotation = new Vector3(0, yaw, 0);
     }
 
-    public bool DebugGoToLoot()
+    /// <summary>Test hook: stand in the street in front of the n-th building signed <paramref name="text"/>, facing it.</summary>
+    public bool DebugGoToLandmark(string text, int index = 0, float distance = 22)
     {
-        var target = _loot.Where(l => l.Value.Has).Select(l => l.Value.Pos).Cast<Vector3?>().FirstOrDefault();
+        var hits = _world?.Landmarks.FindAll(l => l.Text == text);
+        if (hits is null || hits.Count <= index || _me is null) return false;
+        var (_, pos, facing) = hits[index];
+        var flat = new Vector3(facing.X, 0, facing.Z).Normalized();
+        DebugTeleport(pos + flat * distance, Mathf.Atan2(flat.X, flat.Z));
+        return true;
+    }
+
+    public bool DebugGoToLoot(Vector3? at = null)
+    {
+        var target = at ?? _loot.Where(l => l.Value.Item != "").Select(l => l.Value.Pos).Cast<Vector3?>().FirstOrDefault();
         if (target is not { } t || _me is null) return false;
         var p = t + new Vector3(0, 0.3f, 1.2f);
         DebugServerTeleport?.Invoke(p);
@@ -389,6 +524,24 @@ public partial class ClientGame : Node3D
     }
 
     public void DebugRespawn() => ToServer(GameNet.MethodName.RequestRespawn);
+
+    public string DebugWeapon => $"{_weapon} mag={_mag}";
+
+    public bool DebugEquip(string definitionId)
+    {
+        if (_lastInventory is not { } inv) return false;
+        foreach (var it in inv.GetProperty("items").EnumerateArray())
+            if (it.GetProperty("definitionId").GetString() == definitionId)
+            {
+                ToServer(GameNet.MethodName.Equip, it.GetProperty("id").GetString()!);
+                return true;
+            }
+        return false;
+    }
+
+    public string DebugInventoryList() => _lastInventory is { } inv
+        ? string.Join(", ", inv.GetProperty("items").EnumerateArray().Select(i => $"{i.GetProperty("definitionId").GetString()} x{i.GetProperty("quantity").GetInt32()}"))
+        : "(none)";
 
     /// <summary>Performance probe: toggles one rendering feature.</summary>
     public void DebugToggle(string feature, bool on)
@@ -415,6 +568,20 @@ public partial class ClientGame : Node3D
         if (_nearContainer is not null) ToServer(GameNet.MethodName.OpenContainer, _nearContainer);
     }
 
+    /// <summary>Test hook: press E on the nearest item lying on the ground.</summary>
+    public string DebugPickNearest()
+    {
+        if (_nearContainer is null || !_loot.TryGetValue(_nearContainer, out var l)) return "";
+        PickUp(_nearContainer);
+        return l.Item;
+    }
+
+    void PickUp(string id)
+    {
+        ToServer(GameNet.MethodName.PickUp, id);
+        Sfx.Play2D(this, "click", -6, 0.6f);
+    }
+
     public void DebugTakeFirst()
     {
         if (_lastContainer is not { } c || c.GetProperty("items").GetArrayLength() == 0) return;
@@ -423,32 +590,31 @@ public partial class ClientGame : Node3D
 
     // ------------------------------------------------------------------ loot & corpses
 
-    void AddLoot(string id, Vector3 pos, bool has)
+    /// <summary>A loot spot: the item lies on the floor at the same place every restock (nothing shows when it is empty).</summary>
+    void AddLoot(string id, Vector3 pos, string item, string name)
     {
-        var wood = new StandardMaterial3D { AlbedoColor = new Color(0.27f, 0.21f, 0.14f), Roughness = 0.9f };
-        var node = new Node3D();
-        AddChild(node);
-        node.GlobalPosition = pos;
-        node.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.9f, 0.45f, 0.55f) }, MaterialOverride = wood, Position = new Vector3(0, 0.22f, 0) });
-        var lid = new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.92f, 0.06f, 0.57f) }, MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.22f, 0.24f, 0.17f), Roughness = 0.8f }, Position = new Vector3(0, 0.47f, 0) };
-        node.AddChild(lid);
-        _loot[id] = (node, pos, has, lid);
-        OnLootState(id, has);
+        var anchor = new Node3D { Name = "Loot" };
+        AddChild(anchor);
+        anchor.GlobalPosition = pos;
+        _loot[id] = (anchor, pos, "", "");
+        OnLootState(id, item, name);
     }
 
-    public void OnLootState(string id, bool has)
+    public void OnLootState(string id, string item, string name)
     {
         if (!_loot.TryGetValue(id, out var l)) return;
-        _loot[id] = l with { Has = has };
-        // Searched crates are left open.
-        l.Lid.Position = has ? new Vector3(0, 0.47f, 0) : new Vector3(0, 0.5f, -0.3f);
-        l.Lid.RotationDegrees = has ? Vector3.Zero : new Vector3(-70, 0, 0);
+        if (l.Item != item)
+        {
+            foreach (var c in l.Node.GetChildren()) c.QueueFree();
+            if (item != "") l.Node.AddChild(GroundItems.Build(item, id));
+        }
+        _loot[id] = l with { Item = item, Name = name };
     }
 
-    public void OnCorpseAdded(string id, Vector3 pos, string name)
+    public void OnCorpseAdded(string id, Vector3 pos, string name, string model)
     {
         if (_corpses.ContainsKey(id)) return;
-        var body = Humanoid.Create(HumanoidStyle.Survivor);
+        var body = Humanoid.Create(HumanoidStyle.Survivor, model);
         body.Dead = true;
         AddChild(body);
         body.GlobalPosition = pos;
@@ -472,12 +638,14 @@ public partial class ClientGame : Node3D
                 Tracer(a, b);
                 Flash(a);
                 break;
-            case 6: Sfx.PlayAt(this, "swing", a, -4); break;
+            case 6: Sfx.PlayAt(this, "slash", a, -6, (float)GD.RandRange(0.9, 1.15), 30); break;
             case 2: Burst(a, new Color(0.35f, 0.02f, 0.02f), 14); Sfx.PlayAt(this, "hit", a, -8); break;
             case 3: Burst(a, new Color(0.45f, 0.42f, 0.38f), 8); break;
             case 7: Sfx.PlayAt(this, "reload", a, -6); break;
             case 8: Sfx.Play2D(this, "eat", -6); break;
             case 9: Sfx.Play2D(this, "click", -4); _hud.Notice("Sem munição — R para recarregar", Ui.Muted); break;
+            case 10: _hud.HitMarker(false); Sfx.Play2D(this, "hit", -10, 1.4f); break;
+            case 11: _hud.HitMarker(true); Sfx.Play2D(this, "hit", -6, 0.8f); break;
         }
     }
 

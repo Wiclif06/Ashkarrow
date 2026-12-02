@@ -18,6 +18,7 @@ public partial class InventoryUi : Control
     JsonElement? _inventory;
     string? _containerId;
     string? _equipped;
+    readonly System.Collections.Generic.HashSet<string> _worn = new();
 
     public bool IsOpen => Visible;
     public string? ContainerId => _containerId;
@@ -83,6 +84,9 @@ public partial class InventoryUi : Control
     {
         _inventory = inv;
         _equipped = inv.GetProperty("equipped").ValueKind == JsonValueKind.Null ? null : inv.GetProperty("equipped").GetString();
+        _worn.Clear();
+        if (inv.TryGetProperty("worn", out var worn))
+            foreach (var w in worn.EnumerateArray()) _worn.Add(w.GetString()!);
         if (Visible) Render();
     }
 
@@ -107,8 +111,12 @@ public partial class InventoryUi : Control
         _containerPanel.Visible = _containerId is not null;
         Clear(_mine);
         if (_inventory is not { } inv) return;
-        _weight.Text = $"{inv.GetProperty("weight").GetDouble():0.0} / {inv.GetProperty("maxWeight").GetDouble():0} kg";
         var items = inv.GetProperty("items");
+        double warmth = 0, armor = 0;
+        foreach (var it in items.EnumerateArray())
+            if (_worn.Contains(it.GetProperty("id").GetString()!) && ItemRules.Clothing.TryGetValue(it.GetProperty("definitionId").GetString()!, out var cd))
+            { warmth += cd.Warmth; armor += cd.Armor; }
+        _weight.Text = $"Agasalho +{warmth:0.0} °C · Proteção {Math.Min(armor, 0.5) * 100:0}%   ·   {inv.GetProperty("weight").GetDouble():0.0} / {inv.GetProperty("maxWeight").GetDouble():0} kg";
         if (items.GetArrayLength() == 0) _mine.AddChild(Ui.Label("Nada. Vasculhe casas e corpos (E).", 14, Ui.Muted));
         foreach (var item in items.EnumerateArray())
         {
@@ -117,15 +125,16 @@ public partial class InventoryUi : Control
             var actions = new System.Collections.Generic.List<(string, Action)>();
             if (ItemRules.Weapons.ContainsKey(def)) actions.Add((_equipped == id ? "Guardar arma" : "Equipar", () => OnEquip?.Invoke(id)));
             else if (ItemRules.Consumables.ContainsKey(def)) actions.Add(("Usar", () => OnUse?.Invoke(id)));
+            else if (ItemRules.Clothing.ContainsKey(def)) actions.Add((_worn.Contains(id) ? "Tirar" : "Vestir", () => OnUse?.Invoke(id)));
             if (_containerId is not null) actions.Add(("Guardar", () => OnPut?.Invoke(_containerId, id)));
-            _mine.AddChild(ItemRow(item, _equipped == id, actions.ToArray()));
+            _mine.AddChild(ItemRow(item, _equipped == id, actions.ToArray(), _worn.Contains(id)));
         }
     }
 
-    static Control ItemRow(JsonElement item, bool equipped, (string Label, Action Action)[] actions)
+    static Control ItemRow(JsonElement item, bool equipped, (string Label, Action Action)[] actions, bool worn = false)
     {
         var panel = new PanelContainer();
-        panel.AddThemeStyleboxOverride("panel", Ui.Box(new Color(0.09f, 0.095f, 0.085f, 0.95f), equipped ? Ui.Accent : new Color(0.16f, 0.17f, 0.14f), 1, 8));
+        panel.AddThemeStyleboxOverride("panel", Ui.Box(new Color(0.09f, 0.095f, 0.085f, 0.95f), equipped || worn ? Ui.Accent : new Color(0.16f, 0.17f, 0.14f), 1, 8));
         var row = new HBoxContainer();
         row.AddThemeConstantOverride("separation", 10);
         panel.AddChild(row);
@@ -133,12 +142,14 @@ public partial class InventoryUi : Control
         row.AddChild(new ColorRect { Color = Ui.RarityColor(rarity), CustomMinimumSize = new Vector2(3, 34) });
         var text = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         var qty = item.GetProperty("quantity").GetInt32();
-        var name = item.GetProperty("name").GetString() + (qty > 1 ? $"  ×{qty}" : "") + (equipped ? "  [EM MÃOS]" : "");
+        var name = item.GetProperty("name").GetString() + (qty > 1 ? $"  ×{qty}" : "") + (equipped ? "  [EM MÃOS]" : "") + (worn ? "  [VESTINDO]" : "");
         text.AddChild(Ui.Label(name, 14, Ui.RarityColor(rarity)));
         var cat = ItemRules.Pt(item.GetProperty("category").GetString()!);
         var weight = item.GetProperty("weight").GetDouble() * qty;
         var dur = item.GetProperty("durability").GetDouble();
-        var detail = $"{cat} · {ItemRules.RarityPt(rarity)} · {weight:0.0} kg" + (dur < 100 ? $" · condição {dur:0}%" : "");
+        var defId = item.GetProperty("definitionId").GetString()!;
+        var wear = ItemRules.Clothing.TryGetValue(defId, out var cdef) ? $" · {ItemRules.SlotPt(cdef.Slot)} +{cdef.Warmth:0.0} °C" + (cdef.Armor > 0 ? $" · prot. {cdef.Armor * 100:0}%" : "") : "";
+        var detail = $"{cat} · {ItemRules.RarityPt(rarity)} · {weight:0.0} kg" + wear + (dur < 100 ? $" · condição {dur:0}%" : "");
         text.AddChild(Ui.Label(detail, 11, Ui.Muted));
         row.AddChild(text);
         foreach (var (label, action) in actions) row.AddChild(Ui.Button(label, action, 88));

@@ -22,6 +22,8 @@ Gere um ID único (8–80 caracteres, ex.: GUID) **por ação do jogador**, guar
 | POST | `/auth/login` | idem |
 | GET | `/me` | Conta, cargo, permissões, saldo. |
 | GET | `/me/character`, `/me/inventory`, `/me/transactions`, `/me/bases`, `/me/vehicles`, `/me/alerts` | Dados do próprio jogador (somente leitura). |
+| GET | `/me/appearance/models` | Ids dos 8 sobreviventes jogáveis (5 homens, 3 mulheres). |
+| PUT | `/me/appearance` | `{ "model": "f_kate" }` — troca o sobrevivente do próprio personagem (só ids da lista; 400 para outros). O jogo também envia a escolha ao entrar na partida (`model` em `POST /server/players/{id}/join`). |
 
 ## Servidor dedicado (`/server`, chave de servidor)
 
@@ -48,7 +50,7 @@ Gere um ID único (8–80 caracteres, ex.: GUID) **por ação do jogador**, guar
 | POST | `/server/items/consume` | `{operationId, itemId, quantity, actorCharacterId?}` — comer, beber, usar curativo, gastar munição/C4. |
 | PUT | `/server/items/{id}/durability` | `{durability}` — desgaste de armas/roupas. |
 | POST | `/server/loot/spawn-points` | Lista `{id?, region, dangerTier, categories, position}` exportada do mapa. |
-| POST | `/server/loot/tick` | `{maxPoints}` — o backend também roda isso sozinho a cada minuto. |
+| POST | `/server/loot/tick` | `{maxPoints}` — o backend também roda isso sozinho a cada minuto. Ponto vazio reabastece após `LootRespawnMinutes` (padrão 360 = 6 h) com um item diferente do último (`LastDefinitionId`). |
 
 ### Bases e raid
 | Método | Rota | Corpo |

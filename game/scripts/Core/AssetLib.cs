@@ -55,6 +55,103 @@ public static class AssetLib
         foreach (var c in n.GetChildren()) Collect(c, list);
     }
 
+    static readonly Dictionary<string, Mesh?> ModelCache = new();
+
+    /// <summary>Whole multi-part model (e.g. crate + lid + latch) merged into one mesh with the parts' transforms
+    /// baked in. Node names containing any <paramref name="exclude"/> text are skipped (alternate versions that
+    /// Poly Haven stacks in the same place, such as "_rust" or "_aged").</summary>
+    public static Mesh? Model(string path, params string[] exclude)
+    {
+        var key = path + "|" + string.Join(",", exclude);
+        if (ModelCache.TryGetValue(key, out var cached)) return cached;
+        if (!ResourceLoader.Exists(path)) { GD.PushWarning($"[assets] missing {path}"); return ModelCache[key] = null; }
+        var root = GD.Load<PackedScene>(path).Instantiate<Node3D>();
+        var merged = new ArrayMesh();
+        Merge(root, root, merged, exclude);
+        root.Free();
+        return ModelCache[key] = merged.GetSurfaceCount() > 0 ? merged : null;
+    }
+
+    /// <summary>A single named part of a model file (keeps the importer's automatic LODs).</summary>
+    public static Mesh? Part(string path, string nodeName)
+    {
+        if (!ResourceLoader.Exists(path)) return null;
+        var root = GD.Load<PackedScene>(path).Instantiate();
+        var mi = root.FindChild(nodeName, true, false) as MeshInstance3D;
+        var mesh = mi?.Mesh is { } m ? FixMaterials((Mesh)m.Duplicate()) : null;
+        root.Free();
+        return mesh;
+    }
+
+    static Transform3D RelativeTransform(Node3D node, Node3D root)
+    {
+        var t = Transform3D.Identity;
+        for (Node? n = node; n is not null && n != root; n = n.GetParent())
+            if (n is Node3D n3) t = n3.Transform * t;
+        return t;
+    }
+
+    static void Merge(Node n, Node3D root, ArrayMesh target, string[] exclude)
+    {
+        if (n is MeshInstance3D mi && mi.Mesh is { } mesh && !Excluded(mi.Name, exclude))
+        {
+            var t = RelativeTransform(mi, root);
+            for (var s = 0; s < mesh.GetSurfaceCount(); s++)
+            {
+                var arrays = mesh.SurfaceGetArrays(s);
+                var verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                for (var i = 0; i < verts.Length; i++) verts[i] = t * verts[i];
+                arrays[(int)Mesh.ArrayType.Vertex] = verts;
+                if (arrays[(int)Mesh.ArrayType.Normal].VariantType != Variant.Type.Nil)
+                {
+                    var normals = arrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
+                    for (var i = 0; i < normals.Length; i++) normals[i] = (t.Basis * normals[i]).Normalized();
+                    arrays[(int)Mesh.ArrayType.Normal] = normals;
+                }
+                if (arrays[(int)Mesh.ArrayType.Tangent].VariantType != Variant.Type.Nil)
+                {
+                    var tan = arrays[(int)Mesh.ArrayType.Tangent].AsFloat32Array();
+                    for (var i = 0; i + 3 < tan.Length; i += 4)
+                    {
+                        var v = (t.Basis * new Vector3(tan[i], tan[i + 1], tan[i + 2])).Normalized();
+                        tan[i] = v.X; tan[i + 1] = v.Y; tan[i + 2] = v.Z;
+                    }
+                    arrays[(int)Mesh.ArrayType.Tangent] = tan;
+                }
+                target.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+                target.SurfaceSetMaterial(target.GetSurfaceCount() - 1, FixMaterial(mesh.SurfaceGetMaterial(s)));
+            }
+        }
+        foreach (var c in n.GetChildren()) Merge(c, root, target, exclude);
+    }
+
+    static bool Excluded(string name, string[] exclude)
+    {
+        foreach (var e in exclude) if (name.Contains(e)) return true;
+        return false;
+    }
+
+    static Mesh FixMaterials(Mesh mesh)
+    {
+        for (var s = 0; s < mesh.GetSurfaceCount(); s++) mesh.SurfaceSetMaterial(s, FixMaterial(mesh.SurfaceGetMaterial(s)));
+        return mesh;
+    }
+
+    /// <summary>Transparent foliage/meshes → alpha scissor (sorts correctly, casts shadows).</summary>
+    static Material? FixMaterial(Material? mat)
+    {
+        if (mat is not StandardMaterial3D m || m.Transparency is not (BaseMaterial3D.TransparencyEnum.Alpha or BaseMaterial3D.TransparencyEnum.AlphaScissor)) return mat;
+        var f = (StandardMaterial3D)m.Duplicate();
+        f.Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor;
+        f.AlphaScissorThreshold = 0.45f;
+        f.CullMode = BaseMaterial3D.CullModeEnum.Disabled;
+        f.AlphaAntialiasingMode = BaseMaterial3D.AlphaAntiAliasing.AlphaToCoverage;
+        f.BacklightEnabled = true;
+        f.Backlight = new Color(0.32f, 0.36f, 0.2f);
+        f.Roughness = 1f;
+        return f;
+    }
+
     /// <summary>World-space triplanar PBR material from a Poly Haven texture set (no UVs needed on boxes).</summary>
     public static StandardMaterial3D Surface(string textureId, float metresPerTile, Color? tint = null, float metallic = 0)
     {

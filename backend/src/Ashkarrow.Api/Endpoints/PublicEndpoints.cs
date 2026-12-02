@@ -34,7 +34,19 @@ public static class PublicEndpoints
             var c = await db.Characters.AsNoTracking().FirstOrDefaultAsync(x => x.AccountId == u.Account.Id, ct);
             return c is null ? Results.NotFound() : Results.Ok(CharacterDto.From(c));
         });
-        me.MapGet("/inventory", async (CurrentUser cu, GameDb db, InventoryService inv, CancellationToken ct) =>
+        me.MapGet("/appearance/models", () => Domain.Appearance.Models);
+        me.MapPut("/appearance", async (AppearanceRequest r, CurrentUser cu, GameDb db, CancellationToken ct) =>
+        {
+            var u = await cu.RequireAsync(ct);
+            if (!Domain.Appearance.IsValid(r.Model)) throw GameException.Invalid("invalid_model", "Unknown character model.");
+            var c = await db.Characters.FirstOrDefaultAsync(x => x.AccountId == u.Account.Id, ct);
+            // Before the first join there is no character yet: the game sends the choice again when joining.
+            if (c is null) return Results.Ok(new { model = r.Model, saved = false });
+            Domain.Appearance.SetModel(c, r.Model);
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(new { model = r.Model, saved = true });
+        });
+        me.MapGet("/inventory",async (CurrentUser cu, GameDb db, InventoryService inv, CancellationToken ct) =>
         {
             var u = await cu.RequireAsync(ct);
             var c = await db.Characters.AsNoTracking().FirstOrDefaultAsync(x => x.AccountId == u.Account.Id, ct) ?? throw GameException.NotFound("Character");

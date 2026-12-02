@@ -17,6 +17,7 @@ public partial class LocalPlayer : CharacterBody3D
     Node3D _head = null!;
     SpringArm3D _arm = null!;
     Humanoid _body = null!;
+    public string Model { get; set; } = Survivors.Default;
     Node3D _viewModel = null!;
     OmniLight3D _muzzle = null!;
     float _pitch, _recoil, _sendTimer, _stepDist, _muzzleT, _shake;
@@ -49,25 +50,55 @@ public partial class LocalPlayer : CharacterBody3D
         AddChild(_head);
         _arm = new SpringArm3D { SpringLength = 0, CollisionMask = 1, Margin = 0.2f, Shape = new SphereShape3D { Radius = 0.2f } };
         _head.AddChild(_arm);
-        Camera = new Camera3D { Fov = 75, Near = 0.05f, Far = 900, Current = true };
+        Camera = new Camera3D { Fov = 75, Near = 0.05f, Far = 1800, Current = true };
         _arm.AddChild(Camera);
 
-        _body = Humanoid.Create(HumanoidStyle.Survivor);
+        _body = Humanoid.Create(HumanoidStyle.Survivor, Model);
         _body.Visible = false;
         AddChild(_body);
 
-        // First-person weapon model (placeholder).
-        _viewModel = new Node3D { Position = new Vector3(0.22f, -0.2f, -0.45f) };
-        var metal = new StandardMaterial3D { AlbedoColor = new Color(0.10f, 0.10f, 0.10f), Metallic = 0.6f, Roughness = 0.45f };
-        _viewModel.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.06f, 0.09f, 0.42f) }, MaterialOverride = metal });
-        _viewModel.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.05f, 0.14f, 0.06f) }, MaterialOverride = metal, Position = new Vector3(0, -0.09f, 0.1f) });
+        // First-person weapon (photo-scanned Poly Haven models; box fallback if the art is missing).
+        _viewModel = new Node3D { Position = ViewBase };
+        _viewMesh = new MeshInstance3D();
+        _viewModel.AddChild(_viewMesh);
         Camera.AddChild(_viewModel);
-        _muzzle = new OmniLight3D { LightColor = new Color(1f, 0.7f, 0.35f), LightEnergy = 0, OmniRange = 6, Position = new Vector3(0.22f, -0.15f, -0.9f) };
+        _muzzle = new OmniLight3D { LightColor = new Color(1f, 0.7f, 0.35f), LightEnergy = 0, OmniRange = 6, Position = new Vector3(0.18f, -0.12f, -0.75f) };
         Camera.AddChild(_muzzle);
         _lastStepPos = GlobalPosition;
     }
 
-    public void SetWeaponVisible(bool ranged) => _viewModel.Visible = ranged && !ThirdPerson;
+    static readonly Vector3 ViewBase = new(0.17f, -0.17f, -0.36f);
+    MeshInstance3D _viewMesh = null!;
+    string _weaponId = "";
+    bool _melee;
+    float _swing;
+
+    /// <summary>Shows the held weapon: pistol model for firearms, knife model for blades, nothing for fists.</summary>
+    public void SetWeapon(string weaponId, bool melee)
+    {
+        _melee = melee;
+        if (weaponId == _weaponId) return;
+        _weaponId = weaponId;
+        var look = WeaponModels.For(weaponId);
+        _viewMesh.Mesh = look?.Mesh;
+        if (look is not null)
+        {
+            _viewMesh.RotationDegrees = look.FirstPersonRotation;
+            _viewMesh.Scale = Vector3.One * look.FirstPersonScale;
+            _draw = 1f;   // raise the weapon into view
+            Sfx.Play2D(this, "click", -10, 0.8f);
+        }
+        _viewModel.Visible = !ThirdPerson && _viewMesh.Mesh is not null;
+        _body.SetHeld(weaponId);
+    }
+
+    float _draw;
+
+    /// <summary>Test hook: tilt the camera down (radians).</summary>
+    public void LookDown(float amount) => _pitch = -amount;
+
+    /// <summary>Melee swing animation (diagonal slash).</summary>
+    public void Swing() => _swing = 1f;
 
     public override void _UnhandledInput(InputEvent e)
     {
@@ -95,7 +126,7 @@ public partial class LocalPlayer : CharacterBody3D
         _arm.SpringLength = ThirdPerson ? 2.8f : 0f;
         _arm.Position = ThirdPerson ? new Vector3(0.55f, 0.25f, 0) : Vector3.Zero;
         _body.Visible = ThirdPerson;
-        _viewModel.Visible = !ThirdPerson && _viewModel.Visible;
+        _viewModel.Visible = !ThirdPerson && _viewMesh.Mesh is not null;
     }
 
     public void Kick(float recoil)
@@ -139,7 +170,12 @@ public partial class LocalPlayer : CharacterBody3D
         _body.Speed = horizontal;
         _body.Crouching = Crouching;
         var bob = IsOnFloor() ? Mathf.Sin(Time.GetTicksMsec() * 0.011f * (Sprinting ? 1.4f : 1f)) * Mathf.Clamp(horizontal / 6f, 0, 1) * 0.02f : 0;
-        _viewModel.Position = new Vector3(0.22f, -0.2f + bob, -0.45f + _recoil * 0.6f);
+        _swing = Mathf.MoveToward(_swing, 0, dt * 4.5f);
+        _draw = Mathf.MoveToward(_draw, 0, dt * 2.8f);
+        var s = Mathf.Sin(_swing * Mathf.Pi);   // 0 → 1 → 0 over the swing
+        var d = _draw * _draw;                   // draw: comes up from below the screen, tilted, and settles
+        _viewModel.Position = ViewBase + new Vector3(-0.18f * s + 0.05f * d, 0.06f * s + bob - 0.28f * d, _recoil * 0.6f - 0.12f * s + 0.05f * d);
+        _viewModel.Rotation = new Vector3(-0.6f * s + _recoil * 2f - 0.9f * d, 0.5f * s, 0.9f * s + 0.5f * d);
         _muzzleT -= dt;
         _muzzle.LightEnergy = _muzzleT > 0 ? 3.5f : 0;
 

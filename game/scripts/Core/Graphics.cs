@@ -1,0 +1,102 @@
+using System;
+using Godot;
+
+namespace Ashkarrow.Core;
+
+public enum Quality { Low, Medium, High, Ultra }
+
+/// <summary>
+/// Player graphics options (saved in user://graphics.cfg): a quality preset, 3D render scale with AMD FSR 2 upscaling,
+/// V-Sync and an FPS cap. Every system that renders reads from here and re-applies on <see cref="Changed"/>.
+/// </summary>
+public static class Graphics
+{
+    const string File = "user://graphics.cfg";
+
+    public static Quality Preset { get; private set; } = Quality.High;
+    /// <summary>Fraction of the window resolution the 3D scene is rendered at (FSR 2 upscales the rest).</summary>
+    public static float RenderScale { get; private set; } = 1f;
+    public static bool VSync { get; private set; } = true;
+    public static int MaxFps { get; private set; }
+    public static bool ShowFps { get; private set; }
+
+    public static event Action? Changed;
+
+    public static readonly string[] PresetNames = ["Baixo", "Médio", "Alto", "Ultra"];
+    public static readonly int[] FpsCaps = [0, 30, 60, 90, 120, 144];
+
+    // ---- what each preset means
+    public static int GrassRadius => Preset switch { Quality.Low => 1, Quality.Medium => 2, Quality.High => 3, _ => 4 };
+    public static int GrassPerCell => Preset switch { Quality.Low => 70, Quality.Medium => 110, Quality.High => 150, _ => 190 };
+    public static float ShadowDistance => Preset switch { Quality.Low => 45, Quality.Medium => 80, Quality.High => 120, _ => 170 };
+    public static float DrawDistanceScale => Preset switch { Quality.Low => 0.65f, Quality.Medium => 0.85f, Quality.High => 1f, _ => 1.3f };
+    public static bool Volumetric => Preset >= Quality.High;
+    public static bool Ssao => Preset >= Quality.Medium;
+    public static bool Ssil => Preset >= Quality.Ultra;
+    public static bool Ssr => Preset >= Quality.High;
+    public static bool Glow => Preset >= Quality.Medium;
+
+    static bool _loaded;
+
+    public static void Load()
+    {
+        if (_loaded) return;
+        _loaded = true;
+        var cfg = new ConfigFile();
+        if (cfg.Load(File) != Error.Ok) return;
+        Preset = (Quality)Math.Clamp((int)cfg.GetValue("graphics", "preset", (int)Quality.High), 0, 3);
+        RenderScale = Math.Clamp((float)cfg.GetValue("graphics", "render_scale", 1f), 0.5f, 1f);
+        VSync = (bool)cfg.GetValue("graphics", "vsync", true);
+        MaxFps = (int)cfg.GetValue("graphics", "max_fps", 0);
+        ShowFps = (bool)cfg.GetValue("graphics", "show_fps", false);
+    }
+
+    public static void Set(Quality? preset = null, float? renderScale = null, bool? vsync = null, int? maxFps = null, bool? showFps = null)
+    {
+        Load();
+        if (preset is { } p) Preset = p;
+        if (renderScale is { } s) RenderScale = Math.Clamp(s, 0.5f, 1f);
+        if (vsync is { } v) VSync = v;
+        if (maxFps is { } m) MaxFps = Math.Max(0, m);
+        if (showFps is { } f) ShowFps = f;
+        var cfg = new ConfigFile();
+        cfg.SetValue("graphics", "preset", (int)Preset);
+        cfg.SetValue("graphics", "render_scale", RenderScale);
+        cfg.SetValue("graphics", "vsync", VSync);
+        cfg.SetValue("graphics", "max_fps", MaxFps);
+        cfg.SetValue("graphics", "show_fps", ShowFps);
+        cfg.Save(File);
+        Changed?.Invoke();
+    }
+
+    /// <summary>Window/viewport level options: resolution scale, anti-aliasing, LOD aggressiveness, shadow maps, frame pacing.</summary>
+    public static void ApplyViewport(Viewport vp)
+    {
+        Load();
+        var upscale = RenderScale < 0.99f;
+        vp.Scaling3DMode = upscale ? Viewport.Scaling3DModeEnum.Fsr2 : Viewport.Scaling3DModeEnum.Bilinear;
+        vp.Scaling3DScale = RenderScale;
+        // FSR 2 does its own temporal anti-aliasing; otherwise MSAA on the higher presets, FXAA on the lower ones.
+        vp.Msaa3D = upscale || Preset <= Quality.Medium ? Viewport.Msaa.Disabled : Viewport.Msaa.Msaa2X;
+        vp.ScreenSpaceAA = !upscale && Preset <= Quality.Medium ? Viewport.ScreenSpaceAAEnum.Fxaa : Viewport.ScreenSpaceAAEnum.Disabled;
+        vp.UseTaa = false;
+        vp.UseDebanding = Preset >= Quality.High;
+        vp.MeshLodThreshold = Preset switch { Quality.Low => 4f, Quality.Medium => 2f, Quality.High => 1f, _ => 0.75f };
+        vp.AnisotropicFilteringLevel = Preset >= Quality.High ? Viewport.AnisotropicFiltering.Anisotropy16X : Viewport.AnisotropicFiltering.Anisotropy4X;
+        vp.PositionalShadowAtlasSize = Preset >= Quality.High ? 4096 : 2048;
+
+        RenderingServer.DirectionalShadowAtlasSetSize(Preset switch { Quality.Low => 2048, Quality.Medium => 2048, Quality.High => 4096, _ => 8192 }, true);
+        RenderingServer.DirectionalSoftShadowFilterSetQuality(Preset switch
+        {
+            Quality.Low => RenderingServer.ShadowQuality.Hard, Quality.Medium => RenderingServer.ShadowQuality.SoftVeryLow,
+            Quality.High => RenderingServer.ShadowQuality.SoftLow, _ => RenderingServer.ShadowQuality.SoftMedium,
+        });
+        RenderingServer.EnvironmentSetSsaoQuality(Preset >= Quality.Ultra ? RenderingServer.EnvironmentSsaoQuality.High : RenderingServer.EnvironmentSsaoQuality.Medium,
+            true, 0.5f, 2, 50, 300);
+        RenderingServer.EnvironmentSetVolumetricFogVolumeSize(Preset >= Quality.Ultra ? 128 : 64, Preset >= Quality.Ultra ? 128 : 64);
+        RenderingServer.EnvironmentSetVolumetricFogFilterActive(true);
+
+        DisplayServer.WindowSetVsyncMode(VSync ? DisplayServer.VSyncMode.Enabled : DisplayServer.VSyncMode.Disabled);
+        Engine.MaxFps = MaxFps;
+    }
+}

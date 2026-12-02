@@ -13,6 +13,10 @@ uniform sampler2D mud_normal : hint_normal, filter_linear_mipmap_anisotropic, re
 uniform sampler2D rock_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D rock_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D rock_rough : hint_roughness_r, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D road_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D road_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D road_mask : filter_linear_mipmap, repeat_disable;
+uniform float world_size = 2048.0;
 uniform float tile = 0.22;          // texture repeats per metre
 uniform float water_level = 1.5;
 
@@ -65,6 +69,14 @@ void fragment() {
 	alb = mix(alb, tex2(rock_albedo, uv * 0.6, m), rock);
 	nrm = mix(nrm, tex2(rock_normal, uv * 0.6, m), rock);
 	rgh = mix(rgh, tex2(rock_rough, uv * 0.6, m).r, rock);
+
+	// Roads: asphalt where the mask says so, with a dusty worn edge.
+	float road = texture(road_mask, (wpos.xz + world_size * 0.5) / world_size).r;
+	vec3 asphalt = texture(road_albedo, wpos.xz * 0.25).rgb;
+	alb = mix(alb, mix(alb * 0.8 + vec3(0.05), asphalt, smoothstep(0.35, 0.7, road)), smoothstep(0.02, 0.35, road));
+	nrm = mix(nrm, texture(road_normal, wpos.xz * 0.25).rgb, smoothstep(0.35, 0.7, road));
+	rgh = mix(rgh, 0.82, road);
+	rock *= 1.0 - road;
 
 	// Large-scale tonal variation so fields are not uniformly coloured.
 	alb *= 0.80 + 0.26 * fbm(wpos.xz * 0.012 + 20.0);

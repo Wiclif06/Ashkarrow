@@ -16,6 +16,12 @@ public partial class MainMenu : Control
     VBoxContainer _authBox = null!, _playBox = null!;
     Label _who = null!;
     Button _hostBtn = null!;
+    CharacterSelect _picker = null!;
+    GraphicsPanel _gfx = null!;
+
+    /// <summary>The survivor currently selected in the picker.</summary>
+    public string SelectedCharacter => _picker.Selected;
+    public void SelectCharacter(string id) => _picker.Select(id, notify: true);
 
     public string BackendUrl { get; set; } = "http://localhost:5032";
     public string LastUser { get; set; } = "";
@@ -71,9 +77,24 @@ public partial class MainMenu : Control
         _status.CustomMinimumSize = new Vector2(500, 0);
         left.AddChild(_status);
         left.AddChild(new Control { CustomMinimumSize = new Vector2(0, 20) });
+        var gfxBtn = Ui.Button("GRÁFICOS", () => _gfx.Visible = !_gfx.Visible, 160);
+        gfxBtn.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
+        left.AddChild(gfxBtn);
         var quit = Ui.Button("SAIR", () => OnQuit?.Invoke(), 120);
         quit.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
         left.AddChild(quit);
+
+        // Survivor picker (shown after login).
+        _picker = new CharacterSelect { Visible = false };
+        _picker.SetAnchorsPreset(LayoutPreset.CenterRight, true);
+        _picker.OffsetLeft = -720; _picker.OffsetRight = -90; _picker.OffsetTop = -330; _picker.OffsetBottom = 330;
+        AddChild(_picker);
+
+        _gfx = new GraphicsPanel { Visible = false };
+        _gfx.SetAnchorsPreset(LayoutPreset.Center, true);
+        _gfx.OffsetLeft = -230; _gfx.OffsetRight = 230; _gfx.OffsetTop = -260; _gfx.OffsetBottom = 260;
+        _gfx.OnClose = () => _gfx.Visible = false;
+        AddChild(_gfx);
 
         var ver = Ui.Label("protótipo jogável · build de desenvolvimento", 12, Ui.Muted, HorizontalAlignment.Right);
         ver.SetAnchorsPreset(LayoutPreset.BottomRight, true);
@@ -103,6 +124,7 @@ public partial class MainMenu : Control
     {
         _authBox.Visible = false;
         _playBox.Visible = true;
+        _picker.Visible = true;
         _who.Text = $"Conectado como {username}";
         _hostBtn.Disabled = !canHost;
         _hostBtn.TooltipText = canHost ? "" : "Este computador não tem a chave de servidor configurada (use run-local.ps1).";
@@ -173,7 +195,14 @@ public partial class PauseMenu : Control
         AddChild(v);
         v.AddChild(Ui.Label("PAUSA", 26, Ui.Text, HorizontalAlignment.Center));
         v.AddChild(Ui.Label("O mundo continua — você não está seguro.", 12, Ui.Muted, HorizontalAlignment.Center));
+        var gfx = new GraphicsPanel { Visible = false };
+        gfx.SetAnchorsPreset(LayoutPreset.Center, true);
+        gfx.OffsetLeft = -230; gfx.OffsetRight = 230; gfx.OffsetTop = -260; gfx.OffsetBottom = 260;
+        gfx.OnClose = () => { gfx.Visible = false; v.Visible = true; };
+        AddChild(gfx);
         v.AddChild(Ui.Button("CONTINUAR", () => OnResume?.Invoke()));
+        v.AddChild(Ui.Button("GRÁFICOS", () => { v.Visible = false; gfx.Visible = true; }));
         v.AddChild(Ui.Button("SAIR DA PARTIDA", () => OnLeave?.Invoke()));
+        VisibilityChanged += () => { if (!Visible) { gfx.Visible = false; v.Visible = true; } };
     }
 }

@@ -231,15 +231,20 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
     // -----------------------------------------------------------------------
 
     public record SpawnPointInput(Guid? Id, string Region, int DangerTier, string? Categories, Vec3 Position);
-    public record SpawnPointDto(Guid Id, Guid ContainerId, string Region, int DangerTier, Vec3 Position, bool HasItems);
+    public record SpawnPointDto(Guid Id, Guid ContainerId, string Region, int DangerTier, Vec3 Position, bool HasItems, string? ItemId = null, string? ItemName = null);
 
     public async Task<IReadOnlyList<SpawnPointDto>> ListSpawnPointsAsync(CancellationToken ct)
     {
         var points = await db.LootSpawnPoints.AsNoTracking().ToListAsync(ct);
-        var withItems = (await db.Items.AsNoTracking()
+        // What lies on each spot (first item), so clients can show the right model on the ground.
+        var lying = (await db.Items.AsNoTracking()
             .Where(i => db.LootSpawnPoints.Any(p => p.ContainerId == i.ContainerId))
-            .Select(i => i.ContainerId).Distinct().ToListAsync(ct)).ToHashSet();
-        return points.Select(p => new SpawnPointDto(p.Id, p.ContainerId, p.Region, p.DangerTier, new Vec3(p.PosX, p.PosY, p.PosZ), withItems.Contains(p.ContainerId))).ToList();
+            .Select(i => new { i.ContainerId, i.DefinitionId }).ToListAsync(ct))
+            .GroupBy(i => i.ContainerId).ToDictionary(g => g.Key, g => g.Min(i => i.DefinitionId)!);
+        var names = await db.ItemDefinitions.AsNoTracking().ToDictionaryAsync(d => d.Id, d => d.Name, ct);
+        return points.Select(p => new SpawnPointDto(p.Id, p.ContainerId, p.Region, p.DangerTier, new Vec3(p.PosX, p.PosY, p.PosZ),
+            lying.ContainsKey(p.ContainerId), lying.GetValueOrDefault(p.ContainerId),
+            lying.TryGetValue(p.ContainerId, out var d) ? names.GetValueOrDefault(d) : null)).ToList();
     }
 
     public async Task<int> UpsertSpawnPointsAsync(IReadOnlyList<SpawnPointInput> points, CancellationToken ct)
@@ -288,6 +293,7 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
             var qty = random.Next(1, maxQty + 1);
             var durability = def.HasDurability ? random.Next(35, 101) : 100;
             var item = new ItemInstance { DefinitionId = def.Id, Quantity = qty, Durability = durability, ContainerId = point.ContainerId, Origin = "loot", CreatedAt = Now };
+            point.LastDefinitionId = def.Id;
             db.Items.Add(item);
             spawned.Add(new SpawnedLoot(point.Id, item.Id, def.Id, qty));
         }
@@ -311,7 +317,16 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
             .Select(c => Enum.TryParse<ItemCategory>(c, true, out var cat) ? cat : (ItemCategory?)null)
             .Where(c => c is not null).Select(c => c!.Value).ToHashSet();
         var pool = categories.Count == 0 ? defs : defs.Where(d => categories.Contains(d.Category)).ToList();
+        // Same spot, different find: never restock the item that lay here last (unless it is the only option).
+        if (point.LastDefinitionId is { } last && pool.Count > 1) pool = pool.Where(d => d.Id != last).ToList();
         if (pool.Count == 0) return null;
+        // Pick the category first so a large category (e.g. many clothing items) does not crowd out the others.
+        var present = pool.Select(d => d.Category).Distinct().ToList();
+        if (present.Count > 1)
+        {
+            var category = present[random.Next(present.Count)];
+            pool = pool.Where(d => d.Category == category).ToList();
+        }
 
         var weights = RarityWeightsByTier[point.DangerTier - 1].Select((w, i) => i == 0 ? w : w * lootMultiplier).ToArray();
         var available = pool.Select(d => d.Rarity).Distinct().ToHashSet();

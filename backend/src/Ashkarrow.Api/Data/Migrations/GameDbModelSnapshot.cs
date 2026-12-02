@@ -751,6 +751,10 @@ namespace Ashkarrow.Api.Data.Migrations
                     b.Property<int>("DangerTier")
                         .HasColumnType("integer");
 
+                    b.Property<string>("LastDefinitionId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<DateTime?>("NextSpawnAt")
                         .HasColumnType("timestamp with time zone");
 

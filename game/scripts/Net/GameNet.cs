@@ -21,7 +21,7 @@ public partial class GameNet : Node
 
     // ---------------------------------------------------------------- client → server
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
-    public void Hello(string token) => Server?.OnHello(Sender(), token);
+    public void Hello(string token, string model) => Server?.OnHello(Sender(), token, model);
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
     public void Move(Vector3 pos, float yaw, float pitch, int flags) => Server?.OnMove(Sender(), pos, yaw, pitch, flags);
@@ -48,6 +48,15 @@ public partial class GameNet : Node
     public void PutItem(string containerId, string itemId) => Server?.OnPut(Sender(), containerId, itemId);
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void PickUp(string containerId) => Server?.OnPickUp(Sender(), containerId);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void ToggleDoor(int doorId) => Server?.OnToggleDoor(Sender(), doorId);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void DoorState(int doorId, bool open) => Client?.OnDoorState(doorId, open);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
     public void RequestRespawn() => Server?.OnRespawn(Sender());
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
@@ -61,7 +70,10 @@ public partial class GameNet : Node
     public void Rejected(string reason) => Client?.OnRejected(reason);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
-    public void PlayerInfo(int peer, string name) => Client?.OnPlayerInfo(peer, name);
+    public void PlayerInfo(int peer, string name, string model) => Client?.OnPlayerInfo(peer, name, model);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void PlayerWeapon(int peer, string weaponId) => Client?.OnPlayerWeapon(peer, weaponId);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void PlayerLeft(int peer) => Client?.OnPlayerLeft(peer);
@@ -82,10 +94,10 @@ public partial class GameNet : Node
     public void ContainerContents(string json) => Client?.OnContainer(json);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
-    public void LootState(string containerId, bool hasItems) => Client?.OnLootState(containerId, hasItems);
+    public void LootState(string containerId, string itemId, string itemName) => Client?.OnLootState(containerId, itemId, itemName);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
-    public void CorpseAdded(string containerId, Vector3 pos, string name) => Client?.OnCorpseAdded(containerId, pos, name);
+    public void CorpseAdded(string containerId, Vector3 pos, string name, string model) => Client?.OnCorpseAdded(containerId, pos, name, model);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void CorpseRemoved(string containerId) => Client?.OnCorpseRemoved(containerId);

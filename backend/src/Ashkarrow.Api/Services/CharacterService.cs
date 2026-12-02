@@ -11,12 +11,12 @@ public record CharacterDto(
     Guid Id, Guid AccountId, string Name, bool Alive,
     double Health, double Hunger, double Thirst, double Energy, double Stamina, double BodyTemperature,
     double BleedingRate, double Infection, Fracture Fractures,
-    Vec3 Position, double Yaw, Guid InventoryContainerId, int Kills, int Deaths)
+    Vec3 Position, double Yaw, Guid InventoryContainerId, int Kills, int Deaths, string Model)
 {
     public static CharacterDto From(Character c) => new(
         c.Id, c.AccountId, c.Name, c.Alive, c.Health, c.Hunger, c.Thirst, c.Energy, c.Stamina, c.BodyTemperature,
         c.BleedingRate, c.Infection, c.Fractures, new Vec3(c.PosX, c.PosY, c.PosZ), c.Yaw, c.InventoryContainerId,
-        c.Kills, c.Deaths);
+        c.Kills, c.Deaths, Appearance.ModelOf(c));
 }
 
 public record JoinResult(CharacterDto Character, bool Created, bool NewPlayerProtected, IReadOnlyList<AdminCommandDto> PendingCommands);
@@ -31,11 +31,12 @@ public record DeathResult(Guid CharacterId, Guid CorpseContainerId, int ItemsDro
 
 public class CharacterService(GameDb db, TimeProvider clock, BanService bans, AuditService audit, Idempotency idempotency)
 {
-    static readonly (string Def, int Qty)[] StarterKit = [("med_bandage", 2), ("drink_water", 1), ("food_beans", 1)];
+    /// <summary>Every new or respawned character starts with a pistol, 50 rounds, a knife, water and food.</summary>
+    static readonly (string Def, int Qty)[] StarterKit = [("pistol_vk9", 1), ("ammo_9mm", 50), ("melee_knife", 1), ("drink_water", 1), ("food_beans", 1)];
 
     DateTime Now => clock.GetUtcNow().UtcDateTime;
 
-    public async Task<JoinResult> JoinAsync(Guid accountId, string serverName, Vec3? spawn, CancellationToken ct)
+    public async Task<JoinResult> JoinAsync(Guid accountId, string serverName, Vec3? spawn, CancellationToken ct, string? model = null)
     {
         var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == accountId, ct) ?? throw GameException.NotFound("Account");
         if (await bans.ActiveBanAsync(accountId, ct) is { } ban)
@@ -53,6 +54,8 @@ public class CharacterService(GameDb db, TimeProvider clock, BanService bans, Au
             created = true;
             character = NewCharacter(account, spawn ?? new Vec3(0, 0, 0));
         }
+        // The survivor picked in the game menu; unknown ids are ignored (the previous choice is kept).
+        if (Appearance.IsValid(model) && Appearance.ModelOf(character) != model) Appearance.SetModel(character, model!);
 
         account.IsOnline = true;
         account.LastSeenAt = Now;

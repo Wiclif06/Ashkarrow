@@ -9,7 +9,8 @@ namespace Ashkarrow.Api.Endpoints;
 
 public record ValidateTokenRequest(string Token);
 public record ValidateTokenResponse(Guid AccountId, string Username, string Role, bool Banned, string? BanReason);
-public record JoinRequest(Vec3? Spawn);
+public record JoinRequest(Vec3? Spawn, string? Model = null);
+public record AppearanceRequest(string Model);
 public record DeathRequest(string OperationId, Guid? KillerCharacterId, string Cause);
 public record RespawnRequest(Vec3 Position);
 public record AckRequest(string Result);
@@ -49,7 +50,7 @@ public static class ServerEndpoints
             return new ValidateTokenResponse(a.Id, a.Username, a.Role, ban is not null, ban?.Reason);
         });
         s.MapPost("/players/{accountId:guid}/join", (Guid accountId, JoinRequest r, CharacterService cs, ClaimsPrincipal u, CancellationToken ct) =>
-            cs.JoinAsync(accountId, ServerName(u), r.Spawn, ct));
+            cs.JoinAsync(accountId, ServerName(u), r.Spawn, ct, r.Model));
         s.MapPost("/players/{accountId:guid}/leave", async (Guid accountId, CharacterService cs, ClaimsPrincipal u, CancellationToken ct) =>
         {
             await cs.LeaveAsync(accountId, ServerName(u), ct);

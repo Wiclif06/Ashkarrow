@@ -16,7 +16,7 @@ public class InventoryTests
         using var host = new TestHost();
         var (auth, c) = await host.PlayerAsync("newbie");
         var inv = await Get<ContainerDto>(host.As(auth.Token), "/me/inventory");
-        Assert.Equal(3, inv.Items.Count);
+        Assert.Equal(5, inv.Items.Count);
 
         var again = await Post<JoinResult>(host.GameServer(), $"/server/players/{auth.AccountId}/join", new { });
         Assert.False(again.Created);
@@ -56,13 +56,13 @@ public class InventoryTests
         var server = host.GameServer();
         var crateA = await StorageContainerAsync(host);
         var crateB = await StorageContainerAsync(host);
-        var bandage = (await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}")).Items.Single(i => i.DefinitionId == "med_bandage");
+        var bandage = (await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}")).Items.Single(i => i.DefinitionId == "ammo_9mm");
 
         await Post<MoveItemResult>(server, "/server/items/move", new MoveItemRequest(Op(), bandage.Id, crateA, null, null, null, c.Id, bandage.Version));
         // A second move based on the old snapshot (different op id) must fail instead of duplicating.
         var stale = await server.PostAsJsonAsync("/server/items/move", new MoveItemRequest(Op(), bandage.Id, crateB, null, null, null, null, bandage.Version), JsonOpts);
         await Expect(stale, HttpStatusCode.Conflict);
-        Assert.Equal(2, await host.WithDb(db => db.Items.Where(i => i.DefinitionId == "med_bandage").SumAsync(i => i.Quantity)));
+        Assert.Equal(50, await host.WithDb(db => db.Items.Where(i => i.DefinitionId == "ammo_9mm").SumAsync(i => i.Quantity)));
     }
 
     [Fact]
@@ -90,7 +90,7 @@ public class InventoryTests
         var (_, c) = await host.PlayerAsync("stacker");
         var server = host.GameServer();
         var crate = await StorageContainerAsync(host);
-        var bandages = (await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}")).Items.Single(i => i.DefinitionId == "med_bandage");
+        var bandages = (await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}")).Items.Single(i => i.DefinitionId == "ammo_9mm");
 
         var split = await Post<MoveItemResult>(server, "/server/items/move", new MoveItemRequest(Op(), bandages.Id, crate, 1, null, null, c.Id, null));
         Assert.NotEqual(bandages.Id, split.MovedItemId);
@@ -98,7 +98,7 @@ public class InventoryTests
         var merged = await Post<MoveItemResult>(server, "/server/items/move", new MoveItemRequest(Op(), bandages.Id, crate, null, null, split.MovedItemId, c.Id, null));
         Assert.Equal(split.MovedItemId, merged.MovedItemId);
         var crateItems = (await Get<ContainerDto>(server, $"/server/containers/{crate}")).Items;
-        Assert.Equal(2, Assert.Single(crateItems).Quantity);
+        Assert.Equal(50, Assert.Single(crateItems).Quantity);
         Assert.Equal(0, await host.WithDb(db => db.Items.CountAsync(i => i.Id == bandages.Id)));
     }
 
@@ -132,13 +132,13 @@ public class InventoryTests
 
         var op = Op();
         var death = await Post<DeathResult>(server, $"/server/characters/{victim.Id}/death", new { operationId = op, killerCharacterId = killer.Id, cause = "gunshot" });
-        Assert.Equal(3, death.ItemsDropped);
+        Assert.Equal(5, death.ItemsDropped);
         Assert.Equal(death, await Post<DeathResult>(server, $"/server/characters/{victim.Id}/death", new { operationId = op, killerCharacterId = killer.Id, cause = "gunshot" }));
 
         var corpse = await Get<ContainerDto>(server, $"/server/containers/{death.CorpseContainerId}");
         Assert.Equal(ContainerKind.Corpse, corpse.Kind);
         Assert.Equal(500, corpse.Position.X);
-        Assert.Equal(3, corpse.Items.Count);
+        Assert.Equal(5, corpse.Items.Count);
         Assert.Empty((await Get<ContainerDto>(server, $"/server/containers/{victim.InventoryContainerId}")).Items);
 
         // Another player loots the corpse.
@@ -152,8 +152,8 @@ public class InventoryTests
         Assert.True(respawned.Alive);
         Assert.Equal(100, respawned.Health);
         Assert.Equal(1, respawned.Deaths);
-        Assert.Equal(3, (await Get<ContainerDto>(host.As(victimAuth.Token), "/me/inventory")).Items.Count);
-        Assert.Equal(2, (await Get<ContainerDto>(server, $"/server/containers/{death.CorpseContainerId}")).Items.Count);
+        Assert.Equal(5, (await Get<ContainerDto>(host.As(victimAuth.Token), "/me/inventory")).Items.Count);
+        Assert.Equal(4, (await Get<ContainerDto>(server, $"/server/containers/{death.CorpseContainerId}")).Items.Count);
 
         // Corpses despawn after the configured time.
         host.Clock.Advance(TimeSpan.FromMinutes(61));
@@ -186,10 +186,44 @@ public class InventoryTests
         // Repeated ticks (or a server restart) never stack more loot on the same point.
         Assert.Empty(await Post<List<SpawnedLoot>>(server, "/server/loot/tick", new { maxPoints = 100 }));
 
+        // The ground listing says what lies there, for the client to show it.
+        var lying = Assert.Single(await Get<List<InventoryService.SpawnPointDto>>(server, "/server/loot/spawn-points"));
+        Assert.Equal(spawned.DefinitionId, lying.ItemId);
+        Assert.False(string.IsNullOrEmpty(lying.ItemName));
+
         await Post<MoveItemResult>(server, "/server/items/move", new MoveItemRequest(Op(), spawned.ItemId, c.InventoryContainerId, null, null, null, c.Id, null));
         Assert.Empty(await Post<List<SpawnedLoot>>(server, "/server/loot/tick", new { maxPoints = 100 }));
-        host.Clock.Advance(TimeSpan.FromMinutes(31));
-        Assert.Single(await Post<List<SpawnedLoot>>(server, "/server/loot/tick", new { maxPoints = 100 }));
+        // Restock is every 6 hours at the same spot.
+        host.Clock.Advance(TimeSpan.FromHours(5.9));
+        Assert.Empty(await Post<List<SpawnedLoot>>(server, "/server/loot/tick", new { maxPoints = 100 }));
+        host.Clock.Advance(TimeSpan.FromMinutes(7));
+        var again = Assert.Single(await Post<List<SpawnedLoot>>(server, "/server/loot/tick", new { maxPoints = 100 }));
+        Assert.Equal(pointId, again.SpawnPointId);
+        // ... and brings something different from what lay there before.
+        Assert.NotEqual(spawned.DefinitionId, again.DefinitionId);
+        Assert.StartsWith("med_", again.DefinitionId);
+    }
+
+    [Fact]
+    public async Task Restocked_spot_never_repeats_the_previous_item()
+    {
+        using var host = new TestHost();
+        var server = host.GameServer();
+        await Post<object>(server, "/server/loot/spawn-points", new[]
+        {
+            new { id = Guid.NewGuid(), region = "Delegacia", dangerTier = 3, categories = "Weapon,Ammo", position = new Vec3(1, 1, 1) },
+        });
+        string? previous = null;
+        for (var round = 0; round < 12; round++)
+        {
+            var s = Assert.Single(await Post<List<SpawnedLoot>>(server, "/server/loot/tick", new { maxPoints = 10 }));
+            Assert.NotEqual(previous, s.DefinitionId);
+            previous = s.DefinitionId;
+            // A different survivor each round, so backpack weight never blocks the pickup.
+            var (_, c) = await host.PlayerAsync($"collector{round}");
+            await Post<MoveItemResult>(server, "/server/items/move", new MoveItemRequest(Op(), s.ItemId, c.InventoryContainerId, null, null, null, c.Id, null));
+            host.Clock.Advance(TimeSpan.FromHours(6.1));
+        }
     }
 
     [Fact]
@@ -198,8 +232,8 @@ public class InventoryTests
         using var host = new TestHost();
         var (_, c) = await host.PlayerAsync("eater");
         var server = host.GameServer();
-        var bandage = (await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}")).Items.Single(i => i.DefinitionId == "med_bandage");
-        var r1 = await Post<ConsumeResult>(server, "/server/items/consume", new { operationId = Op(), itemId = bandage.Id, quantity = 1, actorCharacterId = c.Id });
+        var bandage = (await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}")).Items.Single(i => i.DefinitionId == "ammo_9mm");
+        var r1 = await Post<ConsumeResult>(server, "/server/items/consume", new { operationId = Op(), itemId = bandage.Id, quantity = 49, actorCharacterId = c.Id });
         Assert.Equal(1, r1.RemainingQuantity);
         var r2 = await Post<ConsumeResult>(server, "/server/items/consume", new { operationId = Op(), itemId = bandage.Id, quantity = 1, actorCharacterId = c.Id });
         Assert.Equal(0, r2.RemainingQuantity);

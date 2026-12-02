@@ -42,7 +42,7 @@ public class GameSettings
     public double EventFrequency { get; set; } = 1;
 
     // Loot
-    public int LootRespawnMinutes { get; set; } = 30;
+    public int LootRespawnMinutes { get; set; } = 360;
     public int CorpseDespawnMinutes { get; set; } = 60;
 
     // Raid rules

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Ashkarrow.Core;
 using Godot;
 
@@ -9,9 +10,10 @@ namespace Ashkarrow.World;
 public partial class GrassField : Node3D
 {
     const float Cell = 12f;
-    const int Radius = 3;          // cells around the camera (≈ 36 m)
+    static int Radius => Graphics.GrassRadius;   // cells around the camera (High: 3 ≈ 36 m)
     public Node3D? Follow { get; set; }
-    public int ClumpsPerCell { get; set; } = 150;
+    static int ClumpsPerCell => Graphics.GrassPerCell;
+    readonly Queue<(int, int)> _pending = new();
 
     readonly WorldGen _world;
     readonly Dictionary<(int, int), MultiMeshInstance3D> _cells = new();
@@ -26,9 +28,26 @@ public partial class GrassField : Node3D
         _meshes.AddRange(AssetLib.Meshes("res://assets/ph/models/grass_medium_02/grass_medium_02.gltf"));
     }
 
+    public override void _EnterTree() => Graphics.Changed += Rebuild;
+    public override void _ExitTree() => Graphics.Changed -= Rebuild;
+
+    void Rebuild()
+    {
+        foreach (var c in _cells.Values) c.QueueFree();
+        _cells.Clear();
+        _pending.Clear();
+        _center = (int.MinValue, 0);
+    }
+
     public override void _Process(double delta)
     {
         if (Follow is null || _meshes.Count == 0) return;
+        // Build at most two new cells per frame so walking never causes a hitch.
+        for (var n = 0; n < 2 && _pending.Count > 0; n++)
+        {
+            var key = _pending.Dequeue();
+            if (!_cells.ContainsKey(key) && IsWanted(key)) _cells[key] = BuildCell(key);
+        }
         var p = Follow.GlobalPosition;
         var c = ((int)Mathf.Floor(p.X / Cell), (int)Mathf.Floor(p.Z / Cell));
         if (c == _center) return;
@@ -39,8 +58,17 @@ public partial class GrassField : Node3D
             if (dx * dx + dz * dz <= Radius * Radius + 1) wanted.Add((c.Item1 + dx, c.Item2 + dz));
         foreach (var key in new List<(int, int)>(_cells.Keys))
             if (!wanted.Contains(key)) { _cells[key].QueueFree(); _cells.Remove(key); }
-        foreach (var key in wanted)
-            if (!_cells.ContainsKey(key)) _cells[key] = BuildCell(key);
+        // Nearest cells first.
+        _pending.Clear();
+        foreach (var key in wanted.OrderBy(k => (k.Item1 - c.Item1) * (k.Item1 - c.Item1) + (k.Item2 - c.Item2) * (k.Item2 - c.Item2)))
+            if (!_cells.ContainsKey(key) && !_pending.Contains(key)) _pending.Enqueue(key);
+    }
+
+    bool IsWanted((int, int) k)
+    {
+        var dx = k.Item1 - _center.Item1;
+        var dz = k.Item2 - _center.Item2;
+        return dx * dx + dz * dz <= Radius * Radius + 1;
     }
 
     MultiMeshInstance3D BuildCell((int X, int Z) cell)

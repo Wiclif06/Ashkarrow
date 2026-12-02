@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Ashkarrow.Core;
 using Godot;
@@ -5,7 +6,7 @@ using Godot;
 namespace Ashkarrow.Ai;
 
 public enum ZombieKind { Common, Runner, Military, Brute }
-public enum ZombieState { Idle = 0, Wander = 1, Chase = 2, Attack = 3, Dead = 4 }
+public enum ZombieState { Idle = 0, Wander = 1, Chase = 2, Attack = 3, Dead = 4, Stagger = 5 }
 
 /// <summary>Server-side infected. Reacts to nearby movement, sprinting and gunfire; chases and attacks players.</summary>
 public partial class Zombie : CharacterBody3D
@@ -45,6 +46,18 @@ public partial class Zombie : CharacterBody3D
         return z;
     }
 
+    double _staggerUntil;
+    Vector3 _knock;
+
+    /// <summary>Hit reaction: short knock-back during which the infected cannot attack.</summary>
+    public void Stagger(double now, double seconds, Vector3 away)
+    {
+        if (State == ZombieState.Dead) return;
+        _staggerUntil = Math.Max(_staggerUntil, now + seconds * (Kind == ZombieKind.Brute ? 0.4 : 1));
+        _knock = away.LengthSquared() > 0.001f ? away.Normalized() * (Kind == ZombieKind.Brute ? 0.8f : 2.2f) : Vector3.Zero;
+        _nextAttack = Math.Max(_nextAttack, _staggerUntil + 0.2);
+    }
+
     public void Hear(Vector3 source, double now)
     {
         if (State == ZombieState.Dead) return;
@@ -57,9 +70,29 @@ public partial class Zombie : CharacterBody3D
     {
         if (State == ZombieState.Dead) return null;
         var dt = (float)delta;
+        // Dormant when no survivor is within 150 m: no AI, no physics (most of the 4 km map is empty at any time).
+        var nearest = float.MaxValue;
+        foreach (var p in players.Values)
+            if (p.Alive) nearest = Mathf.Min(nearest, p.Pos.DistanceSquaredTo(GlobalPosition));
+        if (nearest > 150f * 150f && now >= _alertUntil && now >= _staggerUntil)
+        {
+            if (State is ZombieState.Chase or ZombieState.Attack or ZombieState.Wander) State = ZombieState.Idle;
+            TargetPeer = -1;
+            Velocity = Vector3.Zero;
+            return null;
+        }
         var vel = Velocity;
         if (!IsOnFloor()) vel.Y -= 18f * dt;
         else vel.Y = -0.5f;
+
+        if (now < _staggerUntil)
+        {
+            State = ZombieState.Stagger;
+            _knock = _knock.MoveToward(Vector3.Zero, dt * 6f);
+            Velocity = new Vector3(_knock.X, vel.Y, _knock.Z);
+            MoveAndSlide();
+            return null;
+        }
 
         // Perception.
         Net.ServerPlayer? target = null;

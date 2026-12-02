@@ -19,7 +19,7 @@ public record AuthResult(string Token, Guid AccountId, string Username, string R
 public record ValidateResult(Guid AccountId, string Username, string Role, bool Banned, string? BanReason);
 public record CharacterDto(Guid Id, Guid AccountId, string Name, bool Alive, double Health, double Hunger, double Thirst,
     double Energy, double Stamina, double BodyTemperature, double BleedingRate, double Infection, string Fractures,
-    Vec3 Position, double Yaw, Guid InventoryContainerId, int Kills, int Deaths);
+    Vec3 Position, double Yaw, Guid InventoryContainerId, int Kills, int Deaths, string? Model = null);
 public record JoinResult(CharacterDto Character, bool Created, bool NewPlayerProtected, List<AdminCommandDto> PendingCommands);
 public record AdminCommandDto(Guid Id, Guid TargetAccountId, string Type, string PayloadJson, DateTime IssuedAt);
 public record ItemDto(Guid Id, string DefinitionId, string Name, string Category, string Rarity, int Quantity, double Durability,
@@ -30,7 +30,7 @@ public record MoveResult(Guid MovedItemId, Guid? RemainderItemId, int MovedQuant
 public record ConsumeResult(Guid ItemId, int ConsumedQuantity, int RemainingQuantity, string DefinitionId);
 public record DeathResult(Guid CharacterId, Guid CorpseContainerId, int ItemsDropped, Vec3 Position);
 public record SpawnedLoot(Guid SpawnPointId, Guid ItemId, string DefinitionId, int Quantity);
-public record SpawnPointDto(Guid Id, Guid ContainerId, string Region, int DangerTier, Vec3 Position, bool HasItems);
+public record SpawnPointDto(Guid Id, Guid ContainerId, string Region, int DangerTier, Vec3 Position, bool HasItems, string? ItemId = null, string? ItemName = null);
 public record StateSaveResult(bool Accepted, bool PositionRejected, Vec3 Position, string? Reason);
 public record ServerSettings(string ServerName, int MaxPlayers, string Perspective, string Weather, double WorldTimeScale,
     double? FixedWorldHour, double LootMultiplier, double PvpDamageMultiplier, double PveDamageMultiplier, double InfectedDensity);
@@ -84,7 +84,7 @@ public class BackendClient
 
     // Game server ---------------------------------------------------------------
     public Task<ValidateResult> Validate(string token) => Send<ValidateResult>(HttpMethod.Post, "/server/auth/validate", new { token });
-    public Task<JoinResult> Join(Guid accountId, Vec3? spawn) => Send<JoinResult>(HttpMethod.Post, $"/server/players/{accountId}/join", new { spawn });
+    public Task<JoinResult> Join(Guid accountId, Vec3? spawn, string? model = null) => Send<JoinResult>(HttpMethod.Post, $"/server/players/{accountId}/join", new { spawn, model });
     public Task<bool> Leave(Guid accountId) => Send<bool>(HttpMethod.Post, $"/server/players/{accountId}/leave");
     public Task<ServerSettings> Settings() => Send<ServerSettings>(HttpMethod.Get, "/server/settings");
     public Task<StateSaveResult> SaveState(Guid characterId, object state) => Send<StateSaveResult>(HttpMethod.Put, $"/server/characters/{characterId}/state", state);

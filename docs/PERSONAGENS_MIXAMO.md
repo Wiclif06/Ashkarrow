@@ -23,6 +23,23 @@ Configuração do download: **Format: FBX Binary (.fbx)** · **Pose: T-pose**.
 | `zombie_military.fbx` | `zombie` / `cop` | um zumbi com roupa de uniforme |
 | `zombie_brute.fbx` | `mutant` / `warrok` | ex.: *Warrok W Kurniawan* ou *Mutant* |
 
+### Sobreviventes jogáveis (escolhidos no menu)
+
+Baixados **With Skin**. O jogador escolhe um deles na tela inicial, depois do login; a escolha vai para o servidor ao entrar na partida, fica salva no personagem (backend, campo `AppearanceJson`) e aparece para os outros jogadores e no corpo após a morte. Sem o arquivo, o jogo usa `survivor.fbx`.
+
+| Salvar como | Personagem no Mixamo | Nome no jogo |
+|---|---|---|
+| `m_remy.fbx` | Remy | Rafael |
+| `m_brian.fbx` | Brian | Bruno |
+| `m_josh.fbx` | Josh | Júlio |
+| `m_leonard.fbx` | Leonard | Leonardo |
+| `m_drake.fbx` | Drake | Diego |
+| `f_kate.fbx` | Kate | Karina |
+| `f_megan.fbx` | Megan | Marina |
+| `f_sophie.fbx` | Sophie | Sofia |
+
+A lista de ids aceitos fica em `backend/src/Ashkarrow.Api/Domain/Appearance.cs` e `game/scripts/Core/Survivors.cs`.
+
 ## 2. Animações — aba "Animations"
 
 Antes de procurar, selecione o personagem **survivor** (para as animações do jogador) ou **zombie_common** (para as dos zumbis).

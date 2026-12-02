@@ -131,7 +131,23 @@ await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<GameDb>();
     if (db.Database.IsNpgsql()) await db.Database.MigrateAsync();
-    else await db.Database.EnsureCreatedAsync();
+    else
+    {
+        await db.Database.EnsureCreatedAsync();
+        // Local SQLite databases are not migrated: top up columns added after they were created (mirrors the migrations).
+        if (db.Database.IsSqlite())
+        {
+            var conn = db.Database.GetDbConnection();
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('LootSpawnPoints') WHERE name = 'LastDefinitionId'";
+            if (Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 0)
+            {
+                await db.Database.ExecuteSqlRawAsync("ALTER TABLE LootSpawnPoints ADD COLUMN LastDefinitionId TEXT NULL");
+                await db.Database.ExecuteSqlRawAsync("UPDATE Settings SET LootRespawnMinutes = 360 WHERE LootRespawnMinutes = 30");
+            }
+        }
+    }
     await db.SeedAsync();
     await scope.ServiceProvider.GetRequiredService<AccountService>().EnsureBootstrapOwnerAsync(CancellationToken.None);
 

@@ -74,6 +74,8 @@ $userArgs = @()
 if ($AutoTest) { $userArgs = @("--", "--autotest") }
 if ($Server) { & ($godot.FullName -replace '\.exe$', '_console.exe') --headless --path $game -- --server; exit }
 if ($AutoTest) {
+    # Godot writes warnings to stderr; with ErrorActionPreference=Stop PowerShell would treat them as fatal and end the run.
+    $ErrorActionPreference = "Continue"
     & ($godot.FullName -replace '\.exe$', '_console.exe') --path $game @userArgs
 } else {
     Start-Process $godot.FullName -ArgumentList @("--path", "`"$game`"")

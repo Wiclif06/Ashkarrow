@@ -14,7 +14,8 @@ public class ServerPlayer
 {
     public int Peer;
     public Guid AccountId, CharacterId, Inventory;
-    public string Name = "";
+    public string Name = "", Model = Survivors.Default;
+    public readonly Dictionary<string, Guid> Worn = new();   // clothing slot → item
     public Vector3 Pos;
     public float Yaw, Pitch;
     public bool Sprint, Crouch;
@@ -39,8 +40,16 @@ public class ServerPlayer
         (true, true) => "LeftArm, LeftLeg", (true, false) => "LeftLeg", (false, true) => "LeftArm", _ => "None",
     };
 
+    public string SentWeapon = "";
+    public string HeldWeapon => Alive && EquippedItem is { } held && ItemRules.Weapons.ContainsKey(held.DefinitionId) ? held.DefinitionId : "";
     public ItemDto? EquippedItem => Equipped is { } id ? Items.FirstOrDefault(i => i.Id == id) : null;
     public WeaponDef Weapon => EquippedItem is { } it && ItemRules.Weapons.TryGetValue(it.DefinitionId, out var w) ? w : ItemRules.Fists;
+
+    IEnumerable<ClothingDef> WornDefs => Worn.Values.Select(id => Items.FirstOrDefault(i => i.Id == id))
+        .Where(i => i is not null && ItemRules.Clothing.ContainsKey(i.DefinitionId)).Select(i => ItemRules.Clothing[i!.DefinitionId]);
+    public double Warmth => WornDefs.Sum(c => c.Warmth);
+    public double Armor => Math.Min(0.5, WornDefs.Sum(c => c.Armor));
+    public bool RainProof => WornDefs.Any(c => c.RainProof);
 }
 
 /// <summary>Authoritative game simulation. Runs on the dedicated server or on the host of a local match.</summary>
@@ -54,8 +63,8 @@ public partial class ServerGame : Node3D
     readonly WorldGen _world;
     readonly Dictionary<int, ServerPlayer> _players = new();
     readonly Dictionary<int, Zombie> _zombies = new();
-    readonly Dictionary<Guid, (Vector3 Pos, bool Has, int Tier)> _loot = new();     // containerId → state
-    readonly Dictionary<Guid, (Vector3 Pos, string Name, double Expires)> _corpses = new();
+    readonly Dictionary<Guid, (Vector3 Pos, string Item, string Name, int Tier)> _loot = new();     // containerId → what lies there ("" = nothing)
+    readonly Dictionary<Guid, (Vector3 Pos, string Name, double Expires, string Model)> _corpses = new();
     readonly RandomNumberGenerator _rng = new();
     ServerSettings _settings = new("Ashkarrow", 100, "FirstAndThird", "Dynamic", 6, null, 1, 1, 1, 1);
     float _hour = 9f;
@@ -99,7 +108,7 @@ public partial class ServerGame : Node3D
 
     // ------------------------------------------------------------------ sessions
 
-    public async void OnHello(int peer, string token)
+    public async void OnHello(int peer, string token, string model)
     {
         if (_players.ContainsKey(peer)) return;
         // Wait until loot and settings are loaded so the newcomer receives the full world state.
@@ -110,12 +119,13 @@ public partial class ServerGame : Node3D
             if (who.Banned) { Reject(peer, "Conta banida: " + who.BanReason); return; }
             if (_players.Values.Any(p => p.AccountId == who.AccountId)) { Reject(peer, "Esta conta já está conectada."); return; }
             var spawn = _world.PlayerSpawns[_rng.RandiRange(0, _world.PlayerSpawns.Count - 1)];
-            var join = await _api.Join(who.AccountId, new Vec3(spawn.X, spawn.Y, spawn.Z));
+            var join = await _api.Join(who.AccountId, new Vec3(spawn.X, spawn.Y, spawn.Z), Survivors.IsValid(model) ? model : null);
             if (!_net.Multiplayer.GetPeers().Contains(peer) && peer != _net.Multiplayer.GetUniqueId()) return; // left meanwhile
             var c = join.Character;
             var p = new ServerPlayer
             {
                 Peer = peer, AccountId = who.AccountId, CharacterId = c.Id, Inventory = c.InventoryContainerId, Name = who.Username,
+                Model = Survivors.Normalize(c.Model),
                 Pos = new Vector3((float)c.Position.X, (float)c.Position.Y, (float)c.Position.Z), Yaw = (float)c.Yaw,
                 Health = c.Health, Hunger = c.Hunger, Thirst = c.Thirst, Energy = c.Energy, Stamina = c.Stamina, Temp = c.BodyTemperature,
                 Bleeding = c.BleedingRate, Infection = c.Infection, Alive = c.Alive,
@@ -131,20 +141,24 @@ public partial class ServerGame : Node3D
             p.Hitbox.GlobalPosition = p.Pos;
             _players[peer] = p;
             await RefreshInventory(p);
+            AutoDress(p);
 
             var welcome = new
             {
                 characterId = c.Id, name = p.Name, alive = p.Alive, pos = V(p.Pos), yaw = p.Yaw, seed = _world.Seed, hour = _hour,
                 weather = _settings.Weather, perspective = _settings.Perspective, newPlayerProtected = join.NewPlayerProtected,
-                loot = _loot.Select(l => new { c = l.Key, p = V(l.Value.Pos), h = l.Value.Has, t = l.Value.Tier }),
-                corpses = _corpses.Select(k => new { c = k.Key, p = V(k.Value.Pos), n = k.Value.Name }),
-                players = _players.Values.Where(o => o.Peer != peer).Select(o => new { peer = o.Peer, name = o.Name }),
+                loot = _loot.Select(l => new { c = l.Key, p = V(l.Value.Pos), i = l.Value.Item, n = l.Value.Name, t = l.Value.Tier }),
+                corpses = _corpses.Select(k => new { c = k.Key, p = V(k.Value.Pos), n = k.Value.Name, m = k.Value.Model }),
+                doors = _openDoors,
+                players = _players.Values.Where(o => o.Peer != peer).Select(o => new { peer = o.Peer, name = o.Name, model = o.Model, weapon = o.HeldWeapon }),
+                model = p.Model,
             };
             _net.RpcId(peer, GameNet.MethodName.Welcome, JsonSerializer.Serialize(welcome, Json));
-            _net.Rpc(GameNet.MethodName.PlayerInfo, peer, p.Name);
+            _net.Rpc(GameNet.MethodName.PlayerInfo, peer, p.Name, p.Model);
             SendPrivate(p);
             SendInventory(p);
             if (!p.Alive) _net.RpcId(peer, GameNet.MethodName.Died, "Você estava morto ao entrar.");
+            else await AutoArm(p);
             GD.Print($"[server] {p.Name} joined (peer {peer})");
         }
         catch (BackendException e)
@@ -195,6 +209,48 @@ public partial class ServerGame : Node3D
 
     public Vector3? DebugNearestZombie(Vector3 from) =>
         _zombies.Values.Where(z => z.State != ZombieState.Dead).OrderBy(z => z.GlobalPosition.DistanceTo(from)).Select(z => (Vector3?)z.GlobalPosition).FirstOrDefault();
+
+    /// <summary>Test hook: puts a common infected <paramref name="distance"/> metres in front of a player.</summary>
+    public Vector3? DebugZombieInFront(int peer, float distance)
+    {
+        if (!_players.TryGetValue(peer, out var p)) return null;
+        var forward = new Vector3(-Mathf.Sin(p.Yaw), 0, -Mathf.Cos(p.Yaw));
+        var pos = _world.Ground(p.Pos.X + forward.X * distance, p.Pos.Z + forward.Z * distance);
+        var z = Zombie.Create(_nextZombieId++, ZombieKind.Common, pos + Vector3.Up * 0.05f);
+        _zombies[z.Id] = z;
+        AddChild(z);
+        return pos;
+    }
+
+    /// <summary>Test hook: a crate whose item id starts with <paramref name="prefix"/> (asks the backend crate by crate).</summary>
+    public async Task<(Vector3 Pos, string Item)?> DebugFindLoot(string prefix)
+    {
+        foreach (var (cid, l) in _loot.Where(l => l.Value.Item != "").Take(400).ToList())
+        {
+            try
+            {
+                var c = await _api.Container(cid);
+                if (c.Items.FirstOrDefault(i => i.DefinitionId.StartsWith(prefix)) is { } it) return (l.Pos, it.DefinitionId);
+            }
+            catch (BackendException) { }
+        }
+        return null;
+    }
+
+    /// <summary>Test hook: what the player wears and the resulting warmth/protection.</summary>
+    public string DebugWorn(int peer) => _players.TryGetValue(peer, out var p)
+        ? $"worn=[{string.Join(", ", p.Worn.Select(w => $"{w.Key}:{p.Items.FirstOrDefault(i => i.Id == w.Value)?.DefinitionId}"))}] warmth={p.Warmth:0.00} armor={p.Armor:0.00} temp={p.Temp:0.00} model={p.Model}"
+        : "(no player)";
+
+    public void DebugInvincible(int peer, bool on)
+    {
+        if (_players.TryGetValue(peer, out var p)) p.Invincible = on;
+    }
+
+    public void DebugHeal(int peer)
+    {
+        if (_players.TryGetValue(peer, out var p) && p.Alive) { p.Health = 100; p.Bleeding = 0; p.LegFracture = false; SendPrivate(p); }
+    }
 
     public void DebugKill(int peer)
     {
@@ -252,7 +308,14 @@ public partial class ServerGame : Node3D
             p.Mags[item.Id] = mag - 1;
         }
 
-        var kind = w.Mode == FireMode.Melee ? 6 : w.Pellets > 1 ? 4 : w.Damage >= 80 ? 5 : 1;
+        if (w.Mode == FireMode.Melee)
+        {
+            MeleeSwing(p, w, origin, dir);
+            _net.Rpc(GameNet.MethodName.Effect, 6, origin, origin + dir * w.Range);
+            return;
+        }
+
+        var kind = w.Pellets > 1 ? 4 : w.Damage >= 80 ? 5 : 1;
         var space = GetWorld3D().DirectSpaceState;
         var endPoint = origin + dir * w.Range;
         for (var i = 0; i < w.Pellets; i++)
@@ -271,6 +334,7 @@ public partial class ServerGame : Node3D
                 var mult = Region(at.Y - victim.Pos.Y, 1.45f);
                 DamagePlayer(victim, w.Damage * mult * (float)_settings.PvpDamageMultiplier, $"Morto por {p.Name}", p.CharacterId, at - origin);
                 _net.Rpc(GameNet.MethodName.Effect, 2, at, -d);
+                _net.RpcId(p.Peer, GameNet.MethodName.Effect, victim.Alive ? 10 : 11, at, at);
             }
             else if (w.Mode != FireMode.Melee) _net.Rpc(GameNet.MethodName.Effect, 3, at, (Vector3)hit["normal"]);
         }
@@ -279,6 +343,46 @@ public partial class ServerGame : Node3D
             foreach (var z in _zombies.Values)
                 if (z.GlobalPosition.DistanceTo(origin) < 80) z.Hear(origin, _now);
         SendPrivate(p);
+    }
+
+    /// <summary>
+    /// Melee: hits the closest target within reach inside a 45° cone in front of the attacker (with line of sight),
+    /// instead of a thin ray. Forgiving like real close combat and consistent in first and third person.
+    /// </summary>
+    void MeleeSwing(ServerPlayer p, WeaponDef w, Vector3 eye, Vector3 dir)
+    {
+        var flatDir = new Vector3(dir.X, 0, dir.Z).Normalized();
+        var reach = w.Range + 0.5f;
+        var space = GetWorld3D().DirectSpaceState;
+        Node3D? best = null;
+        var bestDist = float.MaxValue;
+        Vector3 bestPoint = default;
+
+        void Consider(Node3D target, Vector3 feet, float height)
+        {
+            var chest = feet + Vector3.Up * height * 0.7f;
+            var to = chest - eye;
+            var flat = new Vector3(to.X, 0, to.Z);
+            var dist = flat.Length();
+            if (dist > reach || Mathf.Abs(to.Y) > 1.8f) return;
+            if (dist > 0.4f && flat.Normalized().Dot(flatDir) < Mathf.Cos(Mathf.DegToRad(45))) return;
+            var los = space.IntersectRay(PhysicsRayQueryParameters3D.Create(eye, chest, WorldGen.LayerWorld));
+            if (los.Count > 0) return;
+            if (dist < bestDist) { bestDist = dist; best = target; bestPoint = chest; }
+        }
+
+        foreach (var z in _zombies.Values)
+            if (z.State != ZombieState.Dead) Consider(z, z.GlobalPosition, z.HeadHeight + 0.2f);
+        foreach (var o in _players.Values)
+            if (o.Alive && o.Peer != p.Peer) Consider(o.Hitbox, o.Pos, 1.8f);
+
+        if (best is Zombie hitZombie) DamageZombie(hitZombie, w, bestPoint, p);
+        else if (best is StaticBody3D sb && sb.HasMeta("peer") && _players.TryGetValue(sb.GetMeta("peer").AsInt32(), out var victim))
+        {
+            DamagePlayer(victim, w.Damage * (float)_settings.PvpDamageMultiplier, $"Morto por {p.Name}", p.CharacterId, bestPoint - eye);
+            _net.Rpc(GameNet.MethodName.Effect, 2, bestPoint, Vector3.Up);
+            _net.RpcId(p.Peer, GameNet.MethodName.Effect, victim.Alive ? 10 : 11, bestPoint, bestPoint);
+        }
     }
 
     static float Region(float heightAboveFeet, float head) =>
@@ -291,21 +395,53 @@ public partial class ServerGame : Node3D
         var mult = Region(at.Y - z.GlobalPosition.Y, z.HeadHeight);
         z.Health -= w.Damage * mult;
         z.Hear(by.Pos, _now);
+        z.Stagger(_now, w.Mode == FireMode.Melee ? 0.5 : 0.25, (z.GlobalPosition - by.Pos) with { Y = 0 });
         _net.Rpc(GameNet.MethodName.Effect, 2, at, Vector3.Up);
         if (z.Health <= 0)
         {
             z.Kill(_now);
+            _net.RpcId(by.Peer, GameNet.MethodName.Effect, 11, at, at);
             if (mult > 1) _net.RpcId(by.Peer, GameNet.MethodName.Notice, "Tiro na cabeça");
         }
+        else _net.RpcId(by.Peer, GameNet.MethodName.Effect, 10, at, at);
     }
 
     void DamagePlayer(ServerPlayer p, float amount, string cause, Guid? attacker, Vector3 dir)
     {
         if (!p.Alive || p.Invincible || amount <= 0) return;
+        amount *= (float)(1 - p.Armor);
         p.Health -= amount;
         _net.RpcId(p.Peer, GameNet.MethodName.Hurt, amount, dir);
         if (p.Health <= 0) _ = Die(p, cause, attacker);
         else SendPrivate(p);
+    }
+
+    /// <summary>Spawn ready to fight: equip the best firearm in the inventory (the starter pistol) and load its
+    /// magazine from the ammo carried (the rounds are consumed from the inventory through the backend).</summary>
+    async Task AutoArm(ServerPlayer p)
+    {
+        if (p.Equipped is not null) return;
+        var gun = p.Items.Where(i => ItemRules.Weapons.TryGetValue(i.DefinitionId, out var w) && w.Mode != FireMode.Melee)
+            .OrderByDescending(i => ItemRules.Weapons[i.DefinitionId].Damage).FirstOrDefault();
+        if (gun is null) return;
+        var w = ItemRules.Weapons[gun.DefinitionId];
+        p.Equipped = gun.Id;
+        var loaded = 0;
+        try
+        {
+            foreach (var stack in p.Items.Where(i => i.DefinitionId == w.Ammo).ToList())
+            {
+                var take = Math.Min(w.Magazine - loaded, stack.Quantity);
+                if (take <= 0) break;
+                await _api.Consume(BackendClient.NewOp(), stack.Id, take, p.CharacterId);
+                loaded += take;
+            }
+        }
+        catch (BackendException e) { GD.PushWarning($"[server] auto-load failed: {e.Message}"); }
+        p.Mags[gun.Id] = loaded;
+        await RefreshInventory(p);
+        SendInventory(p);
+        SendPrivate(p);
     }
 
     public async void OnReload(int peer)
@@ -350,6 +486,7 @@ public partial class ServerGame : Node3D
         var item = p.Items.FirstOrDefault(i => i.Id == itemId);
         if (item is null) return;
         if (ItemRules.Weapons.ContainsKey(item.DefinitionId)) { OnEquip(peer, itemIdText); return; }
+        if (ItemRules.Clothing.TryGetValue(item.DefinitionId, out var cloth)) { ToggleWear(p, item, cloth); return; }
         if (!ItemRules.Consumables.TryGetValue(item.DefinitionId, out var fx)) { Notice(p, "Este item não pode ser usado assim."); return; }
         p.Busy = true;
         try
@@ -386,6 +523,35 @@ public partial class ServerGame : Node3D
         p.PendingMag = -1;
         SendPrivate(p);
         SendInventory(p);
+    }
+
+    void ToggleWear(ServerPlayer p, ItemDto item, ClothingDef cloth)
+    {
+        if (p.Worn.TryGetValue(cloth.Slot, out var current) && current == item.Id)
+        {
+            p.Worn.Remove(cloth.Slot);
+            Notice(p, $"Tirou: {item.Name}");
+        }
+        else
+        {
+            p.Worn[cloth.Slot] = item.Id;
+            Notice(p, $"Vestiu: {item.Name} ({ItemRules.SlotPt(cloth.Slot)})");
+        }
+        SendInventory(p);
+        SendPrivate(p);
+    }
+
+    /// <summary>On joining or respawning, put on the best piece the character carries for each empty slot
+    /// (what is worn is not persisted separately: carried clothes are dressed again on login).</summary>
+    static void AutoDress(ServerPlayer p)
+    {
+        foreach (var group in p.Items.Where(i => ItemRules.Clothing.ContainsKey(i.DefinitionId))
+                     .GroupBy(i => ItemRules.Clothing[i.DefinitionId].Slot))
+        {
+            if (p.Worn.ContainsKey(group.Key)) continue;
+            var best = group.OrderByDescending(i => ItemRules.Clothing[i.DefinitionId].Warmth + ItemRules.Clothing[i.DefinitionId].Armor * 3).First();
+            p.Worn[group.Key] = best.Id;
+        }
     }
 
     bool CanReach(ServerPlayer p, Guid containerId, out string title)
@@ -427,7 +593,60 @@ public partial class ServerGame : Node3D
         try { await _api.Move(BackendClient.NewOp(), itemId, p.Inventory, p.CharacterId); }
         catch (BackendException e) { Notice(p, e.Code == "container_overweight" ? "Peso máximo atingido." : e.Message); }
         finally { p.Busy = false; }
-        await AfterContainerChange(p, cid, title);
+        await AfterContainerChange(p, cid, title, dress: true);
+    }
+
+    readonly HashSet<int> _openDoors = new();
+
+    /// <summary>E on a door: the server keeps the state (players must be next to it) and tells everyone.</summary>
+    public void OnToggleDoor(int peer, int doorId)
+    {
+        if (!_players.TryGetValue(peer, out var p) || !p.Alive || doorId < 0 || doorId >= _world.Doors.Count) return;
+        if (_world.Doors[doorId].Center.DistanceTo(p.Pos + Vector3.Up) > 3.0f) return;
+        var open = _openDoors.Add(doorId) || !_openDoors.Remove(doorId);
+        if (_world.DoorNodes.TryGetValue(doorId, out var node)) node.SetOpen(open);
+        _net.Rpc(GameNet.MethodName.DoorState, doorId, open);
+    }
+
+    /// <summary>E on an item lying on the ground: everything on that spot goes straight into the backpack.</summary>
+    public async void OnPickUp(int peer, string containerText)
+    {
+        if (!_players.TryGetValue(peer, out var p) || !p.Alive || p.Busy) return;
+        if (!Guid.TryParse(containerText, out var cid) || !_loot.TryGetValue(cid, out var spot)) return;
+        if (spot.Pos.DistanceTo(p.Pos) > 3.2f) { Notice(p, "Muito longe."); return; }
+        p.Busy = true;
+        try
+        {
+            var c = await _api.Container(cid);
+            if (c.Items.Count == 0) { Notice(p, "Alguém pegou primeiro."); SetLoot(cid, null); return; }
+            foreach (var it in c.Items)
+            {
+                try
+                {
+                    await _api.Move(BackendClient.NewOp(), it.Id, p.Inventory, p.CharacterId);
+                    Notice(p, it.Quantity > 1 ? $"Pegou: {it.Name} ×{it.Quantity}" : $"Pegou: {it.Name}");
+                }
+                catch (BackendException e) { Notice(p, e.Code == "container_overweight" ? "Mochila cheia: peso máximo atingido." : e.Message); break; }
+            }
+            var after = await _api.Container(cid);
+            SetLoot(cid, after.Items.FirstOrDefault());
+        }
+        catch (BackendException e) { Notice(p, e.Message); }
+        finally { p.Busy = false; }
+        await RefreshInventory(p);
+        AutoDress(p);
+        SendInventory(p);
+        SendPrivate(p);
+    }
+
+    void SetLoot(Guid cid, ItemDto? top)
+    {
+        if (!_loot.TryGetValue(cid, out var l)) return;
+        var item = top?.DefinitionId ?? "";
+        var name = top?.Name ?? "";
+        if (item == l.Item) return;
+        _loot[cid] = l with { Item = item, Name = name };
+        _net.Rpc(GameNet.MethodName.LootState, cid.ToString(), item, name);
     }
 
     public async void OnPut(int peer, string containerText, string itemText)
@@ -436,6 +655,7 @@ public partial class ServerGame : Node3D
         if (!Guid.TryParse(containerText, out var cid) || !Guid.TryParse(itemText, out var itemId)) return;
         if (p.OpenContainer != cid || !CanReach(p, cid, out var title)) { Notice(p, "Muito longe."); return; }
         if (p.Equipped == itemId) p.Equipped = null;
+        foreach (var slot in p.Worn.Where(w => w.Value == itemId).Select(w => w.Key).ToList()) p.Worn.Remove(slot);
         p.Busy = true;
         try { await _api.Move(BackendClient.NewOp(), itemId, cid, p.CharacterId); }
         catch (BackendException e) { Notice(p, e.Message); }
@@ -443,9 +663,10 @@ public partial class ServerGame : Node3D
         await AfterContainerChange(p, cid, title);
     }
 
-    async Task AfterContainerChange(ServerPlayer p, Guid cid, string title)
+    async Task AfterContainerChange(ServerPlayer p, Guid cid, string title, bool dress = false)
     {
         await RefreshInventory(p);
+        if (dress) AutoDress(p);   // clothes picked up go straight onto an empty slot
         SendInventory(p);
         SendPrivate(p);
         await SendContainer(p, cid, title);
@@ -454,9 +675,7 @@ public partial class ServerGame : Node3D
             try
             {
                 var c = await _api.Container(cid);
-                var has = c.Items.Count > 0;
-                var l = _loot[cid];
-                if (has != l.Has) { _loot[cid] = l with { Has = has }; _net.Rpc(GameNet.MethodName.LootState, cid.ToString(), has); }
+                SetLoot(cid, c.Items.FirstOrDefault());
             }
             catch (BackendException) { }
         }
@@ -471,6 +690,7 @@ public partial class ServerGame : Node3D
             p.InvWeight = c.CurrentWeight;
             p.InvMaxWeight = c.MaxWeight;
             if (p.Equipped is { } e && p.Items.All(i => i.Id != e)) p.Equipped = null;
+            foreach (var slot in p.Worn.Where(w => p.Items.All(i => i.Id != w.Value)).Select(w => w.Key).ToList()) p.Worn.Remove(slot);
         }
         catch (BackendException e) { GD.PushWarning($"[server] inventory refresh failed: {e.Message}"); }
     }
@@ -483,6 +703,7 @@ public partial class ServerGame : Node3D
         p.Alive = false;
         p.Health = 0;
         p.Equipped = null;
+        p.Worn.Clear();
         p.Mags.Clear();
         p.Hitbox.CollisionLayer = 0;
         SendPrivate(p);
@@ -491,8 +712,8 @@ public partial class ServerGame : Node3D
         {
             await SaveState(p, force: true);
             var death = await _api.Die(BackendClient.NewOp(), p.CharacterId, killer, cause);
-            _corpses[death.CorpseContainerId] = (p.Pos, p.Name, _now + 60 * 60);
-            _net.Rpc(GameNet.MethodName.CorpseAdded, death.CorpseContainerId.ToString(), p.Pos, p.Name);
+            _corpses[death.CorpseContainerId] = (p.Pos, p.Name, _now + 60 * 60, p.Model);
+            _net.Rpc(GameNet.MethodName.CorpseAdded, death.CorpseContainerId.ToString(), p.Pos, p.Name, p.Model);
             await RefreshInventory(p);
             SendInventory(p);
         }
@@ -517,6 +738,9 @@ public partial class ServerGame : Node3D
             p.Hitbox.GlobalPosition = spawn;
             await RefreshInventory(p);
             _net.RpcId(peer, GameNet.MethodName.Respawned, spawn);
+            AutoDress(p);
+            p.Busy = false;
+            await AutoArm(p);
             SendInventory(p);
             SendPrivate(p);
         }
@@ -622,8 +846,11 @@ public partial class ServerGame : Node3D
             p.Thirst = Math.Max(0, p.Thirst - 1.6 * m * (p.Sprint ? 2.0 : 1));
             p.Energy = Math.Max(0, p.Energy - 0.4 * m * (p.Sprint ? 2.5 : 1));
             p.Stamina = p.Sprint ? Math.Max(0, p.Stamina - 9 * seconds) : Math.Min(100, p.Stamina + (p.Energy > 10 ? 7 : 2) * seconds);
-            var targetTemp = night ? 35.9 : 36.8;
+            // Unclothed: comfortable by day, cold at night and in the rain. Clothing (warmth) compensates.
+            var rain = Atmosphere.RainAt(_settings.Weather, _hour);
+            var targetTemp = (night ? 35.3 : 36.5) - (p.RainProof ? 0.15 : 0.6) * rain + p.Warmth;
             if (p.Sprint) targetTemp += 0.6;
+            targetTemp = Math.Min(targetTemp, 37.4);
             p.Temp += (targetTemp - p.Temp) * 0.02 * seconds;
             var damage = p.Bleeding * m;
             if (p.Hunger <= 0) damage += 6 * m;
@@ -655,18 +882,20 @@ public partial class ServerGame : Node3D
             alive = p.Alive, equipped = item?.Id, weapon = w.ItemId, weaponName = item?.Name ?? "Mãos",
             mag = item is null ? 0 : p.Mags.GetValueOrDefault(item.Id), magSize = w.Magazine, reserve,
             reloading = _now < p.ReloadUntil, invincible = p.Invincible, invisible = p.Invisible,
+            warmth = p.Warmth, armor = p.Armor,
         }, Json);
         _net.RpcId(p.Peer, GameNet.MethodName.PrivateState, json);
     }
 
     void SendInventory(ServerPlayer p) =>
         _net.RpcId(p.Peer, GameNet.MethodName.Inventory,
-            JsonSerializer.Serialize(new { weight = p.InvWeight, maxWeight = p.InvMaxWeight, equipped = p.Equipped, items = p.Items }, Json));
+            JsonSerializer.Serialize(new { weight = p.InvWeight, maxWeight = p.InvMaxWeight, equipped = p.Equipped, worn = p.Worn.Values, items = p.Items }, Json));
 
     void Notice(ServerPlayer p, string text) => _net.RpcId(p.Peer, GameNet.MethodName.Notice, text);
 
     void BroadcastSnapshots()
     {
+        if (_net.Multiplayer.MultiplayerPeer is null || _net.Multiplayer.MultiplayerPeer.GetConnectionStatus() != MultiplayerPeer.ConnectionStatus.Connected) return;
         var visible = _players.Values.Where(p => !p.Invisible).ToList();
         var ids = new int[visible.Count];
         var data = new float[visible.Count * 6];
@@ -679,6 +908,12 @@ public partial class ServerGame : Node3D
             data[i * 6 + 5] = (p.Alive ? 1 : 0) | (p.Sprint ? 2 : 0) | (p.Crouch ? 4 : 0);
         }
         _net.Rpc(GameNet.MethodName.Players, ids, data);
+        foreach (var p in _players.Values)
+            if (p.HeldWeapon != p.SentWeapon)
+            {
+                p.SentWeapon = p.HeldWeapon;
+                _net.Rpc(GameNet.MethodName.PlayerWeapon, p.Peer, p.SentWeapon);
+            }
 
         var zs = _zombies.Values.ToList();
         var zids = new int[zs.Count];
@@ -698,7 +933,7 @@ public partial class ServerGame : Node3D
 
     void SpawnInitialZombies()
     {
-        var total = (int)Math.Clamp(45 * _settings.InfectedDensity, 0, 200);
+        var total = (int)Math.Clamp(240 * _settings.InfectedDensity, 0, 600);   // 4 × 4 km map
         for (var i = 0; i < total; i++) SpawnZombie(far: false);
         GD.Print($"[server] spawned {total} infected");
     }
@@ -721,7 +956,7 @@ public partial class ServerGame : Node3D
             }
             else
             {
-                pos = _world.Ground(_rng.RandfRange(-220, 220), _rng.RandfRange(-220, 220));
+                pos = _world.Ground(_rng.RandfRange(-WorldGen.Size / 2f + 250, WorldGen.Size / 2f - 250), _rng.RandfRange(-WorldGen.Size / 2f + 250, WorldGen.Size / 2f - 250));
                 tier = 1;
             }
             if (pos.Y < WorldGen.WaterLevel + 0.3f) continue;
@@ -761,9 +996,10 @@ public partial class ServerGame : Node3D
                 if (!tiers.ContainsKey(sp.Id)) continue; // points from other maps
                 var pos = new Vector3((float)sp.Position.X, (float)sp.Position.Y, (float)sp.Position.Z);
                 var had = _loot.TryGetValue(sp.ContainerId, out var old);
-                _loot[sp.ContainerId] = (pos, sp.HasItems, sp.DangerTier);
-                if (broadcast && had && old.Has != sp.HasItems)
-                    _net.Rpc(GameNet.MethodName.LootState, sp.ContainerId.ToString(), sp.HasItems);
+                var item = sp.HasItems ? sp.ItemId ?? "" : "";
+                _loot[sp.ContainerId] = (pos, item, sp.HasItems ? sp.ItemName ?? "" : "", sp.DangerTier);
+                if (broadcast && had && old.Item != item)
+                    _net.Rpc(GameNet.MethodName.LootState, sp.ContainerId.ToString(), item, _loot[sp.ContainerId].Name);
             }
         }
         catch (BackendException e) { GD.PushWarning($"[server] loot refresh failed: {e.Message}"); }
