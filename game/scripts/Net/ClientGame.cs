@@ -22,6 +22,7 @@ public partial class ClientGame : Node3D
     Hud _hud = null!;
     InventoryUi _inv = null!;
     MapUi _map = null!;
+    TraderUi _trader = null!;
     DeathScreen _death = null!;
     PauseMenu _pause = null!;
     LineEdit _chat = null!;
@@ -86,6 +87,12 @@ public partial class ClientGame : Node3D
         root.AddChild(_inv);
         _map = new MapUi { Player = () => _me is null ? null : (_me.GlobalPosition, _me.Rotation.Y) };
         root.AddChild(_map);
+        _trader = new TraderUi
+        {
+            OnSell = (id, qty) => ToServer(GameNet.MethodName.TraderSell, id, qty),
+            OnBuy = def => ToServer(GameNet.MethodName.TraderBuy, def),
+        };
+        root.AddChild(_trader);
         _death = new DeathScreen { OnRespawn = () => ToServer(GameNet.MethodName.RequestRespawn) };
         root.AddChild(_death);
         _pause = new PauseMenu
@@ -140,6 +147,7 @@ public partial class ClientGame : Node3D
         _inv.Model = _me.Model;
         _me.SetOutfit(_looks.GetValueOrDefault(Multiplayer.GetUniqueId(), ""));
         _me.SendMove = (pos, yaw, pitch, flags) => ToServer(GameNet.MethodName.Move, pos, yaw, pitch, flags);
+        _me.Hint = text => _hud.Notice(text, Ui.Muted);
         AddChild(_me);
         _me.Teleport(Vec(w.GetProperty("pos")));
         _me.Rotation = new Vector3(0, w.GetProperty("yaw").GetSingle(), 0);
@@ -147,6 +155,7 @@ public partial class ClientGame : Node3D
         _atmo.Follow = _me;
         _atmo.AddLamps(_world.LampPositions);
         AddChild(new GrassField(_world) { Name = "Grass", Follow = _me });
+        SpawnTraders();
         _hour = w.GetProperty("hour").GetSingle();
         _atmo.Hour = _hour;
         _atmo.Weather = w.GetProperty("weather").GetString()!;
@@ -205,6 +214,8 @@ public partial class ClientGame : Node3D
             o.Yaw = data[i * 6 + 3];
             o.Body.Dead = (flags & 1) == 0;
             o.Body.Crouching = (flags & 4) != 0;
+            o.Body.Prone = (flags & 16) != 0;
+            o.Body.Airborne = (flags & 32) != 0;
             o.Body.AimPitch = data[i * 6 + 4];
             o.Body.AimTarget = (flags & 8) != 0 ? 1f : 0f;
             o.Tag.Text = _names.GetValueOrDefault(id, "?");
@@ -338,8 +349,10 @@ public partial class ClientGame : Node3D
             }
             if (_nearDoor >= 0) _nearContainer = null;
         }
+        _nearTrader = _world is not null && _nearDoor < 0 && _world.Traders.Any(t => t.Pos.DistanceTo(_me.GlobalPosition) < 3.8f);
+        if (_nearTrader) _nearContainer = null;
         if (!_inv.IsOpen)
-            _hud.SetPrompt(!_alive ? "" : _nearDoor >= 0 ? (_world!.DoorNodes.TryGetValue(_nearDoor, out var dn) && dn.IsOpen ? "[E] Fechar porta" : "[E] Abrir porta")
+            _hud.SetPrompt(!_alive || _trader.IsOpen ? "" : _nearTrader ? "[E] Negociar no mercado negro" : _nearDoor >= 0 ? (_world!.DoorNodes.TryGetValue(_nearDoor, out var dn) && dn.IsOpen ? "[E] Fechar porta" : "[E] Abrir porta")
                 : _nearContainer is null ? "" : _corpses.ContainsKey(_nearContainer) ? "[E] Revistar corpo" : $"[E] Pegar {_loot[_nearContainer].Name}");
 
         // Firing (automatic weapons fire while held).
@@ -360,7 +373,7 @@ public partial class ClientGame : Node3D
         _me.Camera.Fov = Mathf.Lerp(_me.Camera.Fov, fov, (float)delta * 10);
     }
 
-    bool CanAct() => _me is not null && _alive && !_inv.IsOpen && !_map.IsOpen && !_pause.Visible && !_chat.Visible && Input.MouseMode == Input.MouseModeEnum.Captured;
+    bool CanAct() => _me is not null && _alive && !_inv.IsOpen && !_map.IsOpen && !_trader.IsOpen && !_pause.Visible && !_chat.Visible && Input.MouseMode == Input.MouseModeEnum.Captured;
 
     public override void _UnhandledInput(InputEvent e)
     {
@@ -394,6 +407,7 @@ public partial class ClientGame : Node3D
         {
             if (_inv.IsOpen && _inv.ContainerId is not null) _inv.Close();
             else if (_nearDoor >= 0) ToServer(GameNet.MethodName.ToggleDoor, _nearDoor);
+            else if (_nearTrader) ToServer(GameNet.MethodName.TraderOpen);
             else if (_nearContainer is not null && _loot.ContainsKey(_nearContainer)) PickUp(_nearContainer);
             else if (_nearContainer is not null) ToServer(GameNet.MethodName.OpenContainer, _nearContainer);
         }
@@ -809,6 +823,38 @@ public partial class ClientGame : Node3D
     }
 
     public void OnNotice(string text) => _hud.Notice(text);
+
+    bool _nearTrader;
+    readonly List<Humanoid> _traderNpcs = new();
+
+    /// <summary>Black-market screen contents from the server (opens the screen).</summary>
+    public void OnTraderData(string json)
+    {
+        DebugTraderJson = json;
+        if (_alive) _trader.Show(json);
+    }
+
+    public string DebugTraderJson { get; private set; } = "";
+    public bool TraderOpen => _trader.IsOpen;
+    public void DebugCloseTrader() => _trader.Close();
+    public void DebugTraderRequest() => ToServer(GameNet.MethodName.TraderOpen);
+    public void DebugSell(string itemId, int qty) => ToServer(GameNet.MethodName.TraderSell, itemId, qty);
+
+    /// <summary>The traders behind the black-market counter (client-side figures; the server owns the trade).</summary>
+    void SpawnTraders()
+    {
+        if (_world is null || _traderNpcs.Count > 0) return;
+        foreach (var (pos, yaw) in _world.Traders)
+        {
+            var npc = Humanoid.Create(HumanoidStyle.Survivor, "m_leonard");
+            AddChild(npc);
+            npc.GlobalPosition = pos;
+            npc.Rotation = new Vector3(0, yaw, 0);
+            npc.SetOutfit("cloth_jacket_leather,cloth_cargo,cloth_beanie");
+            npc.AddChild(new Label3D { Text = "Mercador", Position = new Vector3(0, 2.1f, 0), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, FontSize = 30, Modulate = new Color(1f, 0.75f, 0.55f) });
+            _traderNpcs.Add(npc);
+        }
+    }
 
     public void OnClock(float hour, string weather)
     {

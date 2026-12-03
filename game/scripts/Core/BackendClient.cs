@@ -27,6 +27,10 @@ public record ItemDto(Guid Id, string DefinitionId, string Name, string Category
 public record ContainerDto(Guid Id, string Kind, Guid? OwnerRefId, double MaxWeight, int MaxSlots, double CurrentWeight, Vec3 Position,
     DateTime? ExpiresAt, List<ItemDto> Items);
 public record MoveResult(Guid MovedItemId, Guid? RemainderItemId, int MovedQuantity, Guid FromContainerId, Guid ToContainerId);
+public record TraderPriceDto(string ItemDefinitionId, int BuyPrice, int SellPrice, bool Enabled);
+public record BalanceDto(Guid AccountId, long Wallet, long Bank);
+public record TradeResult(long Wallet, long Price, List<Guid> ItemIds);
+public record ItemDefinitionDto(string Id, string Name);
 public record ConsumeResult(Guid ItemId, int ConsumedQuantity, int RemainingQuantity, string DefinitionId);
 public record DeathResult(Guid CharacterId, Guid CorpseContainerId, int ItemsDropped, Vec3 Position);
 public record SpawnedLoot(Guid SpawnPointId, Guid ItemId, string DefinitionId, int Quantity);
@@ -99,6 +103,13 @@ public class BackendClient
         Send<DropResult>(HttpMethod.Post, $"/server/items/{itemId}/drop", new { operationId = op, position = pos, actorCharacterId = actor });
     public Task<ConsumeResult> Consume(string op, Guid itemId, int qty, Guid? actor) =>
         Send<ConsumeResult>(HttpMethod.Post, "/server/items/consume", new { operationId = op, itemId, quantity = qty, actorCharacterId = actor });
+    public Task<List<TraderPriceDto>> TraderPrices() => Send<List<TraderPriceDto>>(HttpMethod.Get, "/server/trader-prices");
+    public Task<List<ItemDefinitionDto>> ItemDefinitions() => Send<List<ItemDefinitionDto>>(HttpMethod.Get, "/server/items/definitions");
+    public Task<BalanceDto> Balance(Guid accountId) => Send<BalanceDto>(HttpMethod.Get, $"/server/economy/balance/{accountId}");
+    public Task<TradeResult> Buy(string op, Guid characterId, string definitionId, int qty) =>
+        Send<TradeResult>(HttpMethod.Post, "/server/economy/buy", new { operationId = op, characterId, definitionId, quantity = qty });
+    public Task<TradeResult> Sell(string op, Guid characterId, Guid itemId, int qty) =>
+        Send<TradeResult>(HttpMethod.Post, "/server/economy/sell", new { operationId = op, characterId, itemId, quantity = qty });
     public Task<bool> UpsertSpawnPoints(object points) => Send<bool>(HttpMethod.Post, "/server/loot/spawn-points", points);
     public Task<List<SpawnPointDto>> SpawnPoints() => Send<List<SpawnPointDto>>(HttpMethod.Get, "/server/loot/spawn-points");
     public Task<List<SpawnedLoot>> LootTick(int max) => Send<List<SpawnedLoot>>(HttpMethod.Post, "/server/loot/tick", new { maxPoints = max });

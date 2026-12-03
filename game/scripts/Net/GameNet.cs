@@ -72,6 +72,15 @@ public partial class GameNet : Node
     public void RequestRespawn() => Server?.OnRespawn(Sender());
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void TraderOpen() => Server?.OnTraderOpen(Sender());
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void TraderSell(string itemId, int quantity) => Server?.OnTraderSell(Sender(), itemId, quantity);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void TraderBuy(string definitionId) => Server?.OnTraderBuy(Sender(), definitionId);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
     public void Chat(string text) => Server?.OnChat(Sender(), text);
 
     // ---------------------------------------------------------------- server → client
@@ -140,6 +149,9 @@ public partial class GameNet : Node
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void ChatMessage(string from, string text) => Client?.OnChat(from, text);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void TraderData(string json) => Client?.OnTraderData(json);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void Kicked(string reason) => Client?.OnRejected(reason);

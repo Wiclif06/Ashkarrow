@@ -10,8 +10,12 @@ namespace Ashkarrow.Player;
 public partial class LocalPlayer : CharacterBody3D
 {
     public const uint Layer = 2;
-    const float Gravity = 18f, JumpVelocity = 5.4f, WalkSpeed = 3.3f, SprintSpeed = 6.4f, CrouchSpeed = 1.7f, FracturedSpeed = 1.8f;
-    const float EyeHeight = 1.6f, CrouchEye = 1.05f;
+    const float Gravity = 18f, JumpVelocity = 5.4f, WalkSpeed = 3.3f, SprintSpeed = 6.4f, CrouchSpeed = 1.7f, ProneSpeed = 0.75f, FracturedSpeed = 1.8f;
+    const float EyeHeight = 1.6f, CrouchEye = 1.05f, ProneEye = 0.38f;
+    /// <summary>Holding the crouch key this long lies down instead of crouching.</summary>
+    const float ProneHold = 0.35f;
+
+    public enum Stance { Stand, Crouch, Prone }
 
     public Camera3D Camera { get; private set; } = null!;
     Node3D _head = null!;
@@ -20,7 +24,7 @@ public partial class LocalPlayer : CharacterBody3D
     string _pendingOutfit = "";
 
     /// <summary>Worn clothing on the third-person body.</summary>
-    public void SetOutfit(string look) { _pendingOutfit = look; _body?.SetOutfit(look); }
+    public void SetOutfit(string look) { _pendingOutfit = look; _body?.SetOutfit(look); _arms?.SetOutfit(look); }
     public string Model { get; set; } = Survivors.Default;
     Node3D _viewModel = null!;
     OmniLight3D _muzzle = null!;
@@ -31,7 +35,13 @@ public partial class LocalPlayer : CharacterBody3D
     public string Perspective { get; set; } = "FirstAndThird";
     public bool InputEnabled { get; set; } = true;
     public bool Sprinting { get; private set; }
-    public bool Crouching { get; private set; }
+    public Stance Pose { get; private set; }
+    public bool Crouching => Pose == Stance.Crouch;
+    public bool Prone => Pose == Stance.Prone;
+    float _crouchHeld = -1;
+    bool _holdUsed;
+    CollisionShape3D _shape = null!;
+    CapsuleShape3D _capsule = null!;
     public float Stamina { get; set; } = 100;
     public bool LegFracture { get; set; }
     public bool Alive { get; set; } = true;
@@ -48,7 +58,9 @@ public partial class LocalPlayer : CharacterBody3D
         CollisionMask = 1;
         FloorMaxAngle = Mathf.DegToRad(50);
         FloorSnapLength = 0.4f;
-        AddChild(new CollisionShape3D { Shape = new CapsuleShape3D { Radius = 0.33f, Height = 1.8f }, Position = new Vector3(0, 0.9f, 0) });
+        _capsule = new CapsuleShape3D { Radius = 0.33f, Height = 1.8f };
+        _shape = new CollisionShape3D { Shape = _capsule, Position = new Vector3(0, 0.9f, 0) };
+        AddChild(_shape);
 
         _head = new Node3D { Position = new Vector3(0, EyeHeight, 0) };
         AddChild(_head);
@@ -67,6 +79,7 @@ public partial class LocalPlayer : CharacterBody3D
         _viewMesh = new MeshInstance3D();
         _viewModel.AddChild(_viewMesh);
         Camera.AddChild(_viewModel);
+        BuildArms();
         _muzzle = new OmniLight3D { LightColor = new Color(1f, 0.7f, 0.35f), LightEnergy = 0, OmniRange = 6, Position = new Vector3(0.18f, -0.12f, -0.75f) };
         Camera.AddChild(_muzzle);
         _lastStepPos = GlobalPosition;
@@ -143,6 +156,7 @@ public partial class LocalPlayer : CharacterBody3D
         _arm.Position = ThirdPerson ? new Vector3(0.55f, 0.2f, 0) : Vector3.Zero;
         _body.Visible = ThirdPerson;
         _viewModel.Visible = !ThirdPerson && _viewMesh.Mesh is not null;
+        if (_arms is not null) _arms.Visible = !ThirdPerson;
     }
 
     public void Kick(float recoil)
@@ -164,11 +178,32 @@ public partial class LocalPlayer : CharacterBody3D
         if (canMove)
         {
             input = Input.GetVector("move_left", "move_right", "move_forward", "move_back");
-            if (Input.IsActionJustPressed("jump") && IsOnFloor() && !LegFracture) v.Y = JumpVelocity;
-            if (Input.IsActionJustPressed("crouch")) Crouching = !Crouching;
+            if (Input.IsActionJustPressed("jump") && IsOnFloor())
+            {
+                // Space gets up first; jumping only from standing.
+                if (Pose != Stance.Stand) SetPose(Stance.Stand);
+                else if (!LegFracture) v.Y = JumpVelocity;
+            }
+            // Crouch key: tap = crouch / stand up, hold = lie down (or get up from prone).
+            if (Input.IsActionJustPressed("crouch")) { _crouchHeld = 0; _holdUsed = false; }
+            if (_crouchHeld >= 0 && Input.IsActionPressed("crouch"))
+            {
+                _crouchHeld += dt;
+                if (!_holdUsed && _crouchHeld >= ProneHold)
+                {
+                    _holdUsed = true;
+                    SetPose(Pose == Stance.Prone ? Stance.Crouch : Stance.Prone);
+                }
+            }
+            if (_crouchHeld >= 0 && !Input.IsActionPressed("crouch"))
+            {
+                if (!_holdUsed) SetPose(Pose == Stance.Stand ? Stance.Crouch : Pose == Stance.Prone ? Stance.Crouch : Stance.Stand);
+                _crouchHeld = -1;
+            }
+            if (Input.IsActionPressed("sprint") && input.Y < 0 && Pose == Stance.Crouch) SetPose(Stance.Stand);
         }
-        Sprinting = canMove && Input.IsActionPressed("sprint") && input.Y < 0 && Stamina > 5 && !LegFracture && !Crouching;
-        var speed = LegFracture ? FracturedSpeed : Crouching ? CrouchSpeed : Sprinting ? SprintSpeed : WalkSpeed;
+        Sprinting = canMove && Input.IsActionPressed("sprint") && input.Y < 0 && Stamina > 5 && !LegFracture && Pose == Stance.Stand;
+        var speed = Pose == Stance.Prone ? ProneSpeed : LegFracture ? FracturedSpeed : Crouching ? CrouchSpeed : Sprinting ? SprintSpeed : WalkSpeed;
         var dir = (Transform.Basis * new Vector3(input.X, 0, input.Y)).Normalized();
         var accel = IsOnFloor() ? 12f : 3f;
         v.X = Mathf.MoveToward(v.X, dir.X * speed, accel * speed * dt);
@@ -181,11 +216,20 @@ public partial class LocalPlayer : CharacterBody3D
         _shake = Mathf.MoveToward(_shake, 0, dt * 2f);
         var shake = new Vector3((float)GD.RandRange(-1, 1), (float)GD.RandRange(-1, 1), 0) * _shake * 0.02f;
         _head.Rotation = new Vector3(_pitch + _recoil, 0, 0) + shake;
-        _head.Position = _head.Position with { Y = Mathf.Lerp(_head.Position.Y, Crouching ? CrouchEye : EyeHeight, dt * 10) };
+        var eye = Pose switch { Stance.Prone => ProneEye, Stance.Crouch => CrouchEye, _ => EyeHeight };
+        _head.Position = _head.Position with { Y = Mathf.Lerp(_head.Position.Y, eye, dt * (Pose == Stance.Prone || _head.Position.Y < CrouchEye - 0.05f ? 4.5f : 10f)) };
         var horizontal = new Vector2(Velocity.X, Velocity.Z).Length();
         _body.Speed = horizontal;
         _body.Crouching = Crouching;
-        var bob = IsOnFloor() ? Mathf.Sin(Time.GetTicksMsec() * 0.011f * (Sprinting ? 1.4f : 1f)) * Mathf.Clamp(horizontal / 6f, 0, 1) * 0.02f : 0;
+        _body.Prone = Prone;
+        _body.Airborne = !IsOnFloor() && Velocity.Y > -12;
+        _stepPhase += dt * (horizontal < 0.2f ? 0 : Sprinting ? 13.5f : Prone ? 5f : 9.5f);
+        var moveK = Mathf.Clamp(horizontal / (Sprinting ? 6f : 3.3f), 0, 1);
+        var bob = IsOnFloor() ? Mathf.Abs(Mathf.Sin(_stepPhase)) * moveK * (Sprinting ? 0.03f : 0.016f) : 0;
+        var sway = IsOnFloor() ? Mathf.Sin(_stepPhase) * moveK * (Sprinting ? 0.028f : 0.012f) : 0;
+        // Running with a weapon: it swings down and across the chest; back up when the run ends or to aim.
+        _sprintPose = Mathf.MoveToward(_sprintPose, Sprinting && !Aiming && moveK > 0.5f ? 1f : 0f, dt * 5f);
+        var sp = Mathf.SmoothStep(0, 1, _sprintPose);
         _swing = Mathf.MoveToward(_swing, 0, dt * 4.5f);
         _draw = Mathf.MoveToward(_draw, 0, dt * 2.8f);
         var s = Mathf.Sin(_swing * Mathf.Pi);   // 0 → 1 → 0 over the swing
@@ -195,8 +239,9 @@ public partial class LocalPlayer : CharacterBody3D
         var a = Mathf.SmoothStep(0, 1, _ads);
         var basePos = _hip.Lerp(_adsPos, a);
         bob *= 1 - 0.85f * a;
-        _viewModel.Position = basePos + new Vector3(-0.18f * s + 0.05f * d, 0.06f * s + bob - 0.28f * d, _recoil * (0.6f - 0.35f * a) - 0.12f * s + 0.05f * d);
-        _viewModel.Rotation = new Vector3(-0.6f * s + _recoil * (2f - 1.2f * a) - 0.9f * d, 0.5f * s, 0.9f * s + 0.5f * d);
+        sway *= 1 - 0.85f * a;
+        _viewModel.Position = basePos + new Vector3(-0.18f * s + 0.05f * d + sway - 0.07f * sp, 0.06f * s - bob - 0.28f * d - 0.04f * sp, _recoil * (0.6f - 0.35f * a) - 0.12f * s + 0.05f * d + 0.05f * sp);
+        _viewModel.Rotation = new Vector3(-0.6f * s + _recoil * (2f - 1.2f * a) - 0.9f * d - 0.45f * sp, 0.5f * s + 0.85f * sp + sway * 2f, 0.9f * s + 0.5f * d + 0.35f * sp);
         // Third person: over-the-shoulder close-up while aiming.
         if (ThirdPerson)
         {
@@ -215,7 +260,7 @@ public partial class LocalPlayer : CharacterBody3D
             if (_stepDist > (Sprinting ? 2.4f : 1.7f))
             {
                 _stepDist = 0;
-                Sfx.PlayAt(GetParent(), "step", GlobalPosition, Crouching ? -16 : Sprinting ? -4 : -9, (float)GD.RandRange(0.85, 1.15), 25);
+                Sfx.PlayAt(GetParent(), "step", GlobalPosition, Prone ? -20 : Crouching ? -16 : Sprinting ? -4 : -9, (float)GD.RandRange(0.85, 1.15), 25);
             }
         }
         _lastStepPos = GlobalPosition;
@@ -225,9 +270,102 @@ public partial class LocalPlayer : CharacterBody3D
         if (_sendTimer <= 0 && Alive)
         {
             _sendTimer = 0.05f;
-            SendMove?.Invoke(GlobalPosition, Rotation.Y, _pitch, (Sprinting ? 1 : 0) | (Crouching ? 2 : 0) | (_ads > 0.5f ? 4 : 0));
+            SendMove?.Invoke(GlobalPosition, Rotation.Y, _pitch, (Sprinting ? 1 : 0) | (Crouching ? 2 : 0) | (_ads > 0.5f ? 4 : 0) | (Prone ? 8 : 0) | (IsOnFloor() ? 0 : 16));
         }
     }
+
+    float _stepPhase, _sprintPose;
+
+    /// <summary>Changes stance: the capsule shrinks for crouching and lying down; getting up needs head room.</summary>
+    public void SetPose(Stance pose)
+    {
+        if (pose == Pose) return;
+        var height = pose switch { Stance.Prone => 0.75f, Stance.Crouch => 1.3f, _ => 1.8f };
+        if (height > _capsule.Height && !HeadRoom(height)) { Hint?.Invoke("Sem espaço para levantar."); return; }
+        Pose = pose;
+        _capsule.Height = height;
+        _capsule.Radius = pose == Stance.Prone ? 0.36f : 0.33f;
+        _shape.Position = new Vector3(0, height / 2, 0);
+        Sfx.PlayAt(GetParent(), "step", GlobalPosition, -14, 0.7f, 15);
+    }
+
+    /// <summary>Messages for the HUD.</summary>
+    public System.Action<string>? Hint;
+
+    bool HeadRoom(float height)
+    {
+        var space = GetWorld3D().DirectSpaceState;
+        var from = GlobalPosition + Vector3.Up * 0.3f;
+        var q = PhysicsRayQueryParameters3D.Create(from, GlobalPosition + Vector3.Up * (height + 0.05f), 1);
+        q.Exclude = [GetRid()];
+        return space.IntersectRay(q).Count == 0;
+    }
+
+    // ------------------------------------------------------------------ first-person arms
+
+    Humanoid? _arms;
+    float _armsEye = 1.62f;
+
+    void BuildArms()
+    {
+        _arms = Humanoid.Create(HumanoidStyle.Survivor, Model);
+        Camera.AddChild(_arms);
+        _arms.MakeFirstPersonArms(ArmTargets);
+        _arms.SetOutfit(_pendingOutfit);
+        _arms.Visible = !ThirdPerson;
+        Callable.From(() => { if (_arms is not null && IsInstanceValid(_arms)) _armsEye = _arms.EyeHeight(); }).CallDeferred();
+    }
+
+    /// <summary>
+    /// Where the first-person hands go, in the arms' own space: on the view-model gun (right hand on the grip, left on
+    /// the handguard or wrapped around the pistol grip), a raised guard for fists, one hand for blades.
+    /// </summary>
+    (Vector3 Right, Vector3 Left, Vector3 Dir, Vector3 RightX, Vector3 LeftX, bool LeftHand)? ArmTargets()
+    {
+        if (_arms is null) return null;
+        // The arms' origin (feet) sits under the eye, a little forward so the hands reach the gun.
+        _arms.Position = new Vector3(0, -_armsEye, -0.1f);
+        var toArms = _arms.Transform.AffineInverse();
+        var look = WeaponModels.For(_weaponId);
+        if (look is null || !_viewModel.Visible)
+        {
+            // Fists up in a loose guard, swinging with the steps.
+            var swingR = Mathf.Sin(_stepPhase) * 0.05f;
+            var punch = Mathf.Sin(_swing * Mathf.Pi) * 0.22f;
+            var r = toArms * new Vector3(0.2f, -0.24f + swingR * 0.4f, -0.36f - punch + swingR);
+            var l = toArms * new Vector3(-0.21f, -0.25f - swingR * 0.4f, -0.34f - swingR);
+            return (r, l, toArms.Basis * new Vector3(0, 0.35f, -1).Normalized(), toArms.Basis * Vector3.Down, toArms.Basis * Vector3.Up, true);
+        }
+        var gun = _viewModel.Transform * _viewMesh.Transform;
+        var dir = (gun.Basis * Vector3.Right).Normalized();
+        var up = (gun.Basis * Vector3.Up).Normalized();
+        var side = up.Cross(dir).Normalized() * -1;   // to the gun's right
+        var grip = gun.Origin;
+        var twoHands = !_melee;
+        if (look.TwoHanded)
+        {
+            // Rifles: wrist behind the pistol grip, the other hand under the handguard.
+            var w = grip - dir * 0.075f - up * 0.035f + side * 0.01f;
+            var s = grip + dir * Mathf.Min(0.32f, look.Length * 0.36f) - up * 0.06f - side * 0.02f;
+            return (toArms * w, toArms * s, toArms.Basis * dir, toArms.Basis * -up, toArms.Basis * up, twoHands);
+        }
+        // Pistols and blades: the hand stands up along the grip (wrist under and behind it, knuckles forward and up),
+        // palm on the grip's right side, fingers closing round its front. The other hand cups it from below-left.
+        var tilt = Mathf.DegToRad(GripTilt);
+        var along = (dir * Mathf.Cos(tilt) + up * Mathf.Sin(tilt)).Normalized();
+
+        var gripCentre = grip + dir * GripOffset.X + up * GripOffset.Y;
+        var wrist = gripCentre - along * 0.075f + side * GripOffset.Z;
+        var support = wrist - side * 0.045f - up * 0.025f + dir * 0.01f;
+        var rx = side.Rotated(along, Mathf.DegToRad(GripRoll));
+        var lx = side.Rotated(along, Mathf.DegToRad(SupportRoll));
+        return (toArms * wrist, toArms * support, toArms.Basis * along, toArms.Basis * rx, toArms.Basis * lx, twoHands);
+    }
+
+    /// <summary>One-handed grip: how far the hand leans up from the barrel line (degrees) and where the grip's middle is
+    /// relative to the gun origin (forward, up, right).</summary>
+    public static float GripTilt = 55f, GripRoll = 90f, SupportRoll = 270f;
+    public static Vector3 GripOffset = new(-0.03f, -0.01f, 0.035f);
 
     /// <summary>Where the crosshair points: ray from the camera into the world.</summary>
     public Vector3 AimPoint(float range)

@@ -15,7 +15,7 @@ const raw = join(root, "local", "asset-cache", "raw");
 const out = join(root, "game", "assets", "generated", "trees");
 
 const sources = [
-  { id: "fir_tree_01", twig: "twig", trunk: /trunk/, drop: [], lods: [{ keep: 0.034, scale: 3.6, segments: 12, keepBranches: true }, { keep: 0.013, scale: 8.5, segments: 6, keepBranches: false }, { keep: 0.0012, scale: 22, segments: 5, keepBranches: false }] },
+  { id: "fir_tree_01", twig: "twig", trunk: /trunk/, drop: [], lods: [{ keep: 0.05, scale: 3.0, segments: 12, keepBranches: true }, { keep: 0.02, scale: 6.0, segments: 6, keepBranches: false }, { keep: 0.0022, scale: 15, segments: 5, keepBranches: false }] },
   { id: "fir_sapling", twig: "twigs", trunk: null, drop: [], lods: [{ keep: 0.08, scale: 1.8, segments: 0, keepBranches: true }, { keep: 0.02, scale: 3.2, segments: 0, keepBranches: true }] },
 ];
 
@@ -174,7 +174,10 @@ function writeGltf(src, prims, name) {
       material: p.material,
     });
   }
-  const materials = extra.materials.map((m) => m.alphaMode === "BLEND" ? { ...m, alphaMode: "MASK", alphaCutoff: 0.45 } : m);
+  // Needles: cutout instead of blending, tinted to a deeper green (the scans read pale and yellowish in game light).
+  const materials = extra.materials.map((m) => m.alphaMode === "BLEND"
+    ? { ...m, alphaMode: "MASK", alphaCutoff: 0.45, pbrMetallicRoughness: { ...m.pbrMetallicRoughness, baseColorFactor: [0.66, 0.80, 0.58, 1] } }
+    : m);
   const gltf = {
     asset: { version: "2.0", generator: "ashkarrow build-trees" },
     scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0, name }],

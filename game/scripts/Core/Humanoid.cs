@@ -93,6 +93,12 @@ public partial class Humanoid : Node3D
         Play("idle");
         // De-synchronise crowds.
         _anim.Seek(GD.Randf() * 2f, true);
+        if (!_zombie)
+        {
+            _stance = new StancePose { Owner = this };
+            skeleton.AddChild(_stance);
+            _stance.Bind(skeleton);
+        }
         return true;
     }
 
@@ -227,23 +233,237 @@ public partial class Humanoid : Node3D
         _anim.Play($"rig/{clip}", blend);
     }
 
+    /// <summary>Lying on the ground (survivors).</summary>
+    public bool Prone { get; set; }
+    /// <summary>Off the ground (jumping or falling): legs tuck up.</summary>
+    public bool Airborne { get; set; }
+    StancePose? _stance;
+    float _proneW, _crawl;
+
     void UpdateRig(float d)
     {
         if (_anim is null) return;
         var clips = _zombie ? ZombieClips : PlayerClips;
         string clip;
+        var crouchMoving = Crouching && !Prone && Speed > 0.25f;
         if (Dead) clip = "death";
         else if (Attacking && _zombie) clip = "attack";
-        else if (Crouching && !_zombie) clip = "crouch";
+        else if (Prone && !_zombie) clip = "idle";
+        else if (crouchMoving && !_zombie) clip = "crouch";
         else if (Speed > (_zombie ? 2.6f : 3.6f)) clip = "run";
         else if (Speed > 0.25f) clip = "walk";
         else clip = "idle";
         Play(clip, clip == "death" ? 0.15f : 0.25f);
-        // Feet follow the actual movement speed; crouch holds still when not moving.
+        // Feet follow the actual movement speed.
         var nominal = clips.TryGetValue(clip, out var c) ? c.Speed : 0;
-        _anim.SpeedScale = nominal > 0 ? Mathf.Clamp(Speed / nominal, clip == "crouch" ? 0f : 0.5f, 1.8f) : 1f;
-        // Hit reaction: brief lean back on top of the animation.
-        if (_rig is not null) _rig.Rotation = _rig.Rotation with { X = Mathf.Lerp(_rig.Rotation.X, Staggering && !Dead ? -0.3f : 0f, d * 14f) };
+        _anim.SpeedScale = nominal > 0 ? Mathf.Clamp(Speed / nominal, 0.5f, 1.8f) : 1f;
+        // Procedural stances on top of the clips: crouched at rest (hips down, knees bent, feet planted), legs tucked
+        // in the air; lying flat on the belly when prone.
+        if (_stance is not null)
+        {
+            var alive = !Dead;
+            _stance.Crouch = Mathf.MoveToward(_stance.Crouch, alive && Crouching && !Prone && !crouchMoving ? 1f : 0f, d * 5f);
+            _stance.Air = Mathf.MoveToward(_stance.Air, alive && Airborne && !Prone ? 1f : 0f, d * (Airborne ? 7f : 10f));
+        }
+        _proneW = Mathf.MoveToward(_proneW, Prone && !Dead && !_zombie ? 1f : 0f, d * 3f);
+        var p = Mathf.SmoothStep(0, 1, _proneW);
+        _crawl += d * Mathf.Clamp(Speed, 0, 2) * 6f;
+        var wiggle = Prone ? Mathf.Sin(_crawl) * Mathf.Clamp(Speed, 0, 1) * 0.07f : 0f;
+        if (_rig is not null)
+        {
+            // Hit reaction: brief lean back on top of the animation. Prone: pitched forward onto the belly, the body
+            // centred over the player's position (head forward), just above the ground.
+            var lean = Mathf.Lerp(_rig.Rotation.X - _proneTilt, Staggering && !Dead ? -0.3f : 0f, d * 14f);
+            _proneTilt = p * Mathf.Pi / 2;
+            _rig.Rotation = new Vector3(lean + _proneTilt, Mathf.Pi, wiggle);
+            _rig.Position = new Vector3(0, 0.14f * p, 0.82f * p);
+        }
+    }
+
+    float _proneTilt;
+
+    /// <summary>
+    /// Crouch at rest and jump poses: the hips drop (crouch) or the feet lift (air), and two-bone IK keeps the feet
+    /// where the stance wants them with the knees forward. Runs before the weapon pose.
+    /// </summary>
+    public partial class StancePose : SkeletonModifier3D
+    {
+        public Humanoid Owner = null!;
+        public float Crouch, Air;
+        int _hips = -1, _spine = -1, _lu = -1, _ll = -1, _lf = -1, _ru = -1, _rl = -1, _rf = -1;
+
+        public void Bind(Skeleton3D sk)
+        {
+            int Find(string suffix)
+            {
+                for (var i = 0; i < sk.GetBoneCount(); i++)
+                    if (sk.GetBoneName(i).EndsWith(suffix)) return i;
+                return -1;
+            }
+            _hips = Find("Hips"); _spine = Find("Spine");
+            _lu = Find("LeftUpLeg"); _ll = Find("LeftLeg"); _lf = Find("LeftFoot");
+            _ru = Find("RightUpLeg"); _rl = Find("RightLeg"); _rf = Find("RightFoot");
+        }
+
+        public override void _ProcessModificationWithDelta(double delta)
+        {
+            if (Crouch < 0.005f && Air < 0.005f) return;
+            var sk = GetSkeleton();
+            if (sk is null || _hips < 0 || _lu < 0 || _ll < 0 || _lf < 0 || _ru < 0 || _rl < 0 || _rf < 0) return;
+            var toSkel = sk.GlobalTransform.AffineInverse() * Owner.GlobalTransform;
+            var up = (toSkel.Basis * Vector3.Up).Normalized();
+            var fwd = (toSkel.Basis * Vector3.Forward).Normalized();
+            var right = (toSkel.Basis * Vector3.Right).Normalized();
+            var lu = sk.GetBoneGlobalPose(_lu).Origin;
+            var legLen = lu.DistanceTo(sk.GetBoneGlobalPose(_ll).Origin) + sk.GetBoneGlobalPose(_ll).Origin.DistanceTo(sk.GetBoneGlobalPose(_lf).Origin);
+            var lFoot = sk.GetBoneGlobalPose(_lf);
+            var rFoot = sk.GetBoneGlobalPose(_rf);
+            var c = Mathf.SmoothStep(0, 1, Crouch);
+            var a = Mathf.SmoothStep(0, 1, Air);
+
+            // Hips down and slightly back; the torso leans forward to keep balance.
+            var hips = sk.GetBoneGlobalPose(_hips);
+            hips.Origin += -up * legLen * 0.46f * c - fwd * legLen * 0.1f * c;
+            sk.SetBoneGlobalPose(_hips, hips);
+            if (_spine >= 0 && c > 0)
+            {
+                var sp = sk.GetBoneGlobalPose(_spine);
+                sp.Basis = new Basis(new Quaternion(right, -0.38f * c)) * sp.Basis;
+                sk.SetBoneGlobalPose(_spine, sp);
+            }
+            // Feet: planted where the clip put them (crouch), pulled up under the body (air).
+            var tuck = up * legLen * 0.34f * a + fwd * legLen * 0.04f * a;
+            Leg(sk, _lu, _ll, _lf, lFoot, lFoot.Origin + tuck + (a > 0 ? -fwd * legLen * 0.08f * a : Vector3.Zero), fwd, legLen);
+            Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin + tuck + fwd * legLen * 0.06f * a, fwd, legLen);
+        }
+
+        static void Leg(Skeleton3D sk, int upper, int lower, int foot, Transform3D footBefore, Vector3 target, Vector3 fwd, float legLen)
+        {
+            var hip = sk.GetBoneGlobalPose(upper).Origin;
+            var pole = (hip + target) / 2 + fwd * legLen;
+            ArmPose.Solve(sk, upper, lower, foot, target, pole);
+            // Keep the sole flat as it was in the clip.
+            var f = sk.GetBoneGlobalPose(foot);
+            f.Basis = footBefore.Basis;
+            sk.SetBoneGlobalPose(foot, f);
+        }
+    }
+
+    // ------------------------------------------------------------------ first-person arms
+
+    /// <summary>
+    /// First-person arms: this character's own arms (same model and sleeves), hands placed by IK on the targets the
+    /// view model gives (grip and handguard of the gun in the camera's space). Head and legs are folded away; nothing
+    /// casts shadows.
+    /// </summary>
+    public void MakeFirstPersonArms(System.Func<(Vector3 Right, Vector3 Left, Vector3 Dir, Vector3 RightX, Vector3 LeftX, bool LeftHand)?> targets)
+    {
+        if (_skeleton is null || _rig is null) return;
+        foreach (var n in _rig.FindChildren("*", "MeshInstance3D", true, false))
+            if (n is MeshInstance3D m)
+            {
+                m.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                m.VisibilityRangeEnd = 0;
+                m.ExtraCullMargin = 2;
+            }
+        _arms = new HandTargets { Owner = this, Targets = targets };
+        _skeleton.AddChild(_arms);
+        _arms.Bind(_skeleton);
+        _firstPerson = true;
+    }
+
+    HandTargets? _arms;
+    bool _firstPerson;
+
+    /// <summary>Eye height of this model above its feet (metres), from the head bone.</summary>
+    public float EyeHeight()
+    {
+        if (_skeleton is null || !_skeleton.IsInsideTree()) return 1.62f;
+        for (var i = 0; i < _skeleton.GetBoneCount(); i++)
+            if (_skeleton.GetBoneName(i).EndsWith("Head"))
+                return ToLocal(_skeleton.GlobalTransform * _skeleton.GetBoneGlobalRest(i).Origin).Y + 0.09f;
+        return 1.62f;
+    }
+
+    public partial class HandTargets : SkeletonModifier3D
+    {
+        public Humanoid Owner = null!;
+        public System.Func<(Vector3 Right, Vector3 Left, Vector3 Dir, Vector3 RightX, Vector3 LeftX, bool LeftHand)?>? Targets;
+        int _ra = -1, _rf = -1, _rh = -1, _la = -1, _lf = -1, _lh = -1, _neck = -1, _lu = -1, _ru = -1;
+        /// <summary>Finger joints and how far each bends (radians) to close the hands around a grip.</summary>
+        readonly List<(int Bone, float Angle)> _curl = new();
+        /// <summary>Sign of the finger bend about the bone's own X axis (rig convention).</summary>
+        public static float CurlSign = -1f;
+
+        public void Bind(Skeleton3D sk)
+        {
+            int Find(string suffix)
+            {
+                for (var i = 0; i < sk.GetBoneCount(); i++)
+                    if (sk.GetBoneName(i).EndsWith(suffix)) return i;
+                return -1;
+            }
+            _ra = Find("RightArm"); _rf = Find("RightForeArm"); _rh = Find("RightHand");
+            _la = Find("LeftArm"); _lf = Find("LeftForeArm"); _lh = Find("LeftHand");
+            _neck = Find("Neck"); _lu = Find("LeftUpLeg"); _ru = Find("RightUpLeg");
+            // Fingers: a firm grip; the right index rests along the trigger guard, the thumbs close less.
+            _curl.Clear();
+            foreach (var hand in new[] { "RightHand", "LeftHand" })
+                foreach (var finger in new[] { "Index", "Middle", "Ring", "Pinky", "Thumb" })
+                    for (var j = 1; j <= 3; j++)
+                    {
+                        var b = Find(hand + finger + j);
+                        if (b < 0) continue;
+                        var a = finger switch
+                        {
+                            "Thumb" => j == 1 ? 0.1f : 0.35f,
+                            "Index" when hand == "RightHand" => j == 1 ? 0.45f : 0.35f,
+                            _ => j == 1 ? 1.05f : j == 2 ? 1.2f : 0.7f,
+                        };
+                        _curl.Add((b, a));
+                    }
+        }
+
+        public override void _ProcessModificationWithDelta(double delta)
+        {
+            var sk = GetSkeleton();
+            if (sk is null) return;
+            // Fold away what the camera must not see from inside the head.
+            foreach (var b in new[] { _neck, _lu, _ru })
+            {
+                if (b < 0) continue;
+                var g = sk.GetBoneGlobalPose(b);
+                g.Basis = g.Basis.Scaled(Vector3.One * 0.001f);
+                sk.SetBoneGlobalPose(b, g);
+            }
+            if (Targets?.Invoke() is not { } t || _ra < 0 || _rh < 0 || _la < 0 || _lh < 0) return;
+            foreach (var (b, a) in _curl)
+                sk.SetBonePoseRotation(b, sk.GetBoneRest(b).Basis.GetRotationQuaternion() * new Quaternion(Vector3.Right, a * CurlSign));
+            var toSkel = sk.GlobalTransform.AffineInverse() * Owner.GlobalTransform;
+            var toLocal = toSkel.AffineInverse();
+            var rs = toLocal * sk.GetBoneGlobalPose(_ra).Origin;
+            var ls = toLocal * sk.GetBoneGlobalPose(_la).Origin;
+            ArmPose.Solve(sk, _ra, _rf, _rh, toSkel * t.Right, toSkel * (rs + Vector3.Right * 0.3f - Vector3.Up * 0.45f + Vector3.Back * 0.05f));
+            Orient(sk, _rh, toSkel, t.Dir, t.RightX);
+            if (t.LeftHand)
+            {
+                ArmPose.Solve(sk, _la, _lf, _lh, toSkel * t.Left, toSkel * (ls - Vector3.Right * 0.3f - Vector3.Up * 0.45f + Vector3.Back * 0.05f));
+                Orient(sk, _lh, toSkel, t.Dir, t.LeftX);
+            }
+        }
+
+        /// <summary>Hand bone: fingers (+Y) along <paramref name="along"/>, its X axis along <paramref name="xAxis"/>.</summary>
+        static void Orient(Skeleton3D sk, int bone, Transform3D toSkel, Vector3 along, Vector3 xAxis)
+        {
+            var hand = sk.GetBoneGlobalPose(bone);
+            var scale = hand.Basis.Scale;
+            var y = (toSkel.Basis * along).Normalized();
+            var x = (toSkel.Basis * xAxis).Normalized();
+            x = (x - y * x.Dot(y)).Normalized();
+            var z = x.Cross(y).Normalized();
+            hand.Basis = new Basis(x * scale.X, y * scale.Y, z * scale.Z);
+            sk.SetBoneGlobalPose(bone, hand);
+        }
     }
 
     // ------------------------------------------------------------------ primitive fallback
@@ -386,7 +606,7 @@ public partial class Humanoid : Node3D
             sk.SetBoneGlobalPose(_rh, hand);
         }
 
-        static void Solve(Skeleton3D sk, int upper, int lower, int hand, Vector3 target, Vector3 pole)
+        internal static void Solve(Skeleton3D sk, int upper, int lower, int hand, Vector3 target, Vector3 pole)
         {
             if (upper < 0 || lower < 0 || hand < 0) return;
             var gu = sk.GetBoneGlobalPose(upper);

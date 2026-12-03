@@ -68,7 +68,7 @@ public partial class Hud : Control
         _chat.OffsetLeft = 24; _chat.OffsetRight = 520; _chat.OffsetTop = -40;
         AddChild(_chat);
 
-        _help = Text("WASD mover · Shift correr · C agachar · E interagir · 1/2/3 armas · X guardar · Tab inventário · M mapa · R recarregar · V câmera · Enter chat · F1 ajuda", 12, new Color(1, 1, 1, 0.55f), HorizontalAlignment.Center);
+        _help = Text("WASD mover · Shift correr · Ctrl agachar (segure: deitar) · Espaço pular · E interagir · 1/2/3 armas · X guardar · Tab inventário · M mapa · R recarregar · V câmera · Enter chat · F1 ajuda", 12, new Color(1, 1, 1, 0.55f), HorizontalAlignment.Center);
         _help.SetAnchorsPreset(LayoutPreset.CenterBottom, true);
         _help.OffsetLeft = -560; _help.OffsetRight = 560; _help.OffsetTop = -26; _help.OffsetBottom = -8;
         AddChild(_help);

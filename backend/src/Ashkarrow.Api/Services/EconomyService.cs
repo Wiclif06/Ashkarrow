@@ -88,6 +88,8 @@ public class EconomyService(GameDb db, TimeProvider clock, Idempotency idempoten
             var c = await db.Characters.AsNoTracking().FirstOrDefaultAsync(x => x.Id == characterId && x.Alive, ct) ?? throw GameException.NotFound("Living character");
             var price = await db.TraderPrices.AsNoTracking().FirstOrDefaultAsync(p => p.ItemDefinitionId == definitionId && p.Enabled, ct)
                         ?? throw GameException.NotFound("Trader offer");
+            // A zero buy price means the trader only buys the item, never sells it.
+            if (price.BuyPrice <= 0) throw GameException.Conflict("not_selling", "Traders do not sell this item.");
             var total = (long)price.BuyPrice * quantity;
             var a = await AccountAsync(c.AccountId, ct);
             Apply(a, "wallet", -total, "trader_buy", $"{quantity}x {definitionId}");
@@ -104,6 +106,7 @@ public class EconomyService(GameDb db, TimeProvider clock, Idempotency idempoten
             if (quantity <= 0 || quantity > item.Quantity) throw GameException.Invalid("invalid_quantity", "Invalid quantity.");
             var price = await db.TraderPrices.AsNoTracking().FirstOrDefaultAsync(p => p.ItemDefinitionId == item.DefinitionId && p.Enabled, ct)
                         ?? throw GameException.Conflict("not_buying", "Traders do not buy this item.");
+            if (price.SellPrice <= 0) throw GameException.Conflict("not_buying", "Traders do not buy this item.");
             var durabilityFactor = Math.Max(0.1, item.Durability / 100);
             var total = (long)Math.Floor(price.SellPrice * quantity * durabilityFactor);
             item.Quantity -= quantity;

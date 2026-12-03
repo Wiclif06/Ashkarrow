@@ -45,8 +45,11 @@ public static class AssetLib
                     fixedMat.AlphaAntialiasingMode = BaseMaterial3D.AlphaAntiAliasing.AlphaToCoverage;
                     // Thin foliage: let light through from behind instead of rendering black back faces.
                     fixedMat.BacklightEnabled = true;
-                    fixedMat.Backlight = new Color(0.32f, 0.36f, 0.2f);
+                    fixedMat.Backlight = new Color(0.22f, 0.26f, 0.14f);
                     fixedMat.Roughness = 1f;
+                    // No specular on foliage: glints on thousands of cut-out cards turned into glowing blobs in the bloom.
+                    fixedMat.SpecularMode = BaseMaterial3D.SpecularModeEnum.Disabled;
+                    fixedMat.MetallicSpecular = 0f;
                     copy.SurfaceSetMaterial(s, fixedMat);
                 }
             }
@@ -147,8 +150,10 @@ public static class AssetLib
         f.CullMode = BaseMaterial3D.CullModeEnum.Disabled;
         f.AlphaAntialiasingMode = BaseMaterial3D.AlphaAntiAliasing.AlphaToCoverage;
         f.BacklightEnabled = true;
-        f.Backlight = new Color(0.32f, 0.36f, 0.2f);
+        f.Backlight = new Color(0.22f, 0.26f, 0.14f);
         f.Roughness = 1f;
+        f.SpecularMode = BaseMaterial3D.SpecularModeEnum.Disabled;
+        f.MetallicSpecular = 0f;
         return f;
     }
 

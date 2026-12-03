@@ -53,7 +53,7 @@ public partial class Atmosphere : Node3D
             TonemapMode = Godot.Environment.ToneMapper.Agx,
             TonemapExposure = 1.0f, TonemapWhite = 8f,
             SsaoEnabled = true, SsaoRadius = 1.2f, SsaoIntensity = 1.6f,
-            GlowEnabled = true, GlowIntensity = 0.35f, GlowBloom = 0.05f,
+            GlowEnabled = true, GlowIntensity = 0.3f, GlowBloom = 0.0f, GlowHdrThreshold = 1.6f, GlowHdrScale = 1.5f,
             FogEnabled = true, FogLightColor = new Color(0.55f, 0.56f, 0.55f), FogDensity = 0.0035f, FogAerialPerspective = 0.4f,
             VolumetricFogEnabled = true, VolumetricFogDensity = 0.012f, VolumetricFogAlbedo = new Color(0.8f, 0.8f, 0.78f),
             VolumetricFogLength = 120,

@@ -19,7 +19,9 @@ public class ServerPlayer
     public readonly Dictionary<string, Guid> Worn = new();   // clothing slot → item
     public Vector3 Pos;
     public float Yaw, Pitch;
-    public bool Sprint, Crouch;
+    public bool Sprint, Crouch, Prone, Airborne;
+    /// <summary>Stance the hitbox was last shaped for (0 stand, 1 crouch, 2 prone).</summary>
+    public int HitboxStance;
     public double Health = 100, Hunger = 100, Thirst = 100, Energy = 100, Stamina = 100, Temp = 36.6, Bleeding, Infection;
     public bool LegFracture, ArmFracture;
     public bool Alive = true, Invincible, Invisible;
@@ -321,9 +323,56 @@ public partial class ServerGame : Node3D
         p.Sprint = (flags & 1) != 0 && p.Stamina > 1 && !p.LegFracture;
         p.Crouch = (flags & 2) != 0;
         p.Aim = (flags & 4) != 0;
+        p.Prone = (flags & 8) != 0;
+        p.Airborne = (flags & 16) != 0;
         p.LastMoveAt = _now;
+        ShapeHitbox(p);
         p.Hitbox.GlobalPosition = pos;
+        p.Hitbox.Rotation = new Vector3(0, p.Prone ? yaw : 0, 0);
     }
+
+    /// <summary>The hitbox follows the stance: a standing or crouched capsule, or one lying along the facing when prone.</summary>
+    static void ShapeHitbox(ServerPlayer p)
+    {
+        var stance = p.Prone ? 2 : p.Crouch ? 1 : 0;
+        if (stance == p.HitboxStance || p.Hitbox.GetChildCount() == 0 || p.Hitbox.GetChild(0) is not CollisionShape3D cs) return;
+        p.HitboxStance = stance;
+        cs.Shape = stance switch
+        {
+            2 => new CapsuleShape3D { Radius = 0.3f, Height = 1.8f },
+            1 => new CapsuleShape3D { Radius = 0.35f, Height = 1.3f },
+            _ => new CapsuleShape3D { Radius = 0.35f, Height = 1.8f },
+        };
+        // Prone: the capsule's axis lies along -Z (the facing), centred on the player, just above the ground.
+        cs.Transform = stance == 2 ? new Transform3D(new Basis(Vector3.Right, Mathf.Pi / 2), new Vector3(0, 0.3f, 0)) : new Transform3D(Basis.Identity, new Vector3(0, stance == 1 ? 0.65f : 0.9f, 0));
+    }
+
+    /// <summary>Body part of a player hit: by height when standing or crouched, along the body when lying down.</summary>
+    static ItemRules.HitZone PlayerZone(Vector3 at, ServerPlayer v, Vector3 shotDir)
+    {
+        if (v.Prone)
+        {
+            var local = (at - v.Pos).Rotated(Vector3.Up, -v.Yaw);
+            var along = -local.Z;                       // towards the head
+            if (along > 0.55f) return ItemRules.HitZone.Head;
+            if (along < -0.2f || Mathf.Abs(local.X) > 0.27f) return ItemRules.HitZone.Limb;
+            return ItemRules.HitZone.Body;
+        }
+        if (v.Crouch)
+        {
+            var dy = at.Y - v.Pos.Y;
+            if (dy >= 0.98f) return ItemRules.HitZone.Head;
+            if (dy < 0.5f) return ItemRules.HitZone.Limb;
+            var flat = new Vector3(shotDir.X, 0, shotDir.Z);
+            if (flat.LengthSquared() > 1e-4f && Mathf.Abs((at - v.Pos).Dot(new Vector3(-flat.Z, 0, flat.X).Normalized())) > 0.24f) return ItemRules.HitZone.Limb;
+            return ItemRules.HitZone.Body;
+        }
+        return Zone(at, v.Pos, 1.45f, shotDir);
+    }
+
+    /// <summary>Test hook for the stance zones.</summary>
+    public static ItemRules.HitZone DebugPlayerZone(Vector3 at, Vector3 pos, float yaw, bool crouch, bool prone, Vector3 dir) =>
+        PlayerZone(at, new ServerPlayer { Pos = pos, Yaw = yaw, Crouch = crouch, Prone = prone }, dir);
 
     // ------------------------------------------------------------------ combat
 
@@ -333,6 +382,12 @@ public partial class ServerGame : Node3D
         var w = p.Weapon;
         if (_now < p.NextFire) return;
         if ((origin - (p.Pos + Vector3.Up * 1.6f)).Length() > 1.5f) return;           // origin must be the player's eye
+        if (_world.InSafeZone(p.Pos))
+        {
+            if (_now >= p.NextFire) Notice(p, "Armas não podem ser usadas na Zona Segura.");
+            p.NextFire = _now + 1.5;
+            return;
+        }
         dir = dir.Normalized();
         DebugFires++;
         p.NextFire = _now + w.SecondsPerShot * (p.ArmFracture ? 1.4 : 1);
@@ -340,7 +395,7 @@ public partial class ServerGame : Node3D
         if (w.Mode != FireMode.Melee)
         {
             var item = p.EquippedItem!;
-            var mag = p.Mags.GetValueOrDefault(item.Id);
+            var mag = Mag(p, item);
             if (mag <= 0) { _net.RpcId(peer, GameNet.MethodName.Effect, 9, origin, origin); return; } // dry click
             p.Mags[item.Id] = mag - 1;
         }
@@ -374,7 +429,7 @@ public partial class ServerGame : Node3D
             }
             else if (collider is StaticBody3D sb && sb.HasMeta("peer") && _players.TryGetValue(sb.GetMeta("peer").AsInt32(), out var victim))
             {
-                var zone = Zone(at, victim.Pos, 1.45f, d);
+                var zone = PlayerZone(at, victim, d);
                 if (!shotPlayers.TryGetValue(victim, out var prev) || zone < prev.Zone) shotPlayers[victim] = (zone, at, d);
             }
             else if (w.Mode != FireMode.Melee) _net.Rpc(GameNet.MethodName.Effect, 3, at, (Vector3)hit["normal"]);
@@ -499,12 +554,36 @@ public partial class ServerGame : Node3D
     void DamagePlayer(ServerPlayer p, float amount, string cause, Guid? attacker, Vector3 dir, bool ignoreArmor = false)
     {
         if (!p.Alive || p.Invincible || amount <= 0) return;
+        if (_world.InSafeZone(p.Pos) && cause != "Teste automatizado") return;   // nobody gets hurt in the safe zone
         if (!ignoreArmor) amount *= (float)(1 - p.Armor);
         p.Health -= amount;
         _net.RpcId(p.Peer, GameNet.MethodName.Hurt, amount, dir);
         if (p.Health <= 0) _ = Die(p, cause, attacker);
         else SendPrivate(p);
     }
+
+    /// <summary>
+    /// Rounds in a gun's magazine. A gun this server has not seen loaded before (found in loot, on the ground, in a
+    /// corpse) comes with 5 to 30 rounds in it, limited to what its magazine holds; the count is fixed per gun.
+    /// </summary>
+    int Mag(ServerPlayer p, ItemDto item)
+    {
+        if (p.Mags.TryGetValue(item.Id, out var n)) return n;
+        if (!ItemRules.Weapons.TryGetValue(item.DefinitionId, out var w) || w.Mode == FireMode.Melee) return 0;
+        if (!_foundRounds.TryGetValue(item.Id, out n))
+        {
+            var h = BitConverter.ToUInt32(item.Id.ToByteArray(), 0);
+            n = Math.Min(w.Magazine, 5 + (int)(h % 26));
+            _foundRounds[item.Id] = n;
+        }
+        p.Mags[item.Id] = n;
+        return n;
+    }
+
+    /// <summary>Test hook: rounds a found gun of this id would hold.</summary>
+    public int DebugFoundRounds(ItemDto item) => Mag(new ServerPlayer(), item);
+
+    readonly Dictionary<Guid, int> _foundRounds = new();
 
     /// <summary>Spawn ready to fight: equip the best firearm in the inventory (the starter pistol) and load its
     /// magazine from the ammo carried (the rounds are consumed from the inventory through the backend).</summary>
@@ -540,7 +619,7 @@ public partial class ServerGame : Node3D
         var w = p.Weapon;
         var item = p.EquippedItem;
         if (w.Mode == FireMode.Melee || item is null || _now < p.ReloadUntil) return;
-        var current = p.Mags.GetValueOrDefault(item.Id);
+        var current = Mag(p, item);
         var needed = w.Magazine - current;
         if (needed <= 0) return;
         var ammo = p.Items.Where(i => i.DefinitionId == w.Ammo).ToList();
@@ -882,6 +961,84 @@ public partial class ServerGame : Node3D
         catch (BackendException e) { GD.PushWarning($"[server] inventory refresh failed: {e.Message}"); }
     }
 
+    // ------------------------------------------------------------------ black market
+
+    const float TraderReach = 4.5f;
+    List<TraderPriceDto> _prices = [];
+    Dictionary<string, string> _itemNames = new();
+    double _pricesAt = -999;
+
+    bool AtTrader(ServerPlayer p) => p.Alive && _world.Traders.Any(t => t.Pos.DistanceTo(p.Pos) < TraderReach);
+
+    async Task<Dictionary<string, TraderPriceDto>> Prices()
+    {
+        if (_now - _pricesAt > 60 || _prices.Count == 0)
+        {
+            _prices = await _api.TraderPrices();
+            if (_itemNames.Count == 0) _itemNames = (await _api.ItemDefinitions()).ToDictionary(d => d.Id, d => d.Name);
+            _pricesAt = _now;
+        }
+        return _prices.Where(x => x.Enabled).ToDictionary(x => x.ItemDefinitionId);
+    }
+
+    async Task SendTrader(ServerPlayer p)
+    {
+        var prices = await Prices();
+        var balance = await _api.Balance(p.AccountId);
+        await RefreshInventory(p);
+        var sell = p.Items
+            .Where(i => prices.TryGetValue(i.DefinitionId, out var pr) && pr.SellPrice > 0 && i.Id != p.Equipped && !p.Worn.ContainsValue(i.Id))
+            .Select(i => new { id = i.Id, name = i.Name, qty = i.Quantity, price = (long)Math.Floor(prices[i.DefinitionId].SellPrice * Math.Max(0.1, i.Durability / 100)) })
+            .ToList();
+        var buy = prices.Values.Where(x => x.BuyPrice > 0).OrderBy(x => x.BuyPrice)
+            .Select(x => new { def = x.ItemDefinitionId, name = _itemNames.GetValueOrDefault(x.ItemDefinitionId, x.ItemDefinitionId), price = x.BuyPrice })
+            .ToList();
+        DebugTraderJson = JsonSerializer.Serialize(new { wallet = balance.Wallet, sell, buy }, Json);
+        _net.RpcId(p.Peer, GameNet.MethodName.TraderData, DebugTraderJson);
+    }
+
+    /// <summary>Last trader screen sent (tests).</summary>
+    public string DebugTraderJson { get; private set; } = "";
+
+    public async void OnTraderOpen(int peer)
+    {
+        if (!_players.TryGetValue(peer, out var p) || !AtTrader(p)) return;
+        try { await SendTrader(p); }
+        catch (BackendException e) { Notice(p, e.Message); }
+    }
+
+    public async void OnTraderSell(int peer, string itemText, int quantity)
+    {
+        if (!_players.TryGetValue(peer, out var p) || !AtTrader(p) || p.Busy || !Guid.TryParse(itemText, out var itemId)) return;
+        if (itemId == p.Equipped || p.Worn.ContainsValue(itemId)) { Notice(p, "Guarde ou tire o item antes de vender."); return; }
+        p.Busy = true;
+        try
+        {
+            var r = await _api.Sell(BackendClient.NewOp(), p.CharacterId, itemId, Math.Max(1, quantity));
+            p.Mags.Remove(itemId);
+            Notice(p, $"Vendido por $ {r.Price:N0}.");
+            await SendTrader(p);
+            SendInventory(p);
+        }
+        catch (BackendException e) { Notice(p, e.Code == "not_buying" ? "O mercado não compra isso." : e.Message); }
+        finally { p.Busy = false; }
+    }
+
+    public async void OnTraderBuy(int peer, string definitionId)
+    {
+        if (!_players.TryGetValue(peer, out var p) || !AtTrader(p) || p.Busy) return;
+        p.Busy = true;
+        try
+        {
+            var r = await _api.Buy(BackendClient.NewOp(), p.CharacterId, definitionId, 1);
+            Notice(p, $"Comprado por $ {r.Price:N0}.");
+            await SendTrader(p);
+            SendInventory(p);
+        }
+        catch (BackendException e) { Notice(p, e.Code == "insufficient_funds" ? "Dinheiro insuficiente." : e.Message); }
+        finally { p.Busy = false; }
+    }
+
     // ------------------------------------------------------------------ death
 
     async Task Die(ServerPlayer p, string cause, Guid? killer)
@@ -1068,7 +1225,7 @@ public partial class ServerGame : Node3D
             health = p.Health, hunger = p.Hunger, thirst = p.Thirst, energy = p.Energy, stamina = p.Stamina, temp = p.Temp,
             bleeding = p.Bleeding, infection = p.Infection, legFracture = p.LegFracture, armFracture = p.ArmFracture,
             alive = p.Alive, equipped = item?.Id, weapon = w.ItemId, weaponName = item?.Name ?? "Mãos",
-            mag = item is null ? 0 : p.Mags.GetValueOrDefault(item.Id), magSize = w.Magazine, reserve,
+            mag = item is null ? 0 : Mag(p, item), magSize = w.Magazine, reserve,
             reloading = _now < p.ReloadUntil, invincible = p.Invincible, invisible = p.Invisible,
             warmth = p.Warmth, armor = p.Armor,
         }, Json);
@@ -1093,7 +1250,7 @@ public partial class ServerGame : Node3D
             ids[i] = p.Peer;
             data[i * 6] = p.Pos.X; data[i * 6 + 1] = p.Pos.Y; data[i * 6 + 2] = p.Pos.Z;
             data[i * 6 + 3] = p.Yaw; data[i * 6 + 4] = p.Pitch;
-            data[i * 6 + 5] = (p.Alive ? 1 : 0) | (p.Sprint ? 2 : 0) | (p.Crouch ? 4 : 0) | (p.Aim ? 8 : 0);
+            data[i * 6 + 5] = (p.Alive ? 1 : 0) | (p.Sprint ? 2 : 0) | (p.Crouch ? 4 : 0) | (p.Aim ? 8 : 0) | (p.Prone ? 16 : 0) | (p.Airborne ? 32 : 0);
         }
         _net.Rpc(GameNet.MethodName.Players, ids, data);
         foreach (var p in _players.Values)
@@ -1154,6 +1311,7 @@ public partial class ServerGame : Node3D
                 tier = 1;
             }
             if (pos.Y < WorldGen.WaterLevel + 0.3f) continue;
+            if (pos.DistanceTo(_world.SafeZoneCenter) < WorldGen.SafeZoneSpec.R + 80) continue;
             if (far && _players.Values.Any(p => p.Pos.DistanceTo(pos) < 70)) continue;
             var roll = _rng.Randf();
             var kind = tier >= 5 && roll < 0.6f ? ZombieKind.Military
@@ -1169,6 +1327,13 @@ public partial class ServerGame : Node3D
 
     void RecycleZombies()
     {
+        // Infected that wander into the safe zone are dealt with by its guards.
+        foreach (var z in _zombies.Values.Where(z => z.State != ZombieState.Dead && z.GlobalPosition.DistanceTo(_world.SafeZoneCenter) < WorldGen.SafeZoneSpec.R + 6).ToList())
+        {
+            _zombies.Remove(z.Id);
+            z.QueueFree();
+            SpawnZombie(far: true);
+        }
         foreach (var z in _zombies.Values.Where(z => z.State == ZombieState.Dead && _now - z.DiedAt > 25).ToList())
         {
             _zombies.Remove(z.Id);

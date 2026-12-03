@@ -84,7 +84,7 @@ public partial class Main : Node
             InputMap.ActionAddEvent(action, new InputEventMouseButton { ButtonIndex = b });
         }
         Key("move_forward", Godot.Key.W); Key("move_back", Godot.Key.S); Key("move_left", Godot.Key.A); Key("move_right", Godot.Key.D);
-        Key("jump", Godot.Key.Space); Key("sprint", Godot.Key.Shift); Key("crouch", Godot.Key.C); Key("interact", Godot.Key.E);
+        Key("jump", Godot.Key.Space); Key("sprint", Godot.Key.Shift); Key("crouch", Godot.Key.Ctrl); Key("crouch", Godot.Key.C); Key("interact", Godot.Key.E);
         Key("inventory", Godot.Key.Tab); Key("reload", Godot.Key.R); Key("toggle_view", Godot.Key.V); Key("chat", Godot.Key.Enter);
         Key("weapon_1", Godot.Key.Key1); Key("weapon_2", Godot.Key.Key2); Key("weapon_3", Godot.Key.Key3); Key("holster", Godot.Key.X); Key("map", Godot.Key.M);
         Mouse("fire", MouseButton.Left); Mouse("aim", MouseButton.Right);
@@ -305,6 +305,38 @@ public partial class Main : Node
         _server!.DebugInvincible(1, true);   // the scripted tour measures things; it must not die on the way
         await Wait(4.0);
         Shot("01_spawn.png");
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "fp")
+        {
+            // Quick check of the first-person hands only.
+            var cq = _client!;
+            cq.DebugTeleport(new Vector3(-300, 0, 900), 0.3f);
+            if (cq.Me!.ThirdPerson) cq.Me.ToggleView();
+            await Wait(3.0);
+            cq.Me.LookDown(0);
+            foreach (var gy in new[] { 0f, 1f })
+            {
+                cq.DebugForceAim = gy > 0;
+                await Wait(0.5);
+                cq.Me.LookDown(0);
+                await Wait(1.0);
+                Shot($"fp_pistola_aim{gy}.png");
+            }
+            cq.DebugForceAim = false;
+            Input.ActionPress("move_forward");
+            Input.ActionPress("sprint");
+            await Wait(1.2);
+            Shot("fp_correndo.png");
+            Input.ActionRelease("sprint");
+            Input.ActionRelease("move_forward");
+            await Wait(0.8);
+            cq.Me!.ToggleView();
+            await Wait(1.0);
+            Shot("fp_terceira.png");
+            cq.Me.ToggleView();
+            Log("DONE");
+            Quit();
+            return;
+        }
 
         if (_args.Contains("--perfprobe"))
         {
@@ -456,6 +488,138 @@ public partial class Main : Node
             Shot(file);
         }
         Log("perf city: " + c.DebugSummary());
+
+        // ---- New features: 12 towns, windows, balconies, favela, safe zone, black market, stances, FP arms.
+        Log($"towns: {WorldGen.Towns.Length}");
+        foreach (var (file, pos, yaw) in new[]
+                 {
+                     ("20a_morro_alto.png", new Vector3(1850, 0, -700 + 60), 0f),
+                     ("20b_serra_verde.png", new Vector3(-1950, 0, 350 + 50), 0f),
+                     ("20c_boa_vista.png", new Vector3(600, 0, -1900 + 50), 0f),
+                 })
+        {
+            c.DebugTeleport(pos, yaw);
+            await Wait(3.0);
+            Shot(file);
+        }
+        // House windows close up: real openings with glass, no brick inside the frame.
+        for (var i = 1; i <= 3; i++)
+        {
+            if (!c.DebugGoToDoor(-i * 7)) break;
+            await Wait(2.0);
+            c.Me!.LookDown(-0.05f);
+            Shot($"20d_casa_janela_{i}.png");
+            c.Me.ToggleView();
+            await Wait(1.5);
+            Shot($"20e_casa_terceira_{i}.png");
+            c.Me.ToggleView();
+        }
+        // Favela: overview from the slope and an alley.
+        var fav = WorldGen.FavelaSpec;
+        c.DebugTeleport(new Vector3(fav.X, 0, fav.Z + fav.R + 25), 0);
+        c.Me!.LookDown(-0.12f);
+        await Wait(3.5);
+        Shot("21a_favela.png");
+        c.DebugTeleport(new Vector3(fav.X + 4.5f, 0, fav.Z + 4.5f), 0.6f);
+        await Wait(3.0);
+        Shot("21b_favela_beco.png");
+        Log("perf favela: " + c.DebugSummary());
+        // Trees and grass up close (no glow).
+        c.DebugTeleport(new Vector3(-300, 0, 900), 0.3f);
+        c.Me.LookDown(-0.1f);
+        await Wait(3.0);
+        Shot("22a_arvores.png");
+        c.Me.LookDown(0.35f);
+        await Wait(1.0);
+        Shot("22b_grama.png");
+        c.Me.LookDown(0);
+
+        // Safe zone: gate, then the black market counter.
+        var sz = WorldGen.SafeZoneSpec;
+        c.DebugTeleport(new Vector3(sz.X, 0, sz.Z + sz.R + 14), 0);
+        await Wait(3.0);
+        Shot("23a_zona_segura.png");
+        c.DebugTeleport(new Vector3(sz.X - 16, 0, sz.Z + 2.5f), 0);
+        await Wait(3.0);
+        Shot("23b_mercado_negro.png");
+        var firesBefore = _server.DebugState(1);
+        c.DebugTraderRequest();
+        await Wait(2.0);
+        Shot("23c_mercado_ui.png");
+        Log($"trader open={c.TraderOpen} json={(c.DebugTraderJson.Length > 300 ? c.DebugTraderJson[..300] : c.DebugTraderJson)}");
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(c.DebugTraderJson);
+            var wallet0 = doc.RootElement.GetProperty("wallet").ToString();
+            var sell = doc.RootElement.GetProperty("sell");
+            if (sell.GetArrayLength() > 0)
+            {
+                var item = sell[0];
+                var id = item.GetProperty("id").GetString()!;
+                Log($"selling {item.GetProperty("name")} for {item.GetProperty("price")} (wallet {wallet0})");
+                c.DebugSell(id, 1);
+                await Wait(2.5);
+                using var doc2 = System.Text.Json.JsonDocument.Parse(c.DebugTraderJson);
+                Log($"wallet after sale: {doc2.RootElement.GetProperty("wallet")} (was {wallet0})");
+                Shot("23d_mercado_vendido.png");
+            }
+            else Log("WARN: nothing to sell");
+        }
+        catch (System.Exception e) { Log("WARN trader json: " + e.Message); }
+        c.DebugCloseTrader();
+        await Wait(0.5);
+        Log("safe zone state: " + _server.DebugState(1) + " (before " + firesBefore + ")");
+
+        // Stances in third person: crouch, prone, jump.
+        c.DebugTeleport(new Vector3(sz.X + 10, 0, sz.Z + 20), 0.8f);
+        await Wait(2.0);
+        c.Me.ToggleView();
+        await Wait(1.0);
+        c.Me.SetPose(Ashkarrow.Player.LocalPlayer.Stance.Crouch);
+        await Wait(1.2);
+        Shot("24a_agachado.png");
+        c.Me.SetPose(Ashkarrow.Player.LocalPlayer.Stance.Prone);
+        await Wait(1.5);
+        Shot("24b_deitado.png");
+        Log($"prone pose={c.Me.Pose}");
+        c.Me.SetPose(Ashkarrow.Player.LocalPlayer.Stance.Stand);
+        await Wait(1.0);
+        Input.ActionPress("jump");
+        await Wait(0.05);
+        Input.ActionRelease("jump");
+        await Wait(0.25);
+        Shot("24c_pulo.png");
+        await Wait(1.0);
+        c.Me.ToggleView();
+        await Wait(0.5);
+        c.Me.SetPose(Ashkarrow.Player.LocalPlayer.Stance.Prone);
+        await Wait(1.5);
+        Shot("24d_deitado_fp.png");
+        c.Me.SetPose(Ashkarrow.Player.LocalPlayer.Stance.Stand);
+        await Wait(0.8);
+
+        // First-person arms: holding the pistol, then running with it.
+        if (c.DebugWeapon.StartsWith("pistol") || c.DebugEquip("pistol_vk9"))
+        {
+            await Wait(1.5);
+            Shot("25a_maos_pistola.png");
+            Input.ActionPress("move_forward");
+            Input.ActionPress("sprint");
+            await Wait(1.2);
+            Shot("25b_correndo_pistola.png");
+            Log($"sprinting={c.Me.Sprinting}");
+            Input.ActionRelease("sprint");
+            Input.ActionRelease("move_forward");
+            await Wait(0.8);
+        }
+        else Log("WARN: no pistol to equip; inventory " + c.DebugInventoryList());
+
+        // Found weapons carry 5..30 rounds (capped by the magazine).
+        var rounds = Enumerable.Range(0, 40).Select(i => _server.DebugFoundRounds(new ItemDto(System.Guid.NewGuid(), "rifle_ranger", "", "", "", 1, 1, 1, null, null, 0))).ToList();
+        Log($"found rounds: min={rounds.Min()} max={rounds.Max()}");
+        // Stance hit zones.
+        var at0 = new Vector3(0, 0, 0);
+        Log($"zones: proneHead={ServerGame.DebugPlayerZone(new Vector3(0, 0.3f, -0.8f), at0, 0, false, true, Vector3.Down)} proneFeet={ServerGame.DebugPlayerZone(new Vector3(0, 0.3f, 0.7f), at0, 0, false, true, Vector3.Down)} crouchHead={ServerGame.DebugPlayerZone(new Vector3(0, 1.05f, 0), at0, 0, true, false, Vector3.Forward)}");
         // A shop sign seen from across the sidewalk: the lettering must be whole and in front of the facade.
         if (c.World?.Landmarks.Find(l => l.Text is "PADARIA" or "FARMÁCIA" or "PAPELARIA" or "BARBEARIA" or "LANCHONETE") is { Text: not null } shop)
         {

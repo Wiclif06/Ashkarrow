@@ -86,6 +86,8 @@ public class WorldGen
         AddRegion("Posto Norte", -600, -750, 38, 2);
         AddRegion("Fazenda Vale Verde", 1900, 400, 70, 1);
         AddRegion("Posto Serra", -1700, 1700, 38, 2);
+        AddRegion(FavelaSpec.Name, FavelaSpec.X, FavelaSpec.Z, FavelaSpec.R, 3);
+        AddRegion(SafeZoneSpec.Name, SafeZoneSpec.X, SafeZoneSpec.Z, SafeZoneSpec.R, 0);
         _lakes.Add((new Vector2(200, 850), 110, 7f));
         _lakes.Add((new Vector2(1550, 450), 100, 6f));
         _lakes.Add((new Vector2(-1500, -700), 100, 6f));
@@ -121,9 +123,19 @@ public class WorldGen
         Road(-1400, 1250, -1700, 1700);  // Fazenda Boa Terra → Posto Serra
         Road(-1700, 1700, -1100, 1900);  // Posto Serra → Campo Alegre
         Road(-1100, 1900, -150, 1250);   // Campo Alegre → Santa Luzia
+        // Twelve cities: Morro Alto (with its favela), Serra Verde and Boa Vista, and the safe zone in the middle.
+        Road(1850, -700, 1250, -150);    // Morro Alto → Monte Azul
+        Road(1850, -700, 1250, -1200);   // Morro Alto → Base Militar
+        Road(FavelaSpec.X, FavelaSpec.Z, 1850, -700);   // Favela do Morro → Morro Alto
+        Road(-1950, 350, -950, 650);     // Serra Verde → Vila Cinza
+        Road(-1950, 350, -1150, -250);   // Serra Verde → Nova Esperança
+        Road(600, -1900, -100, -1150);   // Boa Vista → São Bento
+        Road(600, -1900, 1250, -1200);   // Boa Vista → Base Militar
+        Road(SafeZoneSpec.X, SafeZoneSpec.Z, -600, -750);   // Zona Segura → Posto Norte
+        Road(SafeZoneSpec.X, SafeZoneSpec.Z, -100, 150);    // Zona Segura → Posto Rota 9
 
         foreach (var r in Regions)
-            if (r.Name != "Zona Contaminada") _flats.Add((new Vector2(r.Center.X, r.Center.Z), r.Radius, RawHeight(r.Center.X, r.Center.Z)));
+            if (r.Name != "Zona Contaminada" && r.Name != FavelaSpec.Name) _flats.Add((new Vector2(r.Center.X, r.Center.Z), r.Radius, RawHeight(r.Center.X, r.Center.Z)));
     }
 
     public record TownSpec(string Name, float X, float Z, float R, int Tier, bool City);
@@ -140,7 +152,20 @@ public class WorldGen
         new("Rio Claro", 1800, 1750, 240, 4, true),
         new("Pedra Branca", -1900, -1700, 215, 3, true),
         new("Campo Alegre", -1100, 1900, 180, 2, false),
+        new("Morro Alto", 1850, -700, 230, 3, true),
+        new("Serra Verde", -1950, 350, 190, 2, false),
+        new("Boa Vista", 600, -1900, 200, 2, false),
     ];
+
+    /// <summary>The favela on the hillside next to Morro Alto: dozens of self-built houses packed along alleys.</summary>
+    public static readonly (string Name, float X, float Z, float R) FavelaSpec = ("Favela do Morro", 1720, -1080, 90);
+
+    /// <summary>Walled survivor camp: no weapons, no infected, no damage. Holds the black market.</summary>
+    public static readonly (string Name, float X, float Z, float R) SafeZoneSpec = ("Zona Segura Refúgio", -350, -560, 55);
+    public Vector3 SafeZoneCenter => new(SafeZoneSpec.X, Height(SafeZoneSpec.X, SafeZoneSpec.Z), SafeZoneSpec.Z);
+    public bool InSafeZone(Vector3 p) => new Vector2(p.X - SafeZoneSpec.X, p.Z - SafeZoneSpec.Z).Length() < SafeZoneSpec.R;
+    /// <summary>Black-market traders: where they stand and the way they face.</summary>
+    public List<(Vector3 Pos, float Yaw)> Traders { get; } = [];
 
     void AddRegion(string name, float x, float z, float r, int tier) => Regions.Add(new Region(name, new Vector3(x, 0, z), r, tier));
     void Road(float ax, float az, float bx, float bz, float width = 8)
@@ -694,6 +719,80 @@ public class WorldGen
         if (_visuals && mat is not null) _batch.Box(mat, xf, size);
     }
 
+    /// <summary>Rectangular opening in a wall: centre along the wall, width, bottom and top heights (building frame).
+    /// <paramref name="Pass"/> openings (doors) are also open in the collision; windows stay solid (glass).</summary>
+    record struct Hole(float C, float W, float B, float T, bool Pass = false);
+
+    /// <summary>
+    /// Wall panel in a building's frame with real openings: the visual is split into pieces around every window and
+    /// door (so you see through the glass into the rooms, not brick behind a frame), the collision only around doors.
+    /// </summary>
+    void OpenWall(Basis basis, Vector3 pos, bool alongX, float fixedCoord, float from, float to, float y0, float h, float t, List<Hole> holes, Material mat, bool collide = true)
+    {
+        Transform3D At(float a, float y) => new(basis, pos + basis * (alongX ? new Vector3(a, y, fixedCoord) : new Vector3(fixedCoord, y, a)));
+        Vector3 Size(float len, float hh) => alongX ? new Vector3(len, hh, t) : new Vector3(t, hh, len);
+        void Piece(float a0, float a1, float b0, float b1, Material? m, bool c)
+        {
+            if (a1 - a0 > 0.01f && b1 - b0 > 0.01f) BoxT(At((a0 + a1) / 2, (b0 + b1) / 2), Size(a1 - a0, b1 - b0), m, c);
+        }
+        void Panels(List<Hole> hs, Material? m, bool c)
+        {
+            hs.Sort((a, b) => a.C.CompareTo(b.C));
+            var cursor = from;
+            var i = 0;
+            while (i < hs.Count)
+            {
+                // Openings stacked above each other (two storeys) share one column.
+                var l = hs[i].C - hs[i].W / 2;
+                var r = hs[i].C + hs[i].W / 2;
+                var column = new List<Hole> { hs[i++] };
+                while (i < hs.Count && hs[i].C - hs[i].W / 2 < r - 0.01f)
+                {
+                    column.Add(hs[i]);
+                    l = Mathf.Min(l, hs[i].C - hs[i].W / 2);
+                    r = Mathf.Max(r, hs[i].C + hs[i].W / 2);
+                    i++;
+                }
+                l = Mathf.Max(l, from);
+                r = Mathf.Min(r, to);
+                Piece(cursor, l, y0, y0 + h, m, c);
+                column.Sort((a, b) => a.B.CompareTo(b.B));
+                var y = y0;
+                foreach (var hole in column)
+                {
+                    Piece(l, r, y, Mathf.Max(y, hole.B), m, c);
+                    y = Mathf.Max(y, hole.T);
+                }
+                Piece(l, r, y, y0 + h, m, c);
+                cursor = Mathf.Max(cursor, r);
+            }
+            Piece(cursor, to, y0, y0 + h, m, c);
+        }
+        if (_visuals) Panels(new List<Hole>(holes), mat, false);
+        if (collide && _collision) Panels(holes.FindAll(o => o.Pass), null, true);
+    }
+
+    /// <summary>Glazed window filling an opening: thin glass in the middle of the wall, a frame lining the reveal with a
+    /// cross bar, and a sill outside. <paramref name="outward"/> is the sign of the outside along the wall normal.</summary>
+    void WindowFill(Basis basis, Vector3 pos, bool alongX, float fixedCoord, float c, float width, float bottom, float top, float t, float outward, Material glass)
+    {
+        Transform3D At(float a, float y, float n) => new(basis, pos + basis * (alongX ? new Vector3(a, y, fixedCoord + n) : new Vector3(fixedCoord + n, y, a)));
+        Vector3 Size(float len, float hh, float depth) => alongX ? new Vector3(len, hh, depth) : new Vector3(depth, hh, len);
+        var mid = (bottom + top) / 2;
+        var hh = top - bottom;
+        BoxT(At(c, mid, 0), Size(width, hh, 0.02f), glass, collide: false);
+        const float bar = 0.06f;
+        BoxT(At(c, top - bar / 2, 0), Size(width, bar, t + 0.03f), Trim, collide: false);
+        BoxT(At(c, bottom + bar / 2, 0), Size(width, bar, t + 0.03f), Trim, collide: false);
+        BoxT(At(c - width / 2 + bar / 2, mid, 0), Size(bar, hh, t + 0.03f), Trim, collide: false);
+        BoxT(At(c + width / 2 - bar / 2, mid, 0), Size(bar, hh, t + 0.03f), Trim, collide: false);
+        // Mullion and transom (four panes), set in the glass plane.
+        BoxT(At(c, mid, 0), Size(0.04f, hh, 0.06f), Trim, collide: false);
+        BoxT(At(c, bottom + hh * 0.62f, 0), Size(width, 0.04f, 0.06f), Trim, collide: false);
+        // Sill under the opening, standing out of the facade.
+        BoxT(At(c, bottom - 0.03f, outward * (t / 2 + 0.05f)), Size(width + 0.16f, 0.06f, 0.14f), Trim, collide: false);
+    }
+
     void Block(Vector3 center, float w, float d, float yaw)
     {
         var half = new Vector2(w / 2 + 0.6f, d / 2 + 0.6f);
@@ -752,44 +851,28 @@ public class WorldGen
         BoxT(X(0, 0.15f, 0), new Vector3(w + 0.3f, 0.5f, d + 0.3f), Plinth);
         BoxT(X(0, 0.42f, 0), new Vector3(w - 2 * t, 0.06f, d - 2 * t), Planks, collide: false);
         var floor = 0.4f;
-        // Walls (front wall split around the door).
-        BoxT(X(0, floor + h / 2, -d / 2 + t / 2), new Vector3(w, h, t), wallMat);
-        BoxT(X(-w / 2 + t / 2, floor + h / 2, 0), new Vector3(t, h, d), wallMat);
-        BoxT(X(w / 2 - t / 2, floor + h / 2, 0), new Vector3(t, h, d), wallMat);
-        var side = (w - door) / 2;
-        BoxT(X(-w / 2 + side / 2, floor + h / 2, d / 2 - t / 2), new Vector3(side, h, t), wallMat);
-        BoxT(X(w / 2 - side / 2, floor + h / 2, d / 2 - t / 2), new Vector3(side, h, t), wallMat);
-        BoxT(X(0, floor + doorH + (h - doorH) / 2, d / 2 - t / 2), new Vector3(door, h - doorH, t), wallMat);
-        // Door frame + door left ajar.
-        BoxT(X(-door / 2 - 0.05f, floor + doorH / 2, d / 2 + 0.02f), new Vector3(0.1f, doorH, t + 0.06f), Trim, collide: false);
-        BoxT(X(door / 2 + 0.05f, floor + doorH / 2, d / 2 + 0.02f), new Vector3(0.1f, doorH, t + 0.06f), Trim, collide: false);
-        BoxT(X(0, floor + doorH + 0.05f, d / 2 + 0.02f), new Vector3(door + 0.3f, 0.1f, t + 0.06f), Trim, collide: false);
-        AddDoor(X(-door / 2, floor, d / 2 - t / 2), door, doorH);
-        // Doorstep.
-        BoxT(X(0, 0.2f, d / 2 + 0.45f), new Vector3(door + 0.6f, 0.4f, 0.7f), Plinth);
-
-        // Windows on every wall, one or two rows.
+        // Walls with real openings: the door in the front wall and framed, glazed windows on every side (some boarded up).
+        var zp = -d / 2 + t + Mathf.Clamp(d * 0.42f, 3.0f, 3.8f);            // interior partition plane
+        var front = new List<Hole> { new(0, door, floor, floor + doorH, true) };
+        var backHoles = new List<Hole>();
+        var leftHoles = new List<Hole>();
+        var rightHoles = new List<Hole>();
         var rows = twoStorey ? new[] { floor + 1.45f, floor + 4.2f } : new[] { floor + 1.45f };
-        void Window(float lx, float ly, float lz, bool alongX)
+        const float winW = 1.0f, winH = 1.15f;
+        void Window(List<Hole> list, float along, float ly, bool alongX, float fixedCoord, float outward)
         {
-            var size = alongX ? new Vector3(1.0f, 1.15f, t + 0.02f) : new Vector3(t + 0.02f, 1.15f, 1.0f);
-            BoxT(X(lx, ly, lz), size, Glass, collide: false);
-            var frameW = alongX ? new Vector3(1.2f, 0.09f, t + 0.08f) : new Vector3(t + 0.08f, 0.09f, 1.2f);
-            var frameH = alongX ? new Vector3(0.09f, 1.3f, t + 0.08f) : new Vector3(t + 0.08f, 1.3f, 0.09f);
-            BoxT(X(lx, ly + 0.62f, lz), frameW, Trim, collide: false);
-            BoxT(X(lx, ly - 0.62f, lz), frameW * new Vector3(1, 1.4f, 1.4f), Trim, collide: false); // sill
-            var o = alongX ? new Vector3(0.58f, 0, 0) : new Vector3(0, 0, 0.58f);
-            BoxT(X(lx + o.X, ly, lz + o.Z), frameH, Trim, collide: false);
-            BoxT(X(lx - o.X, ly, lz - o.Z), frameH, Trim, collide: false);
-            if (ruined || rng.Randf() < 0.3f)
+            list.Add(new Hole(along, winW, ly - winH / 2, ly + winH / 2));
+            WindowFill(basis, pos, alongX, fixedCoord, along, winW, ly - winH / 2, ly + winH / 2, t, outward, Glass);
+            if (ruined || rng.Randf() < 0.25f)
             {
-                // Boarded up: three rough planks across the opening.
+                // Boarded up from outside: three rough planks across the opening.
                 for (var k = -1; k <= 1; k++)
                 {
                     var tilt = new Basis(alongX ? Vector3.Back : Vector3.Right, rng.RandfRange(-0.25f, 0.25f));
-                    var plank = alongX ? new Vector3(1.25f, 0.18f, 0.04f) : new Vector3(0.04f, 0.18f, 1.25f);
-                    var push = alongX ? new Vector3(0, 0, Mathf.Sign(lz) * (t / 2 + 0.03f)) : new Vector3(Mathf.Sign(lx) * (t / 2 + 0.03f), 0, 0);
-                    BoxT(new Transform3D(basis * tilt, W(lx + push.X, ly + k * 0.36f, lz + push.Z)), plank, Planks, collide: false);
+                    var plank = alongX ? new Vector3(winW + 0.25f, 0.18f, 0.04f) : new Vector3(0.04f, 0.18f, winW + 0.25f);
+                    var n = fixedCoord + outward * (t / 2 + 0.03f);
+                    var lp = alongX ? new Vector3(along, ly + k * 0.36f, n) : new Vector3(n, ly + k * 0.36f, along);
+                    BoxT(new Transform3D(basis * tilt, W(lp.X, lp.Y, lp.Z)), plank, Planks, collide: false);
                 }
             }
         }
@@ -797,15 +880,27 @@ public class WorldGen
         {
             for (var lx = -w / 2 + 1.5f; lx < w / 2 - 1.0f; lx += 2.7f)
             {
-                if (Mathf.Abs(lx) > door + 0.4f) Window(lx, ly, d / 2 - t / 2, true);
-                Window(lx, ly, -d / 2 + t / 2, true);
+                if (Mathf.Abs(lx) > door / 2 + winW / 2 + 0.35f) Window(front, lx, ly, true, d / 2 - t / 2, 1);
+                Window(backHoles, lx, ly, true, -d / 2 + t / 2, -1);
             }
             for (var lz = -d / 2 + 1.6f; lz < d / 2 - 1.2f; lz += 2.8f)
             {
-                Window(-w / 2 + t / 2, ly, lz, false);
-                Window(w / 2 - t / 2, ly, lz, false);
+                if (Mathf.Abs(lz - zp) < winW / 2 + 0.25f) continue;   // never behind the partition
+                Window(leftHoles, lz, ly, false, -w / 2 + t / 2, -1);
+                Window(rightHoles, lz, ly, false, w / 2 - t / 2, 1);
             }
         }
+        OpenWall(basis, pos, true, d / 2 - t / 2, -w / 2, w / 2, floor, h, t, front, wallMat);
+        OpenWall(basis, pos, true, -d / 2 + t / 2, -w / 2, w / 2, floor, h, t, backHoles, wallMat);
+        OpenWall(basis, pos, false, -w / 2 + t / 2, -d / 2 + t, d / 2 - t, floor, h, t, leftHoles, wallMat);
+        OpenWall(basis, pos, false, w / 2 - t / 2, -d / 2 + t, d / 2 - t, floor, h, t, rightHoles, wallMat);
+        // Door frame + door left ajar.
+        BoxT(X(-door / 2 - 0.05f, floor + doorH / 2, d / 2 + 0.02f), new Vector3(0.1f, doorH, t + 0.06f), Trim, collide: false);
+        BoxT(X(door / 2 + 0.05f, floor + doorH / 2, d / 2 + 0.02f), new Vector3(0.1f, doorH, t + 0.06f), Trim, collide: false);
+        BoxT(X(0, floor + doorH + 0.05f, d / 2 + 0.02f), new Vector3(door + 0.3f, 0.1f, t + 0.06f), Trim, collide: false);
+        AddDoor(X(-door / 2, floor, d / 2 - t / 2), door, doorH);
+        // Doorstep.
+        BoxT(X(0, 0.2f, d / 2 + 0.45f), new Vector3(door + 0.6f, 0.4f, 0.7f), Plinth);
 
         // Gabled roof: ridge along local X, eaves over the front/back, gable triangles on the sides.
         var top = floor + h;
@@ -834,7 +929,6 @@ public class WorldGen
         // ---- Interior: a partition with a doorway splits the living room (front) from the bedroom (back); ceiling.
         var inner = Tex("plastered_wall", 2.4f, new Color(0.88f, 0.86f, 0.82f));
         var rh = twoStorey ? 2.8f : h;                                        // ground-floor room height
-        var zp = -d / 2 + t + Mathf.Clamp(d * 0.42f, 3.0f, 3.8f);            // partition plane
         const float gap = 1.0f, gapH = 2.1f;
         var gx = w / 4;                                                        // doorway centre
         var leftLen = gx - gap / 2 - (-w / 2 + t);
@@ -944,32 +1038,95 @@ public class WorldGen
     void Block(Vector3 pos, float w, float d, float h, float yaw, Material wall, Material roof, int tier, string categories, string region, int loot,
         float windowEvery = 3.2f, bool shutters = false, Godot.RandomNumberGenerator? rng = null, string? sign = null, Color? signColor = null, bool balconies = false)
     {
-        if (balconies)
-        {
-            // Balconies on the upper floors of the street front: slab and railing.
-            var bb = new Basis(Vector3.Up, yaw);
-            for (var by = 0.35f + 3.1f; by < 0.35f + h - 1f; by += 3.1f)
-                for (var bx = -w / 2 + 1.6f + windowEvery; bx < w / 2 - 1.2f; bx += windowEvery * 2)
-                {
-                    BoxT(new Transform3D(bb, pos + bb * new Vector3(bx, by, d / 2 + 0.5f)), new Vector3(1.9f, 0.12f, 1.0f), Plinth, collide: false);
-                    BoxT(new Transform3D(bb, pos + bb * new Vector3(bx, by + 0.5f, d / 2 + 0.98f)), new Vector3(1.9f, 0.9f, 0.05f), Trim, collide: false);
-                }
-        }
         var basis = new Basis(Vector3.Up, yaw);
         Vector3 W(float lx, float ly, float lz) => pos + basis * new Vector3(lx, ly, lz);
         Transform3D X(float lx, float ly, float lz) => new(basis, W(lx, ly, lz));
-        const float t = 0.3f, door = 1.8f, doorH = 2.6f;
+        const float t = 0.3f, door = 1.8f, doorH = 2.6f, storey = 3.1f;
         Block(pos, w + 1.5f, d + 1.5f, yaw);
         _footprints.Add((pos, w / 2, d / 2, yaw));
         BoxT(X(0, 0.1f, 0), new Vector3(w + 0.4f, 0.5f, d + 0.4f), Plinth);
         var f = 0.35f;
-        BoxT(X(0, f + h / 2, -d / 2 + t / 2), new Vector3(w, h, t), wall);
-        BoxT(X(-w / 2 + t / 2, f + h / 2, 0), new Vector3(t, h, d), wall);
-        BoxT(X(w / 2 - t / 2, f + h / 2, 0), new Vector3(t, h, d), wall);
-        var side = (w - door) / 2;
-        BoxT(X(-w / 2 + side / 2, f + h / 2, d / 2 - t / 2), new Vector3(side, h, t), wall);
-        BoxT(X(w / 2 - side / 2, f + h / 2, d / 2 - t / 2), new Vector3(side, h, t), wall);
-        BoxT(X(0, f + doorH + (h - doorH) / 2, d / 2 - t / 2), new Vector3(door, h - doorH, t), wall);
+
+        // Openings: the entrance and the ground-floor windows go through the wall (glass you can see the rooms
+        // through); the upper floors (not furnished) get glazing flush on the facade. Shops keep roller shutters.
+        var frontHoles = new List<Hole> { new(0, door, f, f + doorH, true) };
+        var backHoles = new List<Hole>();
+        var leftHoles = new List<Hole>();
+        var rightHoles = new List<Hole>();
+        const float winW = 1.3f, winH = 1.4f;
+        var balconyColumns = new HashSet<int>();
+        var col = 0;
+        for (var lx = -w / 2 + 1.6f; lx < w / 2 - 1.2f; lx += windowEvery, col++)
+            if (balconies && col % 2 == 1 && Mathf.Abs(lx) > door) balconyColumns.Add(col);
+        var floorIndex = 0;
+        for (var y = f + 1.6f; y < f + h - 0.9f; y += storey, floorIndex++)
+        {
+            var ground = floorIndex == 0;
+            col = 0;
+            for (var lx = -w / 2 + 1.6f; lx < w / 2 - 1.2f; lx += windowEvery, col++)
+            {
+                // (The sign hangs between the ground-floor windows and the first-floor sills, clear of both.)
+                var frontWindow = !ground || Mathf.Abs(lx) > door / 2 + winW / 2 + 0.3f && !shutters;
+                if (frontWindow)
+                {
+                    if (ground)
+                    {
+                        frontHoles.Add(new Hole(lx, winW, y - winH / 2, y + winH / 2));
+                        WindowFill(basis, pos, true, d / 2 - t / 2, lx, winW, y - winH / 2, y + winH / 2, t, 1, Glass);
+                    }
+                    else if (floorIndex >= 2 && balconyColumns.Contains(col))
+                    {
+                        // Balcony: slab at the floor level, a glazed balcony door and a railing of bars.
+                        var fl = f + floorIndex * storey;
+                        BoxT(X(lx, fl - 0.06f, d / 2 + 0.55f), new Vector3(2.0f, 0.14f, 1.1f), Plinth, collide: false);
+                        BoxT(X(lx, fl + 1.12f, d / 2 + 0.005f), new Vector3(1.1f, 2.15f, 0.04f), GlassMirror, collide: false);
+                        BoxT(X(lx, fl + 2.24f, d / 2 + 0.02f), new Vector3(1.3f, 0.08f, 0.06f), Trim, collide: false);
+                        BoxT(X(lx, fl + 1.0f, d / 2 + 1.08f), new Vector3(2.0f, 0.05f, 0.06f), Trim, collide: false);
+                        BoxT(X(lx - 0.98f, fl + 1.0f, d / 2 + 0.55f), new Vector3(0.05f, 0.05f, 1.1f), Trim, collide: false);
+                        BoxT(X(lx + 0.98f, fl + 1.0f, d / 2 + 0.55f), new Vector3(0.05f, 0.05f, 1.1f), Trim, collide: false);
+                        for (var bx = -0.95f; bx <= 0.951f; bx += 0.16f)
+                            BoxT(X(lx + bx, fl + 0.5f, d / 2 + 1.08f), new Vector3(0.025f, 1.0f, 0.025f), Trim, collide: false);
+                        foreach (var sx in new[] { -0.98f, 0.98f })
+                            for (var bz = 0.2f; bz < 1.05f; bz += 0.17f)
+                                BoxT(X(lx + sx, fl + 0.5f, d / 2 + bz), new Vector3(0.025f, 1.0f, 0.025f), Trim, collide: false);
+                    }
+                    else
+                    {
+                        BoxT(X(lx, y, d / 2 + 0.01f), new Vector3(winW, winH, 0.03f), GlassMirror, collide: false);
+                        BoxT(X(lx, y - winH / 2 - 0.04f, d / 2 + 0.06f), new Vector3(winW + 0.2f, 0.08f, 0.14f), Trim, collide: false);
+                    }
+                }
+                if (ground)
+                {
+                    backHoles.Add(new Hole(lx, winW, y - winH / 2, y + winH / 2));
+                    WindowFill(basis, pos, true, -d / 2 + t / 2, lx, winW, y - winH / 2, y + winH / 2, t, -1, Glass);
+                }
+                else
+                {
+                    BoxT(X(lx, y, -d / 2 - 0.01f), new Vector3(winW, winH, 0.03f), GlassMirror, collide: false);
+                    BoxT(X(lx, y - winH / 2 - 0.04f, -d / 2 - 0.06f), new Vector3(winW + 0.2f, 0.08f, 0.14f), Trim, collide: false);
+                }
+            }
+            for (var lz = -d / 2 + 1.6f; lz < d / 2 - 1.2f; lz += windowEvery)
+            {
+                if (ground)
+                {
+                    leftHoles.Add(new Hole(lz, winW, y - winH / 2, y + winH / 2));
+                    rightHoles.Add(new Hole(lz, winW, y - winH / 2, y + winH / 2));
+                    WindowFill(basis, pos, false, -w / 2 + t / 2, lz, winW, y - winH / 2, y + winH / 2, t, -1, Glass);
+                    WindowFill(basis, pos, false, w / 2 - t / 2, lz, winW, y - winH / 2, y + winH / 2, t, 1, Glass);
+                }
+                else
+                {
+                    BoxT(X(-w / 2 - 0.01f, y, lz), new Vector3(0.03f, winH, winW), GlassMirror, collide: false);
+                    BoxT(X(w / 2 + 0.01f, y, lz), new Vector3(0.03f, winH, winW), GlassMirror, collide: false);
+                }
+            }
+        }
+        OpenWall(basis, pos, true, d / 2 - t / 2, -w / 2, w / 2, f, h, t, frontHoles, wall);
+        OpenWall(basis, pos, true, -d / 2 + t / 2, -w / 2, w / 2, f, h, t, backHoles, wall);
+        OpenWall(basis, pos, false, -w / 2 + t / 2, -d / 2 + t, d / 2 - t, f, h, t, leftHoles, wall);
+        OpenWall(basis, pos, false, w / 2 - t / 2, -d / 2 + t, d / 2 - t, f, h, t, rightHoles, wall);
         BoxT(X(0, f + h + 0.15f, 0), new Vector3(w, 0.3f, d), roof);
         if (sign is not null)
         {
@@ -987,22 +1144,6 @@ public class WorldGen
         BoxT(X(0, f + h + 0.6f, -d / 2 + 0.1f), new Vector3(w, 0.6f, 0.2f), wall, collide: false);
         BoxT(X(w / 2 - 0.1f, f + h + 0.6f, 0), new Vector3(0.2f, 0.6f, d), wall, collide: false);
         BoxT(X(-w / 2 + 0.1f, f + h + 0.6f, 0), new Vector3(0.2f, 0.6f, d), wall, collide: false);
-        // Windows on every floor.
-        for (var y = f + 1.6f; y < f + h - 0.9f; y += 3.1f)
-        {
-            for (var lx = -w / 2 + 1.6f; lx < w / 2 - 1.2f; lx += windowEvery)
-            {
-                if (Mathf.Abs(lx) > door && !(shutters && y < f + 3)) BoxT(X(lx, y, d / 2 - t / 2), new Vector3(1.3f, 1.4f, t + 0.04f), GlassMirror, collide: false);
-                BoxT(X(lx, y, -d / 2 + t / 2), new Vector3(1.3f, 1.4f, t + 0.04f), GlassMirror, collide: false);
-                BoxT(X(lx, y - 0.75f, d / 2 + 0.02f), new Vector3(1.5f, 0.1f, t + 0.12f), Trim, collide: false);
-                BoxT(X(lx, y - 0.75f, -d / 2 - 0.02f), new Vector3(1.5f, 0.1f, t + 0.12f), Trim, collide: false);
-            }
-            for (var lz = -d / 2 + 1.6f; lz < d / 2 - 1.2f; lz += windowEvery)
-            {
-                BoxT(X(-w / 2 + t / 2, y, lz), new Vector3(t + 0.04f, 1.4f, 1.3f), GlassMirror, collide: false);
-                BoxT(X(w / 2 - t / 2, y, lz), new Vector3(t + 0.04f, 1.4f, 1.3f), GlassMirror, collide: false);
-            }
-        }
         if (shutters && _rollerShop is not null)
             for (var lx = -w / 2 + 2.2f; lx < w / 2 - 2f; lx += 4.5f)
                 if (Mathf.Abs(lx) > door + 1) Instance(_rollerShop, new Transform3D(basis, W(lx, f, d / 2 + 0.02f)), 260);
@@ -1477,6 +1618,9 @@ public class WorldGen
             }
         }
 
+        Favela(new Godot.RandomNumberGenerator { Seed = (ulong)Seed + 4100 });
+        SafeZone(concrete, rust, roofFlat);
+
         // ---- Scattered low-tier loot in the wild (camps, ditches, abandoned cars).
         var wild = new Godot.RandomNumberGenerator { Seed = (ulong)Seed + 2 };
         for (var i = 0; i < 520 * AreaScale; i++)
@@ -1486,6 +1630,260 @@ public class WorldGen
             if (Height(x, z) < WaterLevel + 0.5f || NearSite(x, z, 0)) continue;
             AddLoot(Ground(x, z) + Vector3.Up * 0.1f, 1, "Food,Tool,Ammo,Clothing,Weapon", "Floresta");
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Favela and safe zone
+    // -----------------------------------------------------------------------
+
+    static readonly Color[] FavelaPaint =
+    [
+        new(0.93f, 0.62f, 0.62f), new(0.95f, 0.86f, 0.52f), new(0.62f, 0.80f, 0.93f), new(0.66f, 0.86f, 0.62f),
+        new(0.93f, 0.92f, 0.88f), new(0.95f, 0.72f, 0.45f), new(0.80f, 0.68f, 0.90f),
+    ];
+
+    /// <summary>
+    /// Self-built houses packed on the hillside along narrow alleys: exposed brick (often only the ground floor
+    /// plastered and painted), one to three storeys on concrete slabs, flat roofs with rebar left for the next floor,
+    /// blue water tanks and corrugated sheets. Each floor is a room with a door and real window openings.
+    /// </summary>
+    void Favela(Godot.RandomNumberGenerator rng)
+    {
+        var (name, fx, fz, fr) = FavelaSpec;
+        var brick = Tex("brick_4", 1.6f);
+        var rawBrick = Tex("brick_4", 1.6f, new Color(0.86f, 0.74f, 0.66f));
+        var slab = Tex("brushed_concrete", 2f, new Color(0.66f, 0.65f, 0.62f));
+        var tank = new StandardMaterial3D { AlbedoColor = new Color(0.16f, 0.36f, 0.66f), Roughness = 0.45f };
+        var rebar = new StandardMaterial3D { AlbedoColor = new Color(0.26f, 0.17f, 0.12f), Roughness = 0.7f, Metallic = 0.4f };
+        var sheet = Tex("rusty_metal_02", 2.5f, new Color(0.7f, 0.68f, 0.64f), 0.4f);
+        var grille = new StandardMaterial3D { AlbedoColor = new Color(0.12f, 0.12f, 0.12f), Roughness = 0.5f, Metallic = 0.6f };
+        var inner = Tex("plastered_wall", 2.4f, new Color(0.82f, 0.8f, 0.76f));
+        const float cell = 9.0f, t = 0.2f, storey = 2.75f;
+        var houses = 0;
+        for (var gx = -fr; gx <= fr; gx += cell)
+        for (var gz = -fr; gz <= fr; gz += cell)
+        {
+            var x = fx + gx + rng.RandfRange(-0.5f, 0.5f);
+            var z = fz + gz + rng.RandfRange(-0.5f, 0.5f);
+            if (new Vector2(x - fx, z - fz).Length() > fr - 4) continue;
+            if (RoadDistance(x, z) < 8.5f) continue;
+            var w = rng.RandfRange(4.4f, 6.6f);
+            var d = rng.RandfRange(4.6f, 6.8f);
+            // Fronts face the nearest alley axis, slightly askew as self-built houses are.
+            var yaw = rng.RandiRange(0, 3) * Mathf.Pi / 2 + rng.RandfRange(-0.07f, 0.07f);
+            var basis = new Basis(Vector3.Up, yaw);
+            var pos0 = new Vector3(x, 0, z);
+            // On the slope: the floor stands on the highest corner, a concrete base fills down to the lowest.
+            float hi = float.MinValue, lo = float.MaxValue;
+            foreach (var (cx, cz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+            {
+                var p = pos0 + basis * new Vector3(cx * w / 2, 0, cz * d / 2);
+                var hh = Height(p.X, p.Z);
+                hi = Mathf.Max(hi, hh);
+                lo = Mathf.Min(lo, hh);
+            }
+            if (hi - lo > 4.5f || lo < WaterLevel + 0.5f) continue;
+            var floorY = hi + 0.15f;
+            var pos = pos0 with { Y = floorY };
+            Vector3 W(float lx, float ly, float lz) => pos + basis * new Vector3(lx, ly, lz);
+            Transform3D X(float lx, float ly, float lz) => new(basis, W(lx, ly, lz));
+            Block(pos, w + 1.2f, d + 1.2f, yaw);
+            _footprints.Add((pos, w / 2, d / 2, yaw));
+            var baseH = floorY - lo + 0.6f;
+            BoxT(X(0, -baseH / 2, 0), new Vector3(w + 0.1f, baseH, d + 0.1f), slab);
+
+            var floors = rng.Randf() < 0.35f ? 1 : rng.Randf() < 0.7f ? 2 : 3;
+            var painted = rng.Randf() < 0.6f;
+            var paintMat = Tex("plastered_wall", 2.2f, FavelaPaint[rng.RandiRange(0, FavelaPaint.Length - 1)]);
+            for (var k = 0; k < floors; k++)
+            {
+                var y0 = k * storey;
+                // Ground floors are often finished; the floors added later stay bare brick.
+                var wall = k == 0 ? (painted ? paintMat : brick) : (painted && rng.Randf() < 0.3f ? paintMat : rawBrick);
+                var front = new List<Hole>();
+                var back = new List<Hole>();
+                var left = new List<Hole>();
+                var right = new List<Hole>();
+                const float dw = 0.95f, dh = 2.05f, ww = 0.8f, wh = 0.9f;
+                var doorX = rng.RandfRange(-w / 2 + 1.0f, w / 2 - 1.0f);
+                if (k == 0)
+                {
+                    front.Add(new Hole(doorX, dw, y0, y0 + dh, true));
+                    if (rng.Randf() < 0.5f) AddDoor(X(doorX - dw / 2, y0, d / 2 - t / 2), dw, dh);
+                    // Concrete step at the door.
+                    BoxT(X(doorX, -0.1f, d / 2 + 0.35f), new Vector3(dw + 0.4f, 0.3f, 0.6f), slab);
+                }
+                void Win(List<Hole> list, float along, bool alongX, float fixedCoord, float outward)
+                {
+                    var b = y0 + 1.0f;
+                    list.Add(new Hole(along, ww, b, b + wh));
+                    if (rng.Randf() < 0.55f)
+                        WindowFill(basis, pos, alongX, fixedCoord, along, ww, b, b + wh, t, outward, Glass);
+                    else
+                    {
+                        // Burglar bars instead of glass.
+                        for (var gb = -ww / 2 + 0.1f; gb < ww / 2; gb += 0.13f)
+                        {
+                            var lp = alongX ? new Vector3(along + gb, b + wh / 2, fixedCoord + outward * (t / 2 + 0.02f)) : new Vector3(fixedCoord + outward * (t / 2 + 0.02f), b + wh / 2, along + gb);
+                            BoxT(X(lp.X, lp.Y, lp.Z), new Vector3(0.02f, wh, 0.02f), grille, collide: false);
+                        }
+                    }
+                }
+                var fw = Mathf.Abs(doorX) > 0.2f ? -Mathf.Sign(doorX) * (w / 4 + 0.2f) : w / 4 + 0.4f;
+                if (k > 0 || Mathf.Abs(fw - doorX) > dw / 2 + ww / 2 + 0.25f) Win(front, k > 0 ? rng.RandfRange(-w / 4, w / 4) : fw, true, d / 2 - t / 2, 1);
+                if (rng.Randf() < 0.6f) Win(back, rng.RandfRange(-w / 4, w / 4), true, -d / 2 + t / 2, -1);
+                if (rng.Randf() < 0.5f) Win(left, rng.RandfRange(-d / 4, d / 4), false, -w / 2 + t / 2, -1);
+                if (rng.Randf() < 0.5f) Win(right, rng.RandfRange(-d / 4, d / 4), false, w / 2 - t / 2, 1);
+                OpenWall(basis, pos, true, d / 2 - t / 2, -w / 2, w / 2, y0, storey, t, front, wall);
+                OpenWall(basis, pos, true, -d / 2 + t / 2, -w / 2, w / 2, y0, storey, t, back, wall);
+                OpenWall(basis, pos, false, -w / 2 + t / 2, -d / 2 + t, d / 2 - t, y0, storey, t, left, wall);
+                OpenWall(basis, pos, false, w / 2 - t / 2, -d / 2 + t, d / 2 - t, y0, storey, t, right, wall);
+                // Slab over each floor (the floor of the next one), edge showing as a concrete band.
+                BoxT(X(0, y0 + storey + 0.08f, 0), new Vector3(w + 0.12f, 0.16f, d + 0.12f), slab);
+                if (_visuals) BoxT(X(0, y0 + storey - 0.02f, 0), new Vector3(w - 2 * t, 0.02f, d - 2 * t), inner, collide: false);
+            }
+            var top = floors * storey + 0.16f;
+            var roofKind = rng.Randf();
+            if (roofKind < 0.3f)
+            {
+                // Corrugated sheet roof, slightly pitched, with an overhang.
+                var tilt = new Basis(Vector3.Right, 0.1f);
+                BoxT(new Transform3D(basis * tilt, W(0, top + 0.35f, 0)), new Vector3(w + 0.5f, 0.05f, d + 0.6f), sheet);
+                foreach (var (px, pz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+                    BoxT(X(px * (w / 2 - 0.1f), top + 0.2f, pz * (d / 2 - 0.1f)), new Vector3(0.1f, 0.4f + pz * 0.3f, 0.1f), rebar, collide: false);
+            }
+            else
+            {
+                // Flat slab with a low parapet; rebar left sticking up where the next floor will go.
+                BoxT(X(0, top + 0.25f, d / 2 - 0.08f), new Vector3(w, 0.5f, 0.16f), rawBrick, collide: false);
+                BoxT(X(0, top + 0.25f, -d / 2 + 0.08f), new Vector3(w, 0.5f, 0.16f), rawBrick, collide: false);
+                BoxT(X(w / 2 - 0.08f, top + 0.25f, 0), new Vector3(0.16f, 0.5f, d), rawBrick, collide: false);
+                BoxT(X(-w / 2 + 0.08f, top + 0.25f, 0), new Vector3(0.16f, 0.5f, d), rawBrick, collide: false);
+                if (rng.Randf() < 0.6f)
+                    foreach (var (px, pz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f), (0f, -1f), (0f, 1f) })
+                        BoxT(X(px * (w / 2 - 0.12f), top + 0.55f, pz * (d / 2 - 0.12f)), new Vector3(0.025f, 1.1f, 0.025f), rebar, collide: false);
+            }
+            if (rng.Randf() < 0.8f)
+            {
+                // Blue water tank on the roof.
+                var tx = rng.RandfRange(-w / 4, w / 4);
+                var tz = rng.RandfRange(-d / 4, d / 4);
+                BoxT(X(tx, top + (roofKind < 0.3f ? 0.75f : 0.5f), tz), new Vector3(1.0f, 0.85f, 1.0f), tank, collide: false);
+            }
+            if (rng.Randf() < 0.45f) AddLoot(W(0, 0.05f, -d / 4), 2, "Food,Clothing,Tool,Ammo,Weapon,Medical", name);
+            houses++;
+        }
+        // A few poles carrying the tangle of overhead wires along the alleys.
+        if (_visuals)
+        {
+            var pole = Tex("wood_planks_dirt", 1.5f, new Color(0.55f, 0.5f, 0.45f));
+            var wire = new StandardMaterial3D { AlbedoColor = new Color(0.05f, 0.05f, 0.05f), Roughness = 0.6f };
+            var prev = Vector3.Zero;
+            for (var i = 0; i < 14; i++)
+            {
+                var a = i / 14f * Mathf.Tau;
+                var px = fx + Mathf.Cos(a) * fr * 0.55f;
+                var pz = fz + Mathf.Sin(a) * fr * 0.55f;
+                if (!GroundFree(px, pz)) continue;
+                var p = Ground(px, pz);
+                Box(p + Vector3.Up * 4, new Vector3(0.22f, 8, 0.22f), 0, pole);
+                var topP = p + Vector3.Up * 7.6f;
+                if (prev != Vector3.Zero && prev.DistanceTo(topP) < 60)
+                {
+                    var mid = (prev + topP) / 2 + Vector3.Down * 0.6f;
+                    foreach (var off in new[] { 0f, 0.3f, -0.3f })
+                    {
+                        var o = Vector3.Up * off;
+                        var seg = (topP - prev);
+                        _batch.Box(wire, new Transform3D(Basis.LookingAt(seg.Normalized(), Vector3.Up), mid + o), new Vector3(0.03f, 0.03f, seg.Length()));
+                    }
+                }
+                prev = topP;
+            }
+        }
+        if (_visuals) GD.Print($"[world] favela: {houses} houses");
+    }
+
+    /// <summary>
+    /// Walled survivor camp in the middle of the map: concrete wall with two gates, watchtowers, floodlights, tents and
+    /// the black market, a container shop with a trader behind the counter.
+    /// </summary>
+    void SafeZone(Material concrete, Material rust, Material roofFlat)
+    {
+        var (name, sx, sz, sr) = SafeZoneSpec;
+        var c = new Vector3(sx, Height(sx, sz), sz);
+        var g = c.Y;
+        var half = sr - 8;
+        var wall = Tex("brushed_concrete", 2.5f, new Color(0.7f, 0.69f, 0.65f));
+        var canvas = new StandardMaterial3D { AlbedoColor = new Color(0.38f, 0.42f, 0.3f), Roughness = 0.95f };
+        var wood = Tex("wood_planks_dirt", 2f);
+        Box(new Vector3(c.X, g - 0.46f, c.Z), new Vector3(2 * half, 1, 2 * half), 0, concrete);
+        Block(c, 2 * half, 2 * half, 0);
+        // Perimeter wall (3 m), gates on the north and south sides where the roads come in.
+        const float gate = 7f, wallH = 3.2f;
+        foreach (var side in new[] { -1f, 1f })
+        {
+            foreach (var part in new[] { -1f, 1f })
+            {
+                var len = half - gate / 2;
+                Box(new Vector3(c.X + part * (gate / 2 + len / 2), g + wallH / 2, c.Z + side * half), new Vector3(len, wallH, 0.4f), 0, wall);
+            }
+            Box(new Vector3(c.X + side * half, g + wallH / 2, c.Z), new Vector3(0.4f, wallH, 2 * half), 0, wall);
+            // Gate frame with the sign over it.
+            Box(new Vector3(c.X - gate / 2 - 0.3f, g + 2.5f, c.Z + side * half), new Vector3(0.6f, 5, 0.6f), 0, rust);
+            Box(new Vector3(c.X + gate / 2 + 0.3f, g + 2.5f, c.Z + side * half), new Vector3(0.6f, 5, 0.6f), 0, rust);
+            Box(new Vector3(c.X, g + 5.2f, c.Z + side * half), new Vector3(gate + 1.2f, 0.4f, 0.5f), 0, rust, collide: false);
+            var facing = side > 0 ? 0f : Mathf.Pi;
+            Sign(new Transform3D(new Basis(Vector3.Up, facing), new Vector3(c.X, g + 6.1f, c.Z + side * (half + 0.3f))), "ZONA SEGURA", new Color(0.1f, 0.42f, 0.2f), 8.5f);
+        }
+        // Watchtowers in the corners.
+        foreach (var (tx, tz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+        {
+            var b = new Vector3(c.X + tx * (half - 2.5f), g, c.Z + tz * (half - 2.5f));
+            foreach (var (ox, oz) in new[] { (-1.2f, -1.2f), (1.2f, -1.2f), (-1.2f, 1.2f), (1.2f, 1.2f) })
+                Box(b + new Vector3(ox, 3.2f, oz), new Vector3(0.22f, 6.4f, 0.22f), 0, wood);
+            Box(b + new Vector3(0, 6.5f, 0), new Vector3(3.2f, 0.2f, 3.2f), 0, wood);
+            Box(b + new Vector3(0, 8.2f, 0), new Vector3(3.4f, 0.15f, 3.4f), 0, rust);
+            Lamp(b + new Vector3(-tx * 2.2f, 0, 0), 0);
+        }
+        // Tents in rows on the east side.
+        for (var i = 0; i < 6; i++)
+        {
+            var p = new Vector3(c.X + 18 + (i % 2) * 9, g, c.Z - 18 + (i / 2) * 13);
+            var tilt = 0.75f;
+            foreach (var dir in new[] { -1f, 1f })
+                Box(p + new Vector3(dir * 1.1f, 1.0f, 0), new Vector3(0.06f, 2.9f, 5f), 0, canvas, collide: false);
+            BoxT(new Transform3D(new Basis(Vector3.Back, tilt), p + new Vector3(-1.0f, 1.05f, 0)), new Vector3(0.05f, 2.7f, 5f), canvas, collide: false);
+            BoxT(new Transform3D(new Basis(Vector3.Back, -tilt), p + new Vector3(1.0f, 1.05f, 0)), new Vector3(0.05f, 2.7f, 5f), canvas, collide: false);
+            Collider(new BoxShape3D { Size = new Vector3(2.6f, 2f, 5f) }, new Transform3D(Basis.Identity, p + Vector3.Up));
+        }
+        // Black market: an open shipping container with a counter, crates of goods and a trader behind it.
+        var shop = new Vector3(c.X - 16, g, c.Z);
+        const float cw = 12f, cd = 4.4f, ch = 2.9f;
+        Box(shop + new Vector3(0, ch / 2, -cd / 2), new Vector3(cw, ch, 0.12f), 0, rust);
+        Box(shop + new Vector3(-cw / 2, ch / 2, 0), new Vector3(0.12f, ch, cd), 0, rust);
+        Box(shop + new Vector3(cw / 2, ch / 2, 0), new Vector3(0.12f, ch, cd), 0, rust);
+        Box(shop + new Vector3(0, ch + 0.06f, 0.4f), new Vector3(cw + 0.4f, 0.12f, cd + 1.2f), 0, roofFlat);
+        Box(shop + new Vector3(0, 0.5f, 0.9f), new Vector3(cw - 2, 1.0f, 0.6f), 0, wood);         // counter
+        Box(shop + new Vector3(0, 1.03f, 0.9f), new Vector3(cw - 1.8f, 0.06f, 0.75f), 0, wood, collide: false);
+        Sign(new Transform3D(Basis.Identity, shop + new Vector3(0, ch + 0.75f, cd / 2 + 0.85f)), "MERCADO NEGRO", new Color(0.45f, 0.05f, 0.05f), 9f);
+        Traders.Add((shop + new Vector3(0, 0, -0.4f), Mathf.Pi));   // facing the counter (+Z)
+        _footprints.Add((shop, cw / 2, cd / 2, 0));
+        if (_visuals)
+        {
+            var crate = AssetLib.Model(P("wooden_crate_01"));
+            var milCrate = AssetLib.Model(P("wooden_military_crate"));
+            var ammo = AssetLib.Model(P("ammo_box"));
+            var med = AssetLib.Model(P("medical_box"));
+            for (var i = 0; i < 5; i++)
+                if (crate is not null) Instance(crate, new Transform3D(new Basis(Vector3.Up, i * 0.4f), shop + new Vector3(-5 + i * 2.4f, 0, -1.5f)), 120);
+            if (milCrate is not null) Instance(milCrate, new Transform3D(Basis.Identity, shop + new Vector3(4.5f, 0, -0.9f)), 120);
+            if (ammo is not null)
+                for (var i = 0; i < 4; i++) Instance(ammo, new Transform3D(new Basis(Vector3.Up, i * 0.3f), shop + new Vector3(-3 + i * 0.5f, 1.06f, 0.9f)), 60);
+            if (med is not null) Instance(med, new Transform3D(Basis.Identity, shop + new Vector3(2.5f, 1.06f, 0.9f)), 60);
+        }
+        Lamp(shop + new Vector3(-cw / 2 - 1.2f, 0, cd / 2 + 1), 0);
+        Lamp(shop + new Vector3(cw / 2 + 1.2f, 0, cd / 2 + 1), 0);
     }
 
     // -----------------------------------------------------------------------
