@@ -25,6 +25,11 @@ public class ServerPlayer
     public double Health = 100, Hunger = 100, Thirst = 100, Energy = 100, Stamina = 100, Temp = 36.6, Bleeding, Infection;
     public bool LegFracture, ArmFracture;
     public bool Alive = true, Invincible, Invisible;
+    /// <summary>Backend role (Owner / Admin / …). Owner and Admin may use the chat commands.</summary>
+    public string Role = "";
+    /// <summary>Admin fly mode: invisible, invincible, no collision and no speed check.</summary>
+    public bool Noclip;
+    public bool IsAdmin => Role is "Owner" or "Admin";
     public List<ItemDto> Items = [];
     public double InvWeight, InvMaxWeight = 35;
     public Guid? Equipped;
@@ -129,7 +134,7 @@ public partial class ServerGame : Node3D
             var c = join.Character;
             var p = new ServerPlayer
             {
-                Peer = peer, AccountId = who.AccountId, CharacterId = c.Id, Inventory = c.InventoryContainerId, Name = who.Username,
+                Peer = peer, AccountId = who.AccountId, CharacterId = c.Id, Inventory = c.InventoryContainerId, Name = who.Username, Role = who.Role,
                 Model = Survivors.Normalize(c.Model),
                 Pos = new Vector3((float)c.Position.X, (float)c.Position.Y, (float)c.Position.Z), Yaw = (float)c.Yaw,
                 Health = c.Health, Hunger = c.Hunger, Thirst = c.Thirst, Energy = c.Energy, Stamina = c.Stamina, Temp = c.BodyTemperature,
@@ -261,9 +266,9 @@ public partial class ServerGame : Node3D
     }
 
     /// <summary>Test hook: a crate whose item id starts with <paramref name="prefix"/> (asks the backend crate by crate).</summary>
-    public async Task<(Vector3 Pos, string Item)?> DebugFindLoot(string prefix)
+    public async Task<(Vector3 Pos, string Item)?> DebugFindLoot(string prefix, int limit = 400)
     {
-        foreach (var (cid, l) in _loot.Where(l => l.Value.Item != "").Take(400).ToList())
+        foreach (var (cid, l) in _loot.Where(l => l.Value.Item != "").Take(limit).ToList())
         {
             try
             {
@@ -278,6 +283,15 @@ public partial class ServerGame : Node3D
     /// <summary>Test hook: what the player wears and the resulting warmth/protection.</summary>
     public string DebugWorn(int peer) => _players.TryGetValue(peer, out var p)
         ? $"worn=[{string.Join(", ", p.Worn.Select(w => $"{w.Key}:{p.Items.FirstOrDefault(i => i.Id == w.Value)?.DefinitionId}"))}] warmth={p.Warmth:0.00} armor={p.Armor:0.00} temp={p.Temp:0.00} model={p.Model}"
+        : "(no player)";
+
+    public void DebugSetRole(int peer, string role)
+    {
+        if (_players.TryGetValue(peer, out var p)) p.Role = role;
+    }
+
+    public string DebugAdminState(int peer) => _players.TryGetValue(peer, out var p)
+        ? FormattableString.Invariant($"role={p.Role} noclip={p.Noclip} invisible={p.Invisible} pos=({p.Pos.X:0},{p.Pos.Z:0})")
         : "(no player)";
 
     public void DebugInvincible(int peer, bool on)
@@ -312,7 +326,7 @@ public partial class ServerGame : Node3D
         var dt = Math.Max(_now - p.LastMoveAt, 0.016);
         var horizontal = new Vector2(pos.X - p.Pos.X, pos.Z - p.Pos.Z).Length();
         var maxSpeed = 11.0; // sprint ≈ 6.5 m/s, plus slack for jitter
-        if (_now > p.TeleportGraceUntil && horizontal > maxSpeed * dt + 1.5)
+        if (!p.Noclip && _now > p.TeleportGraceUntil && horizontal > maxSpeed * dt + 1.5)
         {
             _net.RpcId(peer, GameNet.MethodName.Correct, p.Pos);
             return;
@@ -660,6 +674,11 @@ public partial class ServerGame : Node3D
         p.Busy = true;
         try
         {
+            // Eating, drinking and treating wounds take time: the client plays the animation, the effect lands at the end.
+            var duration = ConsumeSeconds(item.DefinitionId);
+            _net.RpcId(peer, GameNet.MethodName.ConsumeStart, item.DefinitionId, duration);
+            await ToSignal(GetTree().CreateTimer(duration), SceneTreeTimer.SignalName.Timeout);
+            if (!_players.ContainsKey(peer) || !p.Alive || p.Items.All(i => i.Id != item.Id)) return;
             await _api.Consume(BackendClient.NewOp(), item.Id, 1, p.CharacterId);
             p.Health = Math.Clamp(p.Health + fx.Health, 0, 100);
             p.Hunger = Math.Clamp(p.Hunger + fx.Hunger, 0, 100);
@@ -678,6 +697,15 @@ public partial class ServerGame : Node3D
         SendInventory(p);
         SendPrivate(p);
     }
+
+    public static float ConsumeSeconds(string def) => def switch
+    {
+        var d when d.StartsWith("drink_") => 2.4f,
+        var d when d.StartsWith("food_") => 3.0f,
+        "med_bandage" => 3.5f,
+        "med_splint" or "med_bloodbag" => 4.5f,
+        _ => 2.0f,
+    };
 
     public void OnEquip(int peer, string itemIdText)
     {
@@ -1098,9 +1126,87 @@ public partial class ServerGame : Node3D
         text = text.Trim();
         if (text.Length == 0) return;
         if (text.Length > 200) text = text[..200];
-        // Proximity chat: only players within 60 m hear it.
+        if (TryCommand(p, text)) return;
+        // Proximity chat: only players within 50 m read it.
         foreach (var o in _players.Values)
-            if (o.Pos.DistanceTo(p.Pos) <= 60) _net.RpcId(o.Peer, GameNet.MethodName.ChatMessage, p.Name, text);
+            if (o.Pos.DistanceTo(p.Pos) <= ChatRange) _net.RpcId(o.Peer, GameNet.MethodName.ChatMessage, p.Name, text);
+    }
+
+    public const float ChatRange = 50f;
+
+    /// <summary>
+    /// Admin chat commands (Owner / Admin role only, checked here on the server):
+    /// <c>/aviso texto</c> broadcasts an announcement to everyone, <c>/nc</c> toggles fly mode (invisible, fast, no
+    /// collision), <c>/tp x z</c> teleports (the client fills in the map marker), <c>/tp nome</c> goes to a player.
+    /// The slash is optional for admins. Returns true when the text was handled as a command.
+    /// </summary>
+    bool TryCommand(ServerPlayer p, string text)
+    {
+        var slash = text.StartsWith('/');
+        var parts = text.TrimStart('/').Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0) return slash;
+        var cmd = parts[0].ToLowerInvariant();
+        var arg = parts.Length > 1 ? parts[1] : "";
+        var known = cmd is "aviso" or "anuncio" or "anúncio" or "a" or "nc" or "noclip" or "tp" or "ajuda" or "help" or "comandos";
+        if (!known) { if (slash) Notice(p, "Comando desconhecido. Digite /ajuda."); return slash; }
+        if (!p.IsAdmin)
+        {
+            if (!slash) return false;   // plain words like "nc" are just chat for players
+            Notice(p, "Você não tem permissão para usar comandos de administrador.");
+            return true;
+        }
+        switch (cmd)
+        {
+            case "ajuda" or "help" or "comandos":
+                Notice(p, "Admin: /aviso texto · /nc (voar invisível) · /tp (vai até o marcador do mapa) · /tp x z · /tp jogador");
+                break;
+            case "aviso" or "anuncio" or "anúncio" or "a":
+                if (arg == "") { Notice(p, "Use: /aviso mensagem"); break; }
+                _net.Rpc(GameNet.MethodName.Announcement, p.Name, arg);
+                GD.Print($"[server] announcement by {p.Name}: {arg}");
+                break;
+            case "nc" or "noclip":
+                SetNoclip(p, !p.Noclip);
+                Notice(p, p.Noclip ? "Noclip ATIVADO: invisível, voando (Espaço sobe, Ctrl desce, Shift acelera)." : "Noclip desativado.");
+                break;
+            case "tp":
+                var nums = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                Vector3? dest = null;
+                if (nums.Length >= 2 && float.TryParse(nums[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var x)
+                    && float.TryParse(nums[^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var z))
+                    dest = SafeGround(x, z);
+                else if (arg != "" && _players.Values.FirstOrDefault(o => o != p && o.Name.Equals(arg, StringComparison.OrdinalIgnoreCase)) is { } target)
+                    dest = target.Pos + new Vector3(1.5f, 0.2f, 0);
+                if (dest is not { } d) { Notice(p, arg == "" ? "Marque um ponto no mapa (M, botão direito) e digite /tp." : "Destino inválido."); break; }
+                if (Mathf.Abs(d.X) > 2600 || Mathf.Abs(d.Z) > 2600) { Notice(p, "Fora do mapa."); break; }
+                p.Pos = d;
+                p.TeleportGraceUntil = _now + 5;
+                p.Hitbox.GlobalPosition = d;
+                _net.RpcId(p.Peer, GameNet.MethodName.Correct, d);
+                Notice(p, $"Teleportado para {d.X:0}, {d.Z:0}.");
+                break;
+        }
+        return true;
+    }
+
+    /// <summary>Highest walkable surface at x, z (roof, floor or terrain), so a teleport never lands inside a wall or slab.</summary>
+    Vector3 SafeGround(float x, float z)
+    {
+        var h = _world.Height(x, z);
+        var space = GetViewport().World3D.DirectSpaceState;
+        var hit = space.IntersectRay(PhysicsRayQueryParameters3D.Create(new Vector3(x, h + 120, z), new Vector3(x, h - 3, z), WorldGen.LayerWorld));
+        var y = hit.Count > 0 ? ((Vector3)hit["position"]).Y : h;
+        return new Vector3(x, Mathf.Max(y, h) + 0.3f, z);
+    }
+
+    void SetNoclip(ServerPlayer p, bool on)
+    {
+        p.Noclip = on;
+        p.Invisible = on;
+        p.Invincible = on;
+        p.Hitbox.CollisionLayer = on ? 0 : HitboxLayer;
+        p.TeleportGraceUntil = _now + 2;
+        SendPrivate(p);
     }
 
     // ------------------------------------------------------------------ persistence
@@ -1226,7 +1332,7 @@ public partial class ServerGame : Node3D
             bleeding = p.Bleeding, infection = p.Infection, legFracture = p.LegFracture, armFracture = p.ArmFracture,
             alive = p.Alive, equipped = item?.Id, weapon = w.ItemId, weaponName = item?.Name ?? "Mãos",
             mag = item is null ? 0 : Mag(p, item), magSize = w.Magazine, reserve,
-            reloading = _now < p.ReloadUntil, invincible = p.Invincible, invisible = p.Invisible,
+            reloading = _now < p.ReloadUntil, invincible = p.Invincible, invisible = p.Invisible, noclip = p.Noclip, admin = p.IsAdmin,
             warmth = p.Warmth, armor = p.Armor,
         }, Json);
         _net.RpcId(p.Peer, GameNet.MethodName.PrivateState, json);

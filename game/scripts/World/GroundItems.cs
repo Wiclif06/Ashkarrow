@@ -31,6 +31,20 @@ public static class GroundItems
             return root;
         }
 
+        // Purpose-built model for the item (fishing rod, tin, bottle, backpack, tools, clothing...).
+        if (Props.Item(defId) is { } prop)
+        {
+            foreach (var n in prop.FindChildren("*", "MeshInstance3D", true, false))
+                if (n is MeshInstance3D m)
+                {
+                    m.VisibilityRangeEnd = 60; m.VisibilityRangeEndMargin = 6;
+                    m.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;
+                    m.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                }
+            root.AddChild(prop);
+            return root;
+        }
+
         var (path, hide, scale, tilt) = defId switch
         {
             var d when d.StartsWith("ammo_") => (P("ammo_box"), [], 1f, Vector3.Zero),

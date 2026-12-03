@@ -41,8 +41,21 @@ Requisitos: Godot 4.7 .NET (`winget install GodotEngine.GodotEngine.Mono`) e .NE
 | Tab | inventário: arraste roupas para o personagem para vestir, para a mochila para tirar, para "No chão" para largar; clique duplo usa |
 | M | mapa (roda do mouse: zoom, arrastar: mover, Espaço: centralizar; botão direito: marcador temporário · duplo clique direito: marcador fixo, que continua salvo depois de sair do jogo · botão direito em cima de um marcador: menu com Fixar / Excluir) |
 | V | 1ª / 3ª pessoa (se o servidor permitir) |
-| Enter | chat por proximidade (60 m) |
+| Enter | chat por proximidade: só quem está a até 50 m lê a mensagem |
 | Esc | menu |
+
+### Comandos de administrador (chat)
+
+Só contas com cargo **Owner** ou **Admin** podem usar; a conta do dono é definida em `local/owner-account.txt` (o id da conta, nunca vai para o git), lido pelo `run-local.ps1` ao iniciar o backend. Para o administrador a barra `/` é opcional.
+
+| Comando | O que faz |
+|---|---|
+| `/aviso texto` | faixa de aviso no topo da tela de todos os jogadores do servidor |
+| `/nc` | liga/desliga o modo voo: invisível, invencível, sem colisão (WASD + Espaço sobe, Ctrl desce, Shift acelera) |
+| `/tp` | teleporta para o marcador do mapa (M) |
+| `/tp x z` | teleporta para a coordenada |
+| `/tp nome` | vai até outro jogador |
+| `/ajuda` | lista os comandos |
 
 ## O que já funciona (verificado pelo teste automatizado)
 
@@ -56,7 +69,10 @@ Requisitos: Godot 4.7 .NET (`winget install GodotEngine.GodotEngine.Mono`) e .NE
 - Escolha de personagem no menu (5 homens e 3 mulheres, com prévia 3D), salva no servidor e visível para os outros jogadores.
 - Personagem com câmera 1ª/3ª pessoa, corrida, agachar, deitar (rastejando), pulo com pernas recolhidas, passos. Em 1ª pessoa aparecem os braços e as mãos do personagem segurando a arma (com a roupa vestida), balançando ao andar e baixando a arma ao correr.
 - Sem baús: os itens ficam no chão (com modelo 3D) em cerca de 1.900 pontos fixos ligados ao backend, com raridade por nível de perigo da região. Cada ponto reabastece a cada 6 horas no mesmo lugar, sempre com um item diferente do anterior.
-- Inventário com peso, uso de consumíveis (comida, água, curativo, tala, antibiótico, bolsa de sangue, morfina) e equipamento de armas.
+- Inventário com peso, uso de consumíveis (comida, água, curativo, tala, antibiótico, bolsa de sangue, morfina) e equipamento de armas. Comer, beber e se tratar têm animação (o item vai à boca ou ao braço por alguns segundos e só então faz efeito; a arma abaixa enquanto isso). A faca e o facão têm golpe em arco, em 1ª e 3ª pessoa.
+- Tela de carregamento com dicas e progresso desde o "Jogar" até o mundo aparecer.
+- Lojas temáticas no térreo das cidades: barbearia (cadeiras, espelhos, piso xadrez, poste listrado), farmácia (prateleiras, balcão, cruz verde), mercado (gôndolas, geladeiras, caixas, carrinhos), padaria, açougue, bar, oficina, papelaria, loja de roupas, banco, hotel, delegacia (recepção com vidro, mesas, celas, bandeiras), hospital (leitos com cortina) e igreja (bancos), com vitrines e toldos.
+- Itens no chão com modelo próprio (vara de pescar, ferramentas, comida, remédios, explosivos, materiais, mochila…) e mochila vestida com volume, bolsos, alças e fivelas.
 - Roupas no chão (camiseta, flanela, moletom, jaqueta de couro, capa de chuva, parka, jeans, calça cargo, gorro, boné, tênis, coturno, luvas): vestir/tirar no inventário (Tab), uma peça por parte do corpo. Roupas aquecem (frio à noite e na chuva causa hipotermia) e algumas dão proteção; capacete e colete militares também são vestíveis. Roupa pega no chão é vestida automaticamente se a parte do corpo estiver livre. A roupa vestida aparece no personagem (para você e para os outros jogadores), inclusive mochila, colete e capacete. Itens podem ser largados no chão e somem depois de um tempo.
 - Sobrevivência no servidor: fome, sede, energia, fôlego, temperatura, sangramento, infecção, fraturas, regeneração.
 - HUD limpa, sem caixas: bússola fina com os graus, hora no canto, cinco anéis com ícone (vida, fome, sede, energia, fôlego) que ficam discretos quando cheios e acendem/piscam quando baixos, etiquetas de estado (sangrando, infecção, fratura, frio), munição sem moldura com os atalhos 1/2/3, avisos e efeito de dano.

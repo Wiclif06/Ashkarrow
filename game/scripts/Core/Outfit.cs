@@ -185,22 +185,8 @@ public static class Outfit
 
     static StandardMaterial3D Cloth(Color c, float rough = 0.9f) => new() { AlbedoColor = c, Roughness = rough };
 
-    static Node3D Backpack(Node3D owner, Skeleton3D skeleton)
-    {
-        var pack = new Node3D();
-        var main = Cloth(new Color(0.26f, 0.29f, 0.2f));
-        var dark = Cloth(new Color(0.15f, 0.16f, 0.12f));
-        void Box(Vector3 size, Vector3 pos, Material m) =>
-            pack.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = size }, Position = pos, MaterialOverride = m });
-        Box(new Vector3(0.34f, 0.46f, 0.2f), new Vector3(0, -0.04f, 0), main);          // body
-        Box(new Vector3(0.36f, 0.09f, 0.22f), new Vector3(0, 0.21f, 0.005f), dark);     // lid
-        Box(new Vector3(0.26f, 0.2f, 0.07f), new Vector3(0, -0.12f, 0.13f), main);      // front pocket
-        Box(new Vector3(0.07f, 0.24f, 0.13f), new Vector3(0.2f, -0.1f, 0), dark);       // side pockets
-        Box(new Vector3(0.07f, 0.24f, 0.13f), new Vector3(-0.2f, -0.1f, 0), dark);
-        Box(new Vector3(0.05f, 0.42f, 0.02f), new Vector3(0.11f, 0, -0.11f), dark);     // straps
-        Box(new Vector3(0.05f, 0.42f, 0.02f), new Vector3(-0.11f, 0, -0.11f), dark);
-        return Attach(owner, skeleton, "Spine2", pack, new Vector3(0, -0.06f, 0.2f));
-    }
+    static Node3D Backpack(Node3D owner, Skeleton3D skeleton) =>
+        Attach(owner, skeleton, "Spine2", Props.Backpack(new Color(0.27f, 0.3f, 0.2f), worn: true), new Vector3(0, -0.05f, 0.1f));
 
     static Node3D Brim(Node3D owner, Skeleton3D skeleton, string def)
     {

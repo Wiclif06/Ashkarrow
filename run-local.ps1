@@ -40,6 +40,9 @@ if (-not (Test-Backend)) {
     $env:GameServer__ApiKeys__0__Name = "local-dev"
     $env:GameServer__ApiKeys__0__Key = $key
     $env:Jwt__SigningKey = $key   # stable tokens across backend restarts in development
+    # Optional: local/owner-account.txt holds the account id (GUID) promoted to Owner (admin chat commands). Never committed.
+    $ownerFile = Join-Path $local "owner-account.txt"
+    if (Test-Path $ownerFile) { $env:Bootstrap__OwnerAccountId = (Get-Content $ownerFile -Raw).Trim() }
     $proc = Start-Process @psi
     $proc.Id | Out-File -Encoding ascii (Join-Path $local "backend.pid")
     for ($i = 0; $i -lt 90 -and -not (Test-Backend); $i++) { Start-Sleep -Milliseconds 500 }
@@ -68,7 +71,10 @@ dotnet build (Join-Path $game "Ashkarrow.csproj") -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar o jogo." }
 if ($true) {
     Write-Host "Importando recursos (rápido quando nada mudou)..."
+    # Godot logs harmless notes to stderr while importing; do not let PowerShell treat them as fatal.
+    $ErrorActionPreference = "Continue"
     & ($godot.FullName -replace '\.exe$', '_console.exe') --headless --path $game --import 2>&1 | Out-Null
+    $ErrorActionPreference = "Stop"
 }
 $userArgs = @()
 if ($AutoTest) { $userArgs = @("--", "--autotest") }

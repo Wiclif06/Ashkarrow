@@ -26,6 +26,7 @@ public partial class Main : Node
     ServerGame? _server;
     ClientGame? _client;
     MainMenu? _menu;
+    LoadingScreen? _loading;
     CanvasLayer _menuLayer = null!;
     string _backendUrl = "http://localhost:5032";
     string? _serverKey;
@@ -60,7 +61,7 @@ public partial class Main : Node
         var overlay = new CanvasLayer { Layer = 30 };
         AddChild(overlay);
         overlay.AddChild(new FpsCounter());
-        if (_args.Contains("--autotest")) { _ = AutoTest(); return; }
+        if (_args.Contains("--autotest")) { _ = AutoTestSafe(); return; }
         if (_args.Contains("--autojoin")) { _ = AutoJoin(); return; }
         ShowMenu();
     }
@@ -112,8 +113,16 @@ public partial class Main : Node
             }
             catch (BackendException e) { _menu.SetStatus(e.Message); }
         };
-        _menu.OnHost = () => { var err = Host(); if (err is not null) _menu.SetStatus(err); };
-        _menu.OnJoin = ip => Join(ip);
+        _menu.OnHost = async () =>
+        {
+            // Paint the loading screen before the (synchronous) world generation blocks the main thread.
+            ShowLoading("Gerando o mundo…", 0.05f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var err = Host();
+            if (err is not null) { CloseLoading(); _menu?.SetStatus(err); }
+        };
+        _menu.OnJoin = ip => { ShowLoading("Conectando ao servidor…", 0.05f); Join(ip); };
     }
 
     static string LoadLastUser()
@@ -128,6 +137,22 @@ public partial class Main : Node
         cfg.Load("user://settings.cfg");
         cfg.SetValue("account", "last_user", user);
         cfg.Save("user://settings.cfg");
+    }
+
+    void ShowLoading(string step, float progress)
+    {
+        if (_loading is null || !IsInstanceValid(_loading))
+        {
+            _loading = new LoadingScreen { Theme = Ui.CreateTheme() };
+            _menuLayer.AddChild(_loading);
+        }
+        _loading.SetStep(step, progress);
+    }
+
+    void CloseLoading()
+    {
+        if (_loading is not null && IsInstanceValid(_loading)) _loading.QueueFree();
+        _loading = null;
     }
 
     void HideMenu()
@@ -155,7 +180,7 @@ public partial class Main : Node
     {
         var peer = new ENetMultiplayerPeer();
         var err = peer.CreateClient(string.IsNullOrEmpty(ip) ? "127.0.0.1" : ip, MatchPort);
-        if (err != Error.Ok) { _menu?.SetStatus($"Falha ao conectar: {err}"); return; }
+        if (err != Error.Ok) { CloseLoading(); _menu?.SetStatus($"Falha ao conectar: {err}"); return; }
         Multiplayer.MultiplayerPeer = peer;
         _menu?.SetStatus("Conectando…");
         Multiplayer.ConnectedToServer += OnConnected;
@@ -174,6 +199,7 @@ public partial class Main : Node
     {
         Multiplayer.ConnectionFailed -= OnConnectionFailed;
         Multiplayer.MultiplayerPeer = null;
+        CloseLoading();
         _menu?.SetStatus("Não foi possível conectar ao servidor.");
     }
 
@@ -194,7 +220,12 @@ public partial class Main : Node
     void StartClient()
     {
         HideMenu();
-        _client = new ClientGame(_net) { OnLeave = () => LeaveMatch(""), OnDisconnected = reason => LeaveMatch(reason) };
+        _client = new ClientGame(_net)
+        {
+            OnLeave = () => LeaveMatch(""), OnDisconnected = reason => LeaveMatch(reason),
+            OnLoadStep = (step, p) => { if (_loading is not null && IsInstanceValid(_loading)) _loading.SetStep(step, p); },
+            OnLoaded = () => { if (_loading is not null && IsInstanceValid(_loading)) _loading.Finish(); _loading = null; },
+        };
         AddChild(_client);
         _net.Client = _client;
     }
@@ -211,6 +242,7 @@ public partial class Main : Node
         _server?.QueueFree();
         _client = null;
         _server = null;
+        CloseLoading();
         ShowMenu(reason);
     }
 
@@ -259,6 +291,12 @@ public partial class Main : Node
         GetViewport().GetTexture().GetImage().SavePng(Path.Combine(dir, "09_second_player.png"));
         Log("DONE");
         Quit();
+    }
+
+    async Task AutoTestSafe()
+    {
+        try { await AutoTest(); }
+        catch (Exception e) { GD.Print("[autotest] FAIL exception: " + e); Quit(); }
     }
 
     async Task AutoTest()
@@ -377,6 +415,159 @@ public partial class Main : Node
                 cq.Me.SetPose(Ashkarrow.Player.LocalPlayer.Stance.Stand);
                 await Wait(1.0);
             }
+            Log("DONE");
+            Quit();
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "novidades")
+        {
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            void Put(Vector3 at, float yaw)
+            {
+                var p = new Vector3(at.X, w.Height(at.X, at.Z) + 1.2f, at.Z);
+                cq.DebugServerTeleport?.Invoke(p);
+                me.Teleport(p);
+                me.Rotation = new Vector3(0, yaw, 0);
+            }
+            if (me.ThirdPerson) me.ToggleView();
+            var only = OS.GetEnvironment("ASH_SKIP");
+            // 1. Themed shops: outside and just inside the door.
+            if (!only.Contains("lojas"))
+                foreach (var shopName in new[] { "BARBEARIA", "FARMÁCIA", "MERCADO", "DELEGACIA DE POLÍCIA", "BAR", "PADARIA", "AÇOUGUE", "OFICINA", "HOSPITAL", "MERCEARIA" })
+                {
+                    var hit = w.Landmarks.FindIndex(l => l.Text == shopName);
+                    if (hit < 0) { Log($"shop {shopName}: not found"); continue; }
+                    var (_, pos, facing) = w.Landmarks[hit];
+                    var flat = new Vector3(facing.X, 0, facing.Z).Normalized();
+                    var yaw = Mathf.Atan2(flat.X, flat.Z);
+                    var tag = shopName.Split(' ')[0].ToLowerInvariant();
+                    Put(pos + flat * 16, yaw);
+                    me.LookDown(-0.08f);
+                    await Wait(3.0);
+                    Shot($"nv_loja_{tag}_fora.png");
+                    Put(pos - flat * 1.2f, yaw);
+                    me.LookDown(0.12f);
+                    await Wait(2.0);
+                    Shot($"nv_loja_{tag}_dentro.png");
+                }
+            // 2. Ground items from the starter kit and the worn backpack, in third person.
+            var start = me.GlobalPosition;
+            Put(new Vector3(start.X + 3, 0, start.Z + 3), 0);
+            await Wait(2.0);
+            Log("inventory: " + cq.DebugInventoryList());
+            foreach (var d in new[] { "ammo_9mm", "food_beans", "drink_water" }) { cq.DebugDrop(d); await Wait(0.4); }
+            await Wait(1.0);
+            me.LookDown(0.75f);
+            await Wait(0.8);
+            Shot("nv_itens_chao.png");
+            Log("nearby: " + cq.DebugNearby());
+            for (var i = 0; i < 3; i++) { cq.DebugPickUpNearest(false); await Wait(0.6); }
+            Log("after pickup: " + cq.DebugInventoryList());
+            // Loot in a house: whatever lies nearest.
+            if (cq.DebugGoToLoot())
+            {
+                await Wait(2.0);
+                me.LookDown(0.55f);
+                await Wait(0.6);
+                Shot("nv_loot_casa.png");
+            }
+            // 3. Eating and drinking: mid-animation shots in first person.
+            Put(new Vector3(start.X + 3, 0, start.Z + 3), 0);
+            await Wait(1.5);
+            me.LookDown(0);
+            Log("use water: " + cq.DebugUse("drink_water"));
+            await Wait(0.9);
+            Shot("nv_beber_a.png");
+            await Wait(0.8);
+            Shot("nv_beber_b.png");
+            await Wait(2.5);
+            Log("use beans: " + cq.DebugUse("food_beans"));
+            me.ToggleView();
+            await Wait(1.4);
+            Shot("nv_comer_3p.png");
+            await Wait(3.0);
+            Log("after eating: " + cq.DebugInventoryList());
+            // 4. Knife swings in third and first person.
+            Log("knife: " + cq.DebugEquip("melee_knife"));
+            await Wait(1.5);
+            me.Swing();
+            await Wait(0.05);
+            await Wait(0.17);
+            Shot("nv_faca_3p_a.png");
+            await Wait(0.15);
+            Shot("nv_faca_3p_b.png");
+            me.ToggleView();
+            await Wait(1.2);
+            me.Swing();
+            await Wait(0.05);
+            await Wait(0.12);
+            Shot("nv_faca_fp_a.png");
+            await Wait(0.15);
+            Shot("nv_faca_fp_b.png");
+            // 5. Backpack on the back: wear one from a loot spot if the server can find it.
+            var bag = await _server!.DebugFindLoot("mil_backpack", 6000);
+            if (bag is { } b)
+            {
+                cq.DebugGoToLoot(b.Pos);
+                await Wait(2.0);
+                me.LookDown(0.6f);
+                await Wait(0.5);
+                Shot("nv_mochila_chao.png");
+                for (var i = 0; i < 4; i++) { cq.DebugPickUpNearest(false); await Wait(0.7); }
+                cq.DebugWear("mil_backpack", true);
+                await Wait(1.5);
+                Log("worn: " + _server.DebugWorn(1));
+                me.ToggleView();
+                me.Rotation = new Vector3(0, me.Rotation.Y + Mathf.Pi, 0);
+                me.DebugCameraYaw(Mathf.Pi);
+                me.LookDown(0.1f);
+                await Wait(1.2);
+                Shot("nv_mochila_costas.png");
+                me.DebugCameraYaw(0);
+                me.ToggleView();
+            }
+            else Log("no backpack loot found");
+            // 6. Town edge and the forest.
+            var town = w.Landmarks.Find(l => l.Text == "MERCADO");
+            Put(town.Pos + new Vector3(90, 0, 70), Mathf.Atan2(90, 70));
+            me.LookDown(-0.02f);
+            await Wait(3.0);
+            Shot("nv_borda_cidade.png");
+            Log("perf city edge: " + cq.DebugSummary());
+            Put(new Vector3(-1200, 0, -1500), 0.7f);
+            me.LookDown(-0.05f);
+            await Wait(4.0);
+            Shot("nv_floresta.png");
+            Log("perf forest: " + cq.DebugSummary());
+            // 7. Chat: a normal player is refused, the owner can announce, fly and teleport.
+            cq.DebugChat("/nc");
+            await Wait(0.6);
+            Log("as player: " + _server.DebugAdminState(1) + " " + cq.DebugHudText());
+            _server.DebugSetRole(1, "Owner");
+            cq.DebugChat("/aviso Servidor reinicia em 10 minutos, guardem o loot!");
+            await Wait(0.8);
+            Shot("nv_aviso.png");
+            cq.DebugChat("nc");
+            await Wait(0.8);
+            Log("noclip on: " + _server.DebugAdminState(1) + " local=" + me.Noclip);
+            var before = me.GlobalPosition;
+            Input.ActionPress("move_forward");
+            Input.ActionPress("sprint");
+            await Wait(1.5);
+            Input.ActionRelease("move_forward");
+            Input.ActionRelease("sprint");
+            Log($"flew {before.DistanceTo(me.GlobalPosition):0.0} m in 1.5 s, server {_server.DebugAdminState(1)}");
+            cq.MapScreen.DebugRightClick(new Vector2(300, -200), false);
+            cq.DebugChat("tp");
+            await Wait(1.5);
+            Log($"tp to marker: me=({me.GlobalPosition.X:0},{me.GlobalPosition.Z:0}) server {_server.DebugAdminState(1)}");
+            cq.DebugChat("/nc");
+            await Wait(0.8);
+            Log("noclip off: " + _server.DebugAdminState(1) + " local=" + me.Noclip);
+            Log("chat: " + cq.DebugHudText());
+            Shot("nv_chat.png");
             Log("DONE");
             Quit();
             return;

@@ -151,6 +151,12 @@ public partial class GameNet : Node
     public void ChatMessage(string from, string text) => Client?.OnChat(from, text);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void ConsumeStart(string def, float seconds) => Client?.OnConsumeStart(def, seconds);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Announcement(string from, string text) => Client?.OnAnnouncement(from, text);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void TraderData(string json) => Client?.OnTraderData(json);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]

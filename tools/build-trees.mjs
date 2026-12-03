@@ -15,7 +15,7 @@ const raw = join(root, "local", "asset-cache", "raw");
 const out = join(root, "game", "assets", "generated", "trees");
 
 const sources = [
-  { id: "fir_tree_01", twig: "twig", trunk: /trunk/, drop: [], lods: [{ keep: 0.075, scale: 2.6, segments: 12, keepBranches: true }, { keep: 0.013, scale: 8.5, segments: 6, keepBranches: false }, { keep: 0.0012, scale: 22, segments: 5, keepBranches: false }] },
+  { id: "fir_tree_01", twig: "twig", trunk: /trunk/, drop: [], lods: [{ keep: 0.11, scale: 2.15, segments: 14, keepBranches: true }, { keep: 0.036, scale: 4.9, segments: 8, keepBranches: false, tilt: 0.75 }, { keep: 0.0032, scale: 12.5, segments: 6, keepBranches: false, tilt: 0.9 }] },
   { id: "fir_sapling", twig: "twigs", trunk: null, drop: [], lods: [{ keep: 0.08, scale: 1.8, segments: 0, keepBranches: true }, { keep: 0.02, scale: 3.2, segments: 0, keepBranches: true }] },
 ];
 
@@ -42,7 +42,7 @@ function hash(n) {
 }
 
 /** Builds a primitive from a subset of triangles of a source primitive, optionally transforming positions per island. */
-function extract(g, bin, prim, { keepIsland = null, scale = 1 } = {}) {
+function extract(g, bin, prim, { keepIsland = null, scale = 1, tilt = 0 } = {}) {
   const idx = reader(g, bin, prim.indices);
   const pos = reader(g, bin, prim.attributes.POSITION);
   const nrm = reader(g, bin, prim.attributes.NORMAL);
@@ -80,13 +80,32 @@ function extract(g, bin, prim, { keepIsland = null, scale = 1 } = {}) {
       if (remap[v] < 0) {
         remap[v] = P.length / 3;
         let x = pos.get(v, 0), y = pos.get(v, 1), z = pos.get(v, 2);
-        if (island && scale !== 1) {
-          const c = centre.get(island(v));
+        let nx = nrm.get(v, 0), ny = nrm.get(v, 1), nz = nrm.get(v, 2);
+        if (island && (scale !== 1 || tilt > 0)) {
+          const root = island(v);
+          const c = centre.get(root);
           const cx = c[0] / c[3], cy = c[1] / c[3], cz = c[2] / c[3];
           x = cx + (x - cx) * scale; y = cy + (y - cy) * scale; z = cz + (z - cz) * scale;
+          if (tilt > 0) {
+            // Needle cards are nearly horizontal and vanish edge-on from the ground at a distance: tip each card
+            // about the horizontal axis across its branch by its own random angle so the crown reads as a volume.
+            const rl = Math.hypot(cx, cz) || 1;
+            const ax = -cz / rl, az = cx / rl;   // tangent around the trunk (unit, horizontal)
+            const ang = (hash(root * 7 + 3) * 2 - 1) * tilt;
+            const co = Math.cos(ang), si = Math.sin(ang);
+            const rot = (px, py, pz) => {
+              // Rodrigues about (ax, 0, az)
+              const d = ax * px + az * pz;
+              const cxp = 0 * pz - az * py, cyp = az * px - ax * pz, czp = ax * py - 0 * px;
+              return [px * co + cxp * si + ax * d * (1 - co), py * co + cyp * si, pz * co + czp * si + az * d * (1 - co)];
+            };
+            const [rx, ry, rz] = rot(x - cx, y - cy, z - cz);
+            x = cx + rx; y = cy + ry; z = cz + rz;
+            [nx, ny, nz] = rot(nx, ny, nz);
+          }
         }
         P.push(x, y, z);
-        N.push(nrm.get(v, 0), nrm.get(v, 1), nrm.get(v, 2));
+        N.push(nx, ny, nz);
         U.push(uv.get(v, 0), uv.get(v, 1));
       }
       I.push(remap[v]);
@@ -202,7 +221,7 @@ for (const s of sources) {
       const prims = [];
       for (const prim of g.meshes[node.mesh].primitives) {
         const mat = g.materials[prim.material].name;
-        if (mat.endsWith(s.twig)) prims.push(extract(g, bin, prim, { keepIsland: (r) => hash(r) < lod.keep, scale: lod.scale }));
+        if (mat.endsWith(s.twig)) prims.push(extract(g, bin, prim, { keepIsland: (r) => hash(r) < lod.keep, scale: lod.scale, tilt: lod.tilt ?? 0 }));
         else if (s.trunk && s.trunk.test(mat)) { if (lod.segments > 0) prims.push(cylinder(g, bin, prim, lod.segments)); }
         else if (lod.keepBranches) prims.push(extract(g, bin, prim));
       }

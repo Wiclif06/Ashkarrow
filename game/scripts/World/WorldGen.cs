@@ -135,7 +135,14 @@ public class WorldGen
         Road(SafeZoneSpec.X, SafeZoneSpec.Z, -100, 150);    // Zona Segura → Posto Rota 9
 
         foreach (var r in Regions)
-            if (r.Name != "Zona Contaminada" && r.Name != FavelaSpec.Name) _flats.Add((new Vector2(r.Center.X, r.Center.Z), r.Radius, RawHeight(r.Center.X, r.Center.Z)));
+            if (r.Name != "Zona Contaminada" && r.Name != FavelaSpec.Name)
+            {
+                // Towns: the streets run past the town circle (to R + half a block + the street), so keep the ground
+                // perfectly flat out to there; otherwise the street slabs stand above the grass at the edges.
+                var town = Array.Find(Towns, t => t.Name == r.Name);
+                var radius = town is null ? r.Radius : (r.Radius + TownGrid / 2 + Street + 4) / 0.9f;
+                _flats.Add((new Vector2(r.Center.X, r.Center.Z), radius, RawHeight(r.Center.X, r.Center.Z)));
+            }
     }
 
     public record TownSpec(string Name, float X, float Z, float R, int Tier, bool City);
@@ -1084,7 +1091,6 @@ public class WorldGen
         var slope = Mathf.Sqrt(d / 2 * (d / 2) + rise * rise) + eave;
         foreach (var dir in new[] { 1f, -1f })
         {
-            if (ruined && dir < 0) continue;        // collapsed back slope
             var b = new Basis(Vector3.Right, dir * pitch);
             var down = new Vector3(0, -Mathf.Sin(pitch), dir * Mathf.Cos(pitch));
             var center = new Vector3(0, top + rise, 0) + down * (slope / 2) + Vector3.Up * thick / 2;
@@ -1112,7 +1118,7 @@ public class WorldGen
 
         // ---- Interior: a partition with a doorway splits the living room (front) from the bedroom (back); ceiling.
         var inner = Tex("plastered_wall", 2.4f, innerTint);
-        if (_visuals && !ruined)
+        if (_visuals)
         {
             // Painted plaster lining over the inside of the outer walls (so stone or brick stays outside), with the
             // same openings, and a skirting board along the floor.
@@ -1136,7 +1142,21 @@ public class WorldGen
         BoxT(X(-w / 2 + t + leftLen / 2, floor + rh / 2, zp), new Vector3(leftLen, rh, 0.12f), inner);
         BoxT(X(w / 2 - t - rightLen / 2, floor + rh / 2, zp), new Vector3(rightLen, rh, 0.12f), inner);
         BoxT(X(gx, floor + gapH + (rh - gapH) / 2, zp), new Vector3(gap, rh - gapH, 0.12f), inner);
-        if (!ruined) BoxT(X(0, floor + rh - 0.05f, 0), new Vector3(w - 2 * t, 0.1f, d - 2 * t), inner);
+        BoxT(X(0, floor + rh - 0.05f, 0), new Vector3(w - 2 * t, 0.1f, d - 2 * t), inner);
+        if (twoStorey) BoxT(X(0, floor + h - 0.05f, 0), new Vector3(w - 2 * t, 0.1f, d - 2 * t), inner);   // upper ceiling
+        if (ruined && _visuals)
+        {
+            // Abandoned: rubble and fallen plaster on the floor, a plank leaning on the wall.
+            var rubble = Tex("brushed_concrete", 1.2f, new Color(0.55f, 0.52f, 0.48f));
+            for (var i = 0; i < 6; i++)
+            {
+                var s = vr.RandfRange(0.15f, 0.45f);
+                BoxT(new Transform3D(basis * new Basis(new Vector3(vr.Randf(), vr.Randf(), vr.Randf()).Normalized(), vr.RandfRange(0, 1.2f)),
+                    W(vr.RandfRange(-w / 2 + t + 0.6f, w / 2 - t - 0.6f), floor + 0.06f + s * 0.25f, vr.RandfRange(-d / 2 + t + 0.6f, d / 2 - t - 0.6f))),
+                    new Vector3(s, s * 0.5f, s * 0.8f), rubble, collide: false);
+            }
+            BoxT(new Transform3D(basis * new Basis(Vector3.Back, 0.35f), W(-w / 2 + t + 0.45f, floor + 1.1f, 0.4f)), new Vector3(0.06f, 2.3f, 0.22f), Planks, collide: false);
+        }
         if (_visuals && !ruined)
         {
             // Ceiling lamps: a short cord and a shade in each room.
@@ -1266,7 +1286,7 @@ public class WorldGen
         _beds = Set("old_bed_frame", "vintage_day_bed");
         _nightstands = Set("ClassicNightstand_01", "side_table_01");
         _cabinets = Set("drawer_cabinet", "painted_wooden_cabinet", "vintage_cabinet_01", "modern_wooden_cabinet");
-        _plant = AssetLib.Model(P("potted_plant_01"));
+        _plant = Fixtures.PottedPlant;   // the scanned plant is ~100k triangles: far too heavy for every house
         _picture = AssetLib.Model(P("hanging_picture_frame_01"));
         _desk = AssetLib.Model(P("metal_office_desk"));
         _steelShelf = AssetLib.Model(P("steel_frame_shelves_01"));
@@ -1276,8 +1296,14 @@ public class WorldGen
 
     /// <summary>Large flat-roofed building (apartments, hospital, police, factory, hangar).</summary>
     void Block(Vector3 pos, float w, float d, float h, float yaw, Material wall, Material roof, int tier, string categories, string region, int loot,
-        float windowEvery = 3.2f, bool shutters = false, Godot.RandomNumberGenerator? rng = null, string? sign = null, Color? signColor = null, bool balconies = false)
+        float windowEvery = 3.2f, bool shutters = false, Godot.RandomNumberGenerator? rng = null, string? sign = null, Color? signColor = null, bool balconies = false,
+        string? fit = null, bool downtown = false)
     {
+        // What the ground floor is: a themed shop (storefront, awning, fittings), a public building, an apartment
+        // lobby, or (default) a storeroom with steel shelving.
+        var theme = fit ?? sign ?? (downtown ? "LOBBY" : null);
+        var storefront = theme is not null && IsShop(theme);
+        if (storefront) shutters = false;
         var basis = new Basis(Vector3.Up, yaw);
         Vector3 W(float lx, float ly, float lz) => pos + basis * new Vector3(lx, ly, lz);
         Transform3D X(float lx, float ly, float lz) => new(basis, W(lx, ly, lz));
@@ -1306,7 +1332,7 @@ public class WorldGen
             for (var lx = -w / 2 + 1.6f; lx < w / 2 - 1.2f; lx += windowEvery, col++)
             {
                 // (The sign hangs between the ground-floor windows and the first-floor sills, clear of both.)
-                var frontWindow = !ground || Mathf.Abs(lx) > door / 2 + winW / 2 + 0.3f && !shutters;
+                var frontWindow = !ground || Mathf.Abs(lx) > door / 2 + winW / 2 + 0.3f && !shutters && !storefront;
                 if (frontWindow)
                 {
                     if (ground)
@@ -1363,6 +1389,15 @@ public class WorldGen
                 }
             }
         }
+        var displayW = Mathf.Min(4.2f, (w - door) / 2 - 1.1f);
+        if (storefront && displayW > 1.2f)
+            foreach (var sx in new[] { -1f, 1f })
+            {
+                // Shop windows: wide, low glazing with a dark frame so you see the shop from the street.
+                var cx = sx * (door / 2 + 0.55f + displayW / 2);
+                frontHoles.Add(new Hole(cx, displayW, f + 0.45f, f + 2.5f));
+                WindowFill(basis, pos, true, d / 2 - t / 2, cx, displayW, f + 0.45f, f + 2.5f, t, 1, Glass);
+            }
         OpenWall(basis, pos, true, d / 2 - t / 2, -w / 2, w / 2, f, h, t, frontHoles, wall);
         OpenWall(basis, pos, true, -d / 2 + t / 2, -w / 2, w / 2, f, h, t, backHoles, wall);
         OpenWall(basis, pos, false, -w / 2 + t / 2, -d / 2 + t, d / 2 - t, f, h, t, leftHoles, wall);
@@ -1392,34 +1427,308 @@ public class WorldGen
         AddDoor(new Transform3D(basis * new Basis(Vector3.Up, Mathf.Pi), W(door / 2, f, d / 2 - t / 2)), door / 2, doorH, 1);
         if (h > 4.2f) BoxT(X(0, f + 3.05f, 0), new Vector3(w - 2 * t, 0.12f, d - 2 * t), Tex("plastered_wall", 2.4f, new Color(0.88f, 0.86f, 0.82f)));
 
-        // Fittings: shelving along the back wall; desks, hospital beds or shop aisles depending on the building.
-        var ShelfDepth = _steelShelf is null ? 0.5f : _steelShelf.GetAabb().Size.Z * 2.1f / Mathf.Max(_steelShelf.GetAabb().Size.Y, 0.01f);
-        var kind = sign switch { "HOSPITAL" => 1, "MERCADO" or "ROUPAS" => 2, "POLÍCIA" or "PREFEITURA" or "BOMBEIROS" => 3, _ => 0 };
-        var back = -d / 2 + t;
-        if (_steelShelf is not null)
-            for (var lx = -w / 2 + 1.6f; lx < w / 2 - 1.6f; lx += 3.4f)
-                Furnish(_steelShelf, basis, pos, f, lx, back + ShelfDepth / 2 + 0.05f, 0, fitHeight: 2.1f);
-        if (kind == 3 && _desk is not null)
-            for (var lx = -w / 2 + 2.5f; lx < w / 2 - 2.5f; lx += 3.6f)
-                if (Mathf.Abs(lx) > 1.6f) Furnish(_desk, basis, pos, f, lx, -d / 8, Mathf.Pi);
-        if (kind == 1 && _beds.Length > 0)
-            for (var lz = -d / 2 + 2.6f; lz < d / 2 - 3f; lz += 2.6f)
-            {
-                var bed = _beds[0]!;
-                var half = bed.GetAabb().Size.Z / 2;
-                Furnish(bed, basis, pos, f, -w / 2 + t + half + 0.1f, lz, Mathf.Pi / 2);
-                Furnish(bed, basis, pos, f, w / 2 - t - half - 0.1f, lz, -Mathf.Pi / 2);
-            }
-        if (kind == 2 && _steelShelf is not null)
-            foreach (var lz in new[] { -d / 6, d / 10 })
-                for (var lx = -w / 2 + 3f; lx < w / 2 - 3f; lx += 2.1f)
-                    if (Mathf.Abs(lx) > 1.4f) Furnish(_steelShelf, basis, pos, f, lx, lz, 0, fitHeight: 2.1f);
+        var kind = theme switch { "HOSPITAL" => 1, _ => 0 };
+        Fitout(theme, basis, pos, f, w, d, t, h, door, displayW, signColor ?? new Color(0.3f, 0.3f, 0.3f));
         for (var i = 0; i < loot; i++)
         {
             var lx = (i % 2 == 0 ? -1 : 1) * (kind == 1 ? 1.6f : w / 2 - 1.0f);
             var lz = -d / 2 + 1.6f + (i / 2) * 2.4f;
             if (lz > d / 2 - 1.5f) lz = 0;
             AddLoot(W(lx, f + 0.05f, lz), tier, categories, region);
+        }
+    }
+
+    static readonly HashSet<string> ShopThemes = ["FARMÁCIA", "PADARIA", "BAR", "AÇOUGUE", "MERCEARIA", "LANCHONETE", "OFICINA", "PAPELARIA", "BARBEARIA",
+        "HOTEL", "BANCO", "LOJA", "CAFÉ", "MERCADO", "ROUPAS", "CONVENIÊNCIA"];
+    static bool IsShop(string theme) => ShopThemes.Contains(theme);
+
+    Material? _checker, _tiles, _greyTiles;
+    /// <summary>Black and white checkerboard floor (barber shop).</summary>
+    Material Checker => _checker ??= TileFloor(new Color(0.92f, 0.92f, 0.9f), new Color(0.08f, 0.08f, 0.09f), checker: true);
+    Material WhiteTiles => _tiles ??= TileFloor(new Color(0.88f, 0.88f, 0.86f), new Color(0.7f, 0.7f, 0.68f), checker: false);
+    Material GreyTiles => _greyTiles ??= TileFloor(new Color(0.55f, 0.56f, 0.57f), new Color(0.4f, 0.4f, 0.42f), checker: false);
+
+    static Material TileFloor(Color a, Color b, bool checker)
+    {
+        const int n = 128;
+        var img = Image.CreateEmpty(n, n, false, Image.Format.Rgb8);
+        for (var y = 0; y < n; y++)
+            for (var x = 0; x < n; x++)
+            {
+                var tile = (x / 64 + y / 64) % 2 == 0;
+                var grout = x % 64 < 2 || y % 64 < 2;
+                var c = grout ? b.Darkened(0.25f) : checker ? (tile ? a : b) : a.Lerp(b, ((x * 7 + y * 13) % 17) / 60f);
+                img.SetPixel(x, y, c);
+            }
+        img.GenerateMipmaps();
+        return new StandardMaterial3D
+        {
+            AlbedoTexture = ImageTexture.CreateFromImage(img), Roughness = 0.25f, Uv1Triplanar = true, Uv1WorldTriplanar = true,
+            Uv1Scale = new Vector3(1.6f, 1.6f, 1.6f), TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
+        };
+    }
+
+    /// <summary>
+    /// Ground-floor fit-out by theme: floor finish, fittings that say what the place is (barber chairs and mirrors,
+    /// pharmacy counter and shelves, supermarket aisles and fridges, bakery and butcher displays, bar counters,
+    /// police desks and a holding cell...) and the matching street front (awning, barber pole, green cross, flags).
+    /// Fittings use a position-seeded generator, so server and clients place identical colliders.
+    /// </summary>
+    void Fitout(string? theme, Basis basis, Vector3 pos, float f, float w, float d, float t, float h, float door, float displayW, Color accent)
+    {
+        var vr = VisualRng(pos + new Vector3(0.37f, 0, 0.11f));
+        var xl = -w / 2 + t; var xr = w / 2 - t; var zb = -d / 2 + t; var zf = d / 2 - t;
+        void Fx(Mesh? m, float lx, float lz, float yaw = 0, bool collide = true) => Furnish(m, basis, pos, f, lx, lz, yaw, collide);
+        void Floor(Material m) { if (_visuals) BoxT(new Transform3D(basis, pos + basis * new Vector3(0, f + 0.006f, 0)), new Vector3(w - 2 * t, 0.012f, d - 2 * t), m, collide: false); }
+        void Front(Mesh m, float lx, float ly, float lz = 0.02f) { if (_visuals) Instance(m, new Transform3D(basis, pos + basis * new Vector3(lx, f + ly, d / 2 + lz)), 160); }
+        void Awn(Color a, Color b)
+        {
+            if (displayW <= 1.2f) return;
+            foreach (var sx in new[] { -1f, 1f })
+                Front(Fixtures.Awning(displayW + 0.4f, a, b), sx * (door / 2 + 0.55f + displayW / 2), 2.95f, 0.05f);
+        }
+        void Tables(Color chair, float from, float to)
+        {
+            for (var lx = xl + 1.5f; lx < xr - 1.3f; lx += 2.7f)
+                for (var lz = from; lz < to; lz += 2.6f)
+                    if (Mathf.Abs(lx) > 1.7f) Fx(Fixtures.CafeSet(chair), lx, lz);
+        }
+        void Plants() { Fx(Fixtures.PottedPlant, xl + 0.45f, zf - 0.45f, 0, false); Fx(Fixtures.PottedPlant, xr - 0.45f, zf - 0.45f, 0, false); }
+        var wood = Tex("brown_planks_05", 1.6f, new Color(0.8f, 0.7f, 0.6f));
+        switch (theme)
+        {
+            case "BARBEARIA":
+            {
+                Floor(Checker);
+                var n = Mathf.Clamp((int)((w - 2.6f) / 1.9f), 1, 4);
+                for (var i = 0; i < n; i++)
+                {
+                    var lx = -(n - 1) * 0.95f + i * 1.9f;
+                    Fx(Fixtures.BarberStation, lx, zb + 0.2f, 0);
+                    Fx(Fixtures.BarberChair, lx, zb + 1.25f, Mathf.Pi);
+                }
+                Fx(Fixtures.Bench(new Color(0.15f, 0.15f, 0.16f)), xl + 1.1f, zf - 0.6f, Mathf.Pi);
+                foreach (var sx in new[] { -1f, 1f })
+                    for (var lz = zb + 1.6f; lz < zf - 2.0f; lz += 2.05f)
+                        Fx(Fixtures.WallShelf(new Color(0.25f, 0.16f, 0.1f), true, (int)(lz * 7 + sx)), sx * (w / 2 - t - 0.25f), lz, -sx * Mathf.Pi / 2);
+                for (var lx = -w / 4; lx <= w / 4 + 0.01f; lx += w / 2)
+                    Fx(Fixtures.Sofa(new Color(0.12f, 0.12f, 0.13f)), lx, (zb + zf) / 2 + 1.2f, Mathf.Pi);
+                Fx(Fixtures.PottedPlant, xr - 0.4f, zf - 0.4f, 0, false);
+                Fx(Fixtures.PottedPlant, xl + 0.4f, zb + 2.0f, 0, false);
+                Front(Fixtures.BarberPole, door / 2 + 0.45f, 1.0f, 0.18f);
+                Front(Fixtures.BarberPole, -door / 2 - 0.45f, 1.0f, 0.18f);
+                break;
+            }
+            case "FARMÁCIA":
+            {
+                Floor(WhiteTiles);
+                for (var lx = xl + 1.1f; lx < xr - 1.0f; lx += 2.05f) Fx(Fixtures.WallShelf(new Color(0.85f, 0.86f, 0.88f), false, (int)(lx * 3)), lx, zb + 0.25f);
+                Fx(Fixtures.Counter(Mathf.Min(5f, w - 4f), new Color(0.15f, 0.55f, 0.3f)), 0, zb + 1.9f, Mathf.Pi);
+                foreach (var sx in new[] { -1f, 1f })
+                    for (var lz = zb + 3.4f; lz < zf - 1.6f; lz += 2.05f)
+                        Fx(Fixtures.WallShelf(new Color(0.85f, 0.86f, 0.88f), false, (int)(lz * 5 + sx)), sx * (w / 2 - t - 0.25f), lz, -sx * Mathf.Pi / 2);
+                for (var lx = -w / 4; lx <= w / 4 + 0.01f; lx += w / 2)
+                    if (d > 10) Fx(Fixtures.Gondola(17 + (int)lx), lx, (zb + zf) / 2 + 1.0f, Mathf.Pi / 2);
+                Plants();
+                Front(Fixtures.PharmacyCross, door / 2 + 0.6f, 3.1f, 0.0f);
+                break;
+            }
+            case "MERCADO" or "MERCEARIA" or "CONVENIÊNCIA":
+            {
+                Floor(WhiteTiles);
+                for (var lx = xl + 1.05f; lx < xr - 1.0f; lx += 2.05f) Fx(Fixtures.Fridge((int)(lx * 7)), lx, zb + 0.42f);
+                var aisleEnd = zf - 3.2f;
+                var gi = 0;
+                for (var lx = xl + 2.0f; lx < xr - 1.6f; lx += 2.3f, gi++)
+                    for (var lz = zb + 2.4f; lz + 1.2f < aisleEnd; lz += 2.7f)
+                        if (Mathf.Abs(lx) > 1.4f) Fx(Fixtures.Gondola(gi * 3 + (int)lz), lx, lz + 1.2f, Mathf.Pi / 2);
+                foreach (var sx in new[] { -1f, 1f })
+                    if (w > 10) Fx(Fixtures.Checkout, sx * (door / 2 + 2.2f), zf - 2.0f, sx > 0 ? 0 : Mathf.Pi);
+                for (var i = 0; i < 3; i++) Fx(Fixtures.Cart, xr - 0.6f - i * 0.08f, zf - 1.2f - i * 0.5f, 0.05f * i, false);
+                Awn(accent, new Color(0.92f, 0.92f, 0.88f));
+                break;
+            }
+            case "PADARIA" or "CAFÉ" or "LANCHONETE":
+            {
+                Floor(theme == "PADARIA" ? WhiteTiles : wood);
+                Fx(Fixtures.BreadRack, -w / 4, zb + 0.25f);
+                Fx(Fixtures.BackBar(Mathf.Min(3.5f, w / 2 - 1.5f)), w / 4, zb + 0.25f);
+                Fx(Fixtures.DisplayCounter(false), -w / 4, zb + 1.8f, Mathf.Pi);
+                if (theme != "PADARIA") Fx(Fixtures.Bar(Mathf.Min(3.5f, w / 2 - 1.5f)), w / 4, zb + 1.7f, Mathf.Pi);
+                var chair = theme == "CAFÉ" ? new Color(0.1f, 0.1f, 0.1f) : new Color(0.75f, 0.12f, 0.1f);
+                Tables(chair, zb + 3.6f, zf - 0.9f);
+                Plants();
+                if (theme == "LANCHONETE")
+                    for (var lx = w / 4 - 1.2f; lx <= w / 4 + 1.21f; lx += 0.8f) Fx(Fixtures.Stool, lx, zb + 2.4f, 0, false);
+                Awn(theme == "PADARIA" ? new Color(0.55f, 0.32f, 0.15f) : accent, new Color(0.93f, 0.88f, 0.75f));
+                break;
+            }
+            case "AÇOUGUE":
+            {
+                Floor(WhiteTiles);
+                Fx(Fixtures.DisplayCounter(true), -1.2f, zb + 1.9f, Mathf.Pi);
+                if (w > 9) Fx(Fixtures.DisplayCounter(true), 1.2f, zb + 1.9f, Mathf.Pi);
+                Fx(Fixtures.MeatHooks, 0, zb + 0.5f, 0, false);
+                Fx(Fixtures.Fridge(41), xr - 1.1f, zf - 1.2f, -(Mathf.Pi / 2));
+                Awn(new Color(0.75f, 0.1f, 0.1f), new Color(0.95f, 0.95f, 0.92f));
+                break;
+            }
+            case "BAR":
+            {
+                Floor(wood);
+                var bw = Mathf.Min(6f, w - 4f);
+                Fx(Fixtures.BackBar(bw), 0, zb + 0.25f);
+                Fx(Fixtures.Bar(bw), 0, zb + 1.7f, Mathf.Pi);
+                for (var lx = -bw / 2 + 0.4f; lx <= bw / 2 - 0.3f; lx += 0.75f) Fx(Fixtures.Stool, lx, zb + 2.45f, 0, false);
+                Tables(new Color(0.3f, 0.18f, 0.1f), zb + 3.8f, zf - 0.9f);
+                if (_visuals) Instance(Fixtures.NeonRim(Mathf.Min(w - 1, "BAR".Length * 0.62f + 1.9f), new Color(1f, 0.2f, 0.6f)),
+                    new Transform3D(basis, pos + basis * new Vector3(0, f + 3.22f, d / 2 + 0.27f)), 160);
+                break;
+            }
+            case "OFICINA":
+            {
+                Floor(GreyTiles);
+                Fx(Fixtures.WorkBench, -w / 4, zb + 0.4f);
+                if (w > 10) Fx(Fixtures.WorkBench, w / 4, zb + 0.4f);
+                Fx(Fixtures.Tyres, xl + 0.5f, zf - 0.8f);
+                Fx(Fixtures.Tyres, xl + 0.5f, zf - 1.5f);
+                Fx(Fixtures.Lockers, xr - 0.3f, 0, -(Mathf.Pi / 2));
+                Fx(Fixtures.WorkBench, xl + 0.4f, 0, Mathf.Pi / 2);
+                Fx(Fixtures.Tyres, w / 4, (zb + zf) / 2 + 1.5f);
+                Fx(Fixtures.Tyres, w / 4 + 0.8f, (zb + zf) / 2 + 1.5f);
+                foreach (var sx in new[] { -1f, 1f })
+                    Fx(Fixtures.WallShelf(new Color(0.3f, 0.32f, 0.35f), false, 23 + (int)sx), sx * (w / 2 - t - 0.25f), zf - 3.0f, -sx * Mathf.Pi / 2);
+                break;
+            }
+            case "PAPELARIA":
+            {
+                Floor(wood);
+                for (var lx = xl + 1.1f; lx < xr - 1.0f; lx += 2.05f) Fx(Fixtures.WallShelf(new Color(0.55f, 0.4f, 0.25f), false, (int)(lx * 11)), lx, zb + 0.25f);
+                Fx(Fixtures.Counter(3f, new Color(0.45f, 0.3f, 0.2f)), xr - 2f, zf - 1.6f, -(Mathf.Pi / 2));
+                Fx(Fixtures.Gondola(9), -1.8f, 0.2f, Mathf.Pi / 2);
+                Awn(accent, new Color(0.92f, 0.92f, 0.88f));
+                break;
+            }
+            case "LOJA" or "ROUPAS":
+            {
+                Floor(wood);
+                var ri = 0;
+                for (var lx = xl + 1.4f; lx < xr - 1.2f; lx += 2.4f, ri++)
+                    for (var lz = zb + 1.4f; lz < zf - 2.4f; lz += 2.2f)
+                        if (Mathf.Abs(lx) > 1.5f) Fx(Fixtures.ClothesRack(ri * 5 + (int)lz), lx, lz, 0, false);
+                Fx(Fixtures.Counter(3f, new Color(0.15f, 0.15f, 0.16f)), 0, zb + 0.9f, Mathf.Pi);
+                foreach (var sx in new[] { -1f, 1f })
+                    Fx(Fixtures.Mannequin(vr.RandiRange(0, 8)), sx * (door / 2 + 0.55f + displayW / 2), zf - 0.6f, Mathf.Pi, false);
+                Awn(accent, new Color(0.12f, 0.12f, 0.12f));
+                break;
+            }
+            case "HOTEL":
+            {
+                Floor(wood);
+                Fx(Fixtures.Counter(4f, new Color(0.35f, 0.2f, 0.12f)), 0, zb + 1.5f, Mathf.Pi);
+                Fx(Fixtures.Sofa(new Color(0.45f, 0.12f, 0.1f)), xl + 1.2f, 0, (Mathf.Pi / 2));
+                Fx(Fixtures.Sofa(new Color(0.45f, 0.12f, 0.1f)), xr - 1.2f, 0, -(Mathf.Pi / 2));
+                Fx(Fixtures.PottedPlant, xl + 0.4f, zf - 0.4f, 0, false);
+                Fx(Fixtures.PottedPlant, xr - 0.4f, zf - 0.4f, 0, false);
+                break;
+            }
+            case "BANCO":
+            {
+                Floor(GreyTiles);
+                Fx(Fixtures.Counter(Mathf.Min(8f, w - 3f), new Color(0.15f, 0.25f, 0.45f), glassScreen: true), 0, zb + 2.0f, Mathf.Pi);
+                Fx(Fixtures.Atm, xl + 0.45f, zf - 1.4f, (Mathf.Pi / 2));
+                Fx(Fixtures.Atm, xl + 0.45f, zf - 2.3f, (Mathf.Pi / 2));
+                Fx(Fixtures.Bench(new Color(0.2f, 0.25f, 0.35f)), xr - 0.6f, 0.5f, -(Mathf.Pi / 2));
+                for (var lx = xl + 0.5f; lx < xr; lx += 2.0f) Fx(Fixtures.FilingCabinet, lx, zb + 0.35f);
+                break;
+            }
+            case "POLÍCIA":
+            {
+                Floor(GreyTiles);
+                Fx(Fixtures.Counter(4.5f, new Color(0.12f, 0.2f, 0.45f), glassScreen: true), 0, zf - 3.2f, 0);
+                for (var lx = xl + 2.5f; lx < xr - 5f; lx += 3.4f)
+                    for (var lz = zb + 1.8f; lz < zf - 5.5f; lz += 2.8f)
+                        Fx(Fixtures.OfficeDesk, lx, lz, Mathf.Pi);
+                // Holding cell in the back-right corner: bars across, a bunk inside.
+                var cellX = xr - 1.6f;
+                Fx(Fixtures.CellBars, cellX, zb + 3.2f);
+                Fx(Fixtures.CellBars, cellX - 1.55f, zb + 1.6f, (Mathf.Pi / 2));
+                Fx(Fixtures.Bench(new Color(0.35f, 0.35f, 0.36f)), xr - 0.35f, zb + 1.6f, -(Mathf.Pi / 2));
+                Fx(Fixtures.Lockers, xl + 0.3f, zf - 1.6f, (Mathf.Pi / 2));
+                for (var lz = zb + 0.5f; lz < zb + 3.5f; lz += 0.55f) Fx(Fixtures.FilingCabinet, xl + 0.35f, lz, (Mathf.Pi / 2));
+                if (_visuals)
+                {
+                    // Blue band along the facade, a blue lamp by the door and two flag poles out front.
+                    var blue = Flat(new Color(0.08f, 0.18f, 0.45f), 0.4f);
+                    BoxT(new Transform3D(basis, pos + basis * new Vector3(0, f + 0.25f, d / 2 + 0.03f)), new Vector3(w, 0.5f, 0.04f), blue, collide: false);
+                    BoxT(new Transform3D(basis, pos + basis * new Vector3(0, f + h - 0.35f, d / 2 + 0.03f)), new Vector3(w, 0.3f, 0.04f), blue, collide: false);
+                    Front(Fixtures.PoliceLamp, door / 2 + 0.6f, 2.3f, 0.0f);
+                    Front(Fixtures.PoliceLamp, -door / 2 - 0.6f, 2.3f, 0.0f);
+                    foreach (var sx in new[] { -1f, 1f }) Instance(Fixtures.FlagPole, new Transform3D(basis, pos + basis * new Vector3(sx * (w / 2 - 2f), f - 0.35f, d / 2 + 3.5f)), 260);
+                }
+                break;
+            }
+            case "PREFEITURA" or "BOMBEIROS":
+            {
+                Floor(theme == "PREFEITURA" ? WhiteTiles : GreyTiles);
+                Fx(Fixtures.Counter(4f, theme == "PREFEITURA" ? new Color(0.35f, 0.25f, 0.15f) : new Color(0.6f, 0.1f, 0.08f)), 0, zf - 3.2f, 0);
+                for (var lx = xl + 2.5f; lx < xr - 2f; lx += 3.4f)
+                    for (var lz = zb + 1.8f; lz < zf - 5.5f; lz += 2.8f)
+                        if (Mathf.Abs(lx) > 1.6f) Fx(Fixtures.OfficeDesk, lx, lz, Mathf.Pi);
+                if (theme == "BOMBEIROS")
+                {
+                    Fx(Fixtures.Lockers, xl + 0.3f, 0, (Mathf.Pi / 2));
+                    Fx(Fixtures.Lockers, xr - 0.3f, 0, -(Mathf.Pi / 2));
+                }
+                for (var lx = xl + 0.5f; lx < xr; lx += 1.2f) Fx(Fixtures.FilingCabinet, lx, zb + 0.35f);
+                if (_visuals && theme == "PREFEITURA")
+                    foreach (var sx in new[] { -1f, 1f }) Instance(Fixtures.FlagPole, new Transform3D(basis, pos + basis * new Vector3(sx * (w / 2 - 2f), f - 0.35f, d / 2 + 3.5f)), 260);
+                break;
+            }
+            case "HOSPITAL":
+            {
+                Floor(WhiteTiles);
+                if (_beds.Length > 0)
+                    for (var lz = -d / 2 + 2.6f; lz < d / 2 - 3f; lz += 2.6f)
+                    {
+                        var bed = _beds[0]!;
+                        var half = bed.GetAabb().Size.Z / 2;
+                        Furnish(bed, basis, pos, f, -w / 2 + t + half + 0.1f, lz, Mathf.Pi / 2);
+                        Furnish(bed, basis, pos, f, w / 2 - t - half - 0.1f, lz, -Mathf.Pi / 2);
+                        Fx(Fixtures.BedCurtain, -w / 2 + t + 1.2f, lz, Mathf.Pi / 2, false);
+                        Fx(Fixtures.BedCurtain, w / 2 - t - 1.2f, lz, -Mathf.Pi / 2, false);
+                    }
+                Fx(Fixtures.Counter(3.5f, new Color(0.85f, 0.85f, 0.88f)), 0, zf - 3f, 0);
+                break;
+            }
+            case "IGREJA":
+            {
+                Floor(wood);
+                for (var lz = zb + 4f; lz < zf - 2f; lz += 1.3f)
+                    foreach (var sx in new[] { -1f, 1f })
+                        Fx(Fixtures.Bench(new Color(0.32f, 0.2f, 0.12f)), sx * 2.6f, lz, Mathf.Pi);
+                Fx(Fixtures.Counter(2.4f, new Color(0.9f, 0.88f, 0.82f)), 0, zb + 1.6f, Mathf.Pi);
+                break;
+            }
+            case "LOBBY":
+            {
+                // Apartment entrance hall: stairs up at the back, mailboxes, a plant and a bench.
+                Floor(GreyTiles);
+                Fx(Fixtures.Stairs, xl + 1.0f, zb + 4.3f);
+                Fx(Fixtures.Mailboxes, xr - 0.2f, 0, -(Mathf.Pi / 2), false);
+                Fx(Fixtures.Bench(new Color(0.3f, 0.3f, 0.32f)), xr - 0.4f, zf - 2.2f, -(Mathf.Pi / 2));
+                Fx(Fixtures.PottedPlant, xl + 0.4f, zf - 0.4f, 0, false);
+                break;
+            }
+            default:
+            {
+                // Storerooms, hangars, depots: steel shelving along the back wall.
+                var shelfDepth = _steelShelf is null ? 0.5f : _steelShelf.GetAabb().Size.Z * 2.1f / Mathf.Max(_steelShelf.GetAabb().Size.Y, 0.01f);
+                if (_steelShelf is not null)
+                    for (var lx = -w / 2 + 1.6f; lx < w / 2 - 1.6f; lx += 3.4f)
+                        Furnish(_steelShelf, basis, pos, f, lx, -d / 2 + t + shelfDepth / 2 + 0.05f, 0, fitHeight: 2.1f);
+                break;
+            }
         }
     }
 
@@ -1537,7 +1846,7 @@ public class WorldGen
                     continue;
                 case 1:
                     Block(center, 30, 20, 7.2f, 0, white, roofFlat, civic, "Weapon,Ammo,MilitaryGear,Clothing", $"Delegacia de {region}", 8,
-                        sign: "POLÍCIA", signColor: new Color(0.1f, 0.22f, 0.55f));
+                        sign: "DELEGACIA DE POLÍCIA", fit: "POLÍCIA", signColor: new Color(0.1f, 0.22f, 0.55f));
                     continue;
                 case 2 when t.City:
                 case 3 when !t.City:
@@ -1575,12 +1884,12 @@ public class WorldGen
                         var floors = t.City ? rng.RandiRange(2, 5) : rng.RandiRange(2, 3);
                         Block(center + new Vector3(k * 16.2f, 0, side * (lot - depth / 2)), 16, depth, floors * 3.1f, side > 0 ? 0 : Mathf.Pi,
                             walls[rng.RandiRange(0, walls.Length - 1)], roofFlat, t.Tier, "Food,Clothing,Medical,Tool,Ammo,Weapon", region, 2, 3.0f, shutters: true, rng,
-                            sign: ShopSign(rng), signColor: ShopColor(rng), balconies: floors >= 3);
+                            sign: ShopSign(rng), signColor: ShopColor(rng), balconies: floors >= 3, downtown: true);
                     }
                     var f2 = t.City ? rng.RandiRange(2, 4) : 2;
                     Block(center + new Vector3(side * (lot - 6), 0, 0), 22, 12, f2 * 3.1f, side * Mathf.Pi / 2,
                         walls[rng.RandiRange(0, walls.Length - 1)], roofFlat, t.Tier, "Food,Clothing,Medical,Tool,Ammo,Weapon", region, 2, 3.0f, shutters: true, rng,
-                        sign: ShopSign(rng), signColor: ShopColor(rng), balconies: f2 >= 3);
+                        sign: ShopSign(rng), signColor: ShopColor(rng), balconies: f2 >= 3, downtown: true);
                 }
                 continue;
             }
@@ -1682,7 +1991,7 @@ public class WorldGen
     /// <summary>Town church: nave with a pitched roof and a bell tower on the square.</summary>
     void Church(Vector3 center, Godot.RandomNumberGenerator rng, Material wall, Material roofFlat, string region)
     {
-        Block(center + new Vector3(0, 0, -3), 16, 28, 8f, 0, wall, roofFlat, 2, "Food,Medical,Clothing", $"Igreja de {region}", 4);
+        Block(center + new Vector3(0, 0, -3), 16, 28, 8f, 0, wall, roofFlat, 2, "Food,Medical,Clothing", $"Igreja de {region}", 4, fit: "IGREJA");
         var top = 0.35f + 8f;   // relative to center (center.Y is the ground)
         var roof = Tex("grey_roof_tiles", 2.2f);
         // Pitched roof over the nave (ridge along Z), gable triangles front and back.
@@ -1702,11 +2011,14 @@ public class WorldGen
         Box(tower + new Vector3(0, 23.2f, 0), new Vector3(1.4f, 0.3f, 0.3f), 0, roofFlat, collide: false);
     }
 
+    readonly System.Collections.Generic.Dictionary<Color, Material> _signBoards = new();
+    Material SignBoard(Color c) => _signBoards.TryGetValue(c, out var m) ? m : _signBoards[c] = new StandardMaterial3D { AlbedoColor = c, Roughness = 0.5f };
+
     /// <summary>Shop/institution sign over the entrance: a coloured board with white lettering.</summary>
     void Sign(Transform3D at, string text, Color color, float width)
     {
         Landmarks.Add((text, at.Origin, at.Basis.Z));
-        BoxT(at, new Vector3(width, 1.1f, 0.12f), new StandardMaterial3D { AlbedoColor = color, Roughness = 0.5f }, collide: false);
+        BoxT(at, new Vector3(width, 1.1f, 0.12f), SignBoard(color), collide: false);
         if (!_visuals) return;
         _root.AddChild(new Label3D
         {
@@ -1832,7 +2144,7 @@ public class WorldGen
             var gg = Height(gs.X, gs.Z);
             Box(new Vector3(gs.X, gg - 0.46f, gs.Z), new Vector3(40, 1, 28), 0, asphalt);
             Block(new Vector3(gs.X, gg, gs.Z), 40, 28, 0);
-            Block(new Vector3(gs.X - 9, gg, gs.Z - 7), 12, 8, 3.6f, 0, beige, roofFlat, 2, "VehiclePart,Food,Tool", name, 3, 3.2f, shutters: true);
+            Block(new Vector3(gs.X - 9, gg, gs.Z - 7), 12, 8, 3.6f, 0, beige, roofFlat, 2, "VehiclePart,Food,Tool", name, 3, 3.2f, shutters: true, fit: "CONVENIÊNCIA");
             foreach (var px in new[] { 4f, 14f })
                 Box(new Vector3(gs.X + px, gg + 2.4f, gs.Z + 6), new Vector3(0.4f, 4.8f, 0.4f), 0, concrete);
             Box(new Vector3(gs.X + 9, gg + 5f, gs.Z + 6), new Vector3(16, 0.4f, 9), 0, roofFlat);

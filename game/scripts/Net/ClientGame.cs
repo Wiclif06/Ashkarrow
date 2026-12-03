@@ -101,20 +101,36 @@ public partial class ClientGame : Node3D
             OnLeave = () => OnLeave?.Invoke(),
         };
         root.AddChild(_pause);
-        _chat = new LineEdit { Visible = false, PlaceholderText = "Mensagem (proximidade)…", CustomMinimumSize = new Vector2(420, 34) };
+        _chat = new LineEdit { Visible = false, PlaceholderText = "Mensagem para quem está a 50 m…", CustomMinimumSize = new Vector2(420, 34) };
         _chat.SetAnchorsPreset(Control.LayoutPreset.BottomLeft, true);
         _chat.OffsetLeft = 28; _chat.OffsetTop = -240; _chat.OffsetRight = 448; _chat.OffsetBottom = -206;
         _chat.TextSubmitted += text =>
         {
-            if (text.Trim() != "") ToServer(GameNet.MethodName.Chat, text);
+            text = text.Trim();
+            // "/tp" (or "tp") on its own goes to the map waypoint: the client adds the marker position.
+            if (text.TrimStart('/').Equals("tp", System.StringComparison.OrdinalIgnoreCase))
+            {
+                if (_map.Marker is { } wp) text = FormattableString.Invariant($"/tp {wp.X:0.0} {wp.Y:0.0}");
+                else if (_map.Pinned.Count > 0 && _me is not null)
+                {
+                    var me2 = new Vector2(_me.GlobalPosition.X, _me.GlobalPosition.Z);
+                    var near = _map.Pinned.OrderBy(p => p.DistanceTo(me2)).First();
+                    text = FormattableString.Invariant($"/tp {near.X:0.0} {near.Y:0.0}");
+                }
+            }
+            if (text != "") ToServer(GameNet.MethodName.Chat, text);
             _chat.Text = "";
             _chat.Visible = false;
             _chat.ReleaseFocus();
             Input.MouseMode = Input.MouseModeEnum.Captured;
         };
         root.AddChild(_chat);
-        _hud.SetPrompt("Conectando…");
+        OnLoadStep?.Invoke("Entrando no servidor…", 0.3f);
     }
+
+    /// <summary>Loading screen hooks: a step text with its progress, and "the world is ready, fade it out".</summary>
+    public System.Action<string, float>? OnLoadStep;
+    public System.Action? OnLoaded;
 
     // ------------------------------------------------------------------ session
 
@@ -125,6 +141,7 @@ public partial class ClientGame : Node3D
         var worldRoot = new Node3D { Name = "WorldVisual" };
         AddChild(worldRoot);
         // On a host the server simulation already provides collision in this same physics space.
+        OnLoadStep?.Invoke("Construindo cidades e florestas…", 0.55f);
         _world.Build(worldRoot, visuals: true, collision: !Multiplayer.IsServer());
         _map.Prepare(_world);
         var beams = new MarkerBeams { Name = "MarkerBeams" };
@@ -165,6 +182,9 @@ public partial class ClientGame : Node3D
         Input.MouseMode = Input.MouseModeEnum.Captured;
         Welcomed = true;
         _hud.SetPrompt("");
+        OnLoadStep?.Invoke("Carregando terreno e texturas…", 0.85f);
+        // Give the terrain streamer and shader compilation a moment before revealing the world.
+        GetTree().CreateTimer(1.8).Timeout += () => OnLoaded?.Invoke();
         _hud.Notice($"Bem-vindo, {w.GetProperty("name").GetString()}.");
         if (w.GetProperty("newPlayerProtected").GetBoolean())
             _hud.Notice("Proteção de novato ativa: sua base não pode ser invadida nas primeiras horas.", Ui.Olive);
@@ -361,7 +381,7 @@ public partial class ClientGame : Node3D
         // Firing (automatic weapons fire while held).
         var w = ItemRules.Weapons.GetValueOrDefault(_weapon, ItemRules.Fists);
         var wantsFire = w.Mode == FireMode.Auto ? Input.IsActionPressed("fire") : Input.IsActionJustPressed("fire");
-        if (wantsFire && CanAct() && Time.GetTicksMsec() / 1000.0 >= _nextShot)
+        if (wantsFire && CanAct() && !_me.Consuming && Time.GetTicksMsec() / 1000.0 >= _nextShot)
         {
             _nextShot = Time.GetTicksMsec() / 1000.0 + w.SecondsPerShot;
             var aim = _me.AimPoint(w.Range);
@@ -443,6 +463,7 @@ public partial class ClientGame : Node3D
             _me.Stamina = s.GetProperty("stamina").GetSingle();
             _me.LegFracture = s.GetProperty("legFracture").GetBoolean();
             _me.SetWeapon(_weapon, s.GetProperty("magSize").GetInt32() == 0);
+            _me.Noclip = s.TryGetProperty("noclip", out var nc) && nc.GetBoolean();
         }
     }
 
@@ -591,6 +612,24 @@ public partial class ClientGame : Node3D
     public bool DebugForceAim;
 
     /// <summary>Test hook: drop the first carried item whose id starts with the prefix.</summary>
+    /// <summary>Test hook: send a chat line exactly as if typed and submitted with Enter.</summary>
+    public void DebugChat(string text) => _chat.EmitSignal(LineEdit.SignalName.TextSubmitted, text);
+
+    /// <summary>Test hook: use (eat/drink/apply) the first carried item whose id starts with the prefix.</summary>
+    public bool DebugUse(string prefix)
+    {
+        if (_lastInventory is not { } inv) return false;
+        foreach (var it in inv.GetProperty("items").EnumerateArray())
+            if (it.GetProperty("definitionId").GetString()!.StartsWith(prefix))
+            {
+                ToServer(GameNet.MethodName.UseItem, it.GetProperty("id").GetString()!);
+                return true;
+            }
+        return false;
+    }
+
+    public string DebugHudText() => _hud.DebugText();
+
     public bool DebugDrop(string prefix)
     {
         if (_lastInventory is not { } inv) return false;
@@ -752,7 +791,12 @@ public partial class ClientGame : Node3D
                 Tracer(a, b);
                 Flash(a);
                 break;
-            case 6: Sfx.PlayAt(this, "slash", a, -6, (float)GD.RandRange(0.9, 1.15), 30); break;
+            case 6:
+                Sfx.PlayAt(this, "slash", a, -6, (float)GD.RandRange(0.9, 1.15), 30);
+                // Another player's strike: play it on their body (the local one animates when the button is pressed).
+                foreach (var o in _others.Values)
+                    if (o.Body.GlobalPosition.DistanceTo(a - Vector3.Up * 1.5f) < 1.2f) { o.Body.TriggerSlash(); break; }
+                break;
             case 2: Burst(a, new Color(0.35f, 0.02f, 0.02f), 14); Sfx.PlayAt(this, "hit", a, -8); break;
             case 3: Burst(a, new Color(0.45f, 0.42f, 0.38f), 8); break;
             case 7: Sfx.PlayAt(this, "reload", a, -6); break;
@@ -826,6 +870,14 @@ public partial class ClientGame : Node3D
     }
 
     public void OnNotice(string text) => _hud.Notice(text);
+
+    public void OnAnnouncement(string from, string text) => _hud.Announce(from, text);
+
+    public void OnConsumeStart(string def, float seconds)
+    {
+        _me?.StartConsume(def, seconds);
+        Sfx.Play2D(this, def.StartsWith("drink_") ? "click" : "eat", -10, def.StartsWith("drink_") ? 0.6f : 1f);
+    }
 
     bool _nearTrader;
     readonly List<Humanoid> _traderNpcs = new();

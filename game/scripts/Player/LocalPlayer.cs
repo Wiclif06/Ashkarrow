@@ -35,6 +35,20 @@ public partial class LocalPlayer : CharacterBody3D
     public bool ThirdPerson { get; private set; }
     public string Perspective { get; set; } = "FirstAndThird";
     public bool InputEnabled { get; set; } = true;
+    bool _noclip;
+    /// <summary>Admin fly mode: no gravity or collision; WASD along the view, Space up, Ctrl down, Shift faster.</summary>
+    public bool Noclip
+    {
+        get => _noclip;
+        set
+        {
+            if (_noclip == value) return;
+            _noclip = value;
+            CollisionMask = value ? 0u : 1u;
+            Velocity = Vector3.Zero;
+            if (value) SetPose(Stance.Stand);
+        }
+    }
     public bool Sprinting { get; private set; }
     public Stance Pose { get; private set; }
     public bool Crouching => Pose == Stance.Crouch;
@@ -123,11 +137,85 @@ public partial class LocalPlayer : CharacterBody3D
 
     float _draw;
 
+    /// <summary>
+    /// First-person knife / machete strike over the swing (0 → 1): pull back and up to the right shoulder with the
+    /// blade cocked, a fast diagonal cut down and across to the lower left, then recover to the ready position.
+    /// </summary>
+    static (Vector3 Pos, Vector3 Rot) SlashPose(float ph)
+    {
+        Vector3 wPos = new(0.07f, 0.1f, 0.08f), wRot = new(0.55f, -0.35f, -0.5f);     // wind-up
+        Vector3 ePos = new(-0.3f, -0.16f, -0.22f), eRot = new(-0.9f, 0.95f, 1.25f);   // end of the cut
+        if (ph < 0.3f) { var k = Mathf.SmoothStep(0, 1, ph / 0.3f); return (wPos * k, wRot * k); }
+        if (ph < 0.5f) { var k = (ph - 0.3f) / 0.2f; k = k * k * (3 - 2 * k); return (wPos.Lerp(ePos, k), wRot.Lerp(eRot, k)); }
+        var r = Mathf.SmoothStep(0, 1, (ph - 0.5f) / 0.5f);
+        return (ePos.Lerp(Vector3.Zero, r), eRot.Lerp(Vector3.Zero, r));
+    }
+
     /// <summary>Test hook: tilt the camera down (radians).</summary>
     public void LookDown(float amount) => _pitch = -amount;
 
     /// <summary>Melee swing animation (diagonal slash).</summary>
-    public void Swing() => _swing = 1f;
+    public void Swing()
+    {
+        _swing = 1f;
+        _body.TriggerSlash();
+    }
+
+    // ------------------------------------------------------------------ eating / drinking
+
+    string _consumeDef = "";
+    float _consumeT, _consumeDur;
+    Node3D? _consumeProp;
+    public bool Consuming => _consumeDur > 0;
+
+    /// <summary>Plays the use animation: the item comes up in the right hand, to the mouth (or to the arm for
+    /// treatments), with bites / sips, then goes away. The weapon is lowered meanwhile.</summary>
+    public void StartConsume(string def, float seconds)
+    {
+        _consumeProp?.QueueFree();
+        _consumeDef = def;
+        _consumeT = 0;
+        _consumeDur = seconds;
+        _consumeProp = Props.Item(def) ?? new Node3D();
+        foreach (var n in _consumeProp.FindChildren("*", "MeshInstance3D", true, false))
+            if (n is MeshInstance3D m) { m.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off; m.Layers = 1; }
+        Camera.AddChild(_consumeProp);
+        _consumeProp.Visible = !ThirdPerson;
+        _body.ShowConsumeProp(def);
+    }
+
+    void UpdateConsume(float dt)
+    {
+        if (_consumeDur <= 0) { _body.Consume = Mathf.MoveToward(_body.Consume, 0, dt * 4); return; }
+        _consumeT += dt;
+        var p = Mathf.Clamp(_consumeT / _consumeDur, 0, 1);
+        // Raise (first 18%), hold at the mouth with bites / sips, lower (last 15%).
+        var up = p < 0.18f ? Mathf.SmoothStep(0, 1, p / 0.18f) : p > 0.85f ? Mathf.SmoothStep(1, 0, (p - 0.85f) / 0.15f) : 1f;
+        _body.Consume = up;
+        if (_consumeProp is not null)
+        {
+            var drink = _consumeDef.StartsWith("drink_");
+            var med = _consumeDef.StartsWith("med_");
+            var low = new Vector3(0.16f, -0.42f, -0.32f);
+            var mouth = med ? new Vector3(0.02f, -0.24f, -0.3f) : drink ? new Vector3(0.035f, -0.17f, -0.2f) : new Vector3(0.015f, -0.12f, -0.22f);
+            var beat = up >= 1 ? Mathf.Sin(_consumeT * (drink ? 5f : 9f)) : 0;
+            var pos = low.Lerp(mouth, up) + new Vector3(0, beat * (drink ? 0.004f : 0.012f), beat * (drink ? 0 : 0.012f));
+            Basis basis;
+            // Neck down to the mouth, the base rising up and away as it is drunk (the bottle lies along Z, neck at -Z).
+            if (drink) basis = new Basis(Vector3.Up, Mathf.Pi) * new Basis(Vector3.Right, -0.4f - 0.75f * up - 0.08f * beat);
+            else if (med) basis = new Basis(Vector3.Up, 0.4f + _consumeT * 1.5f * up) * new Basis(Vector3.Right, 0.5f);       // turning while it is applied
+            else basis = new Basis(Vector3.Right, 0.9f) * new Basis(Vector3.Up, 0.3f);                                          // face the camera
+            _consumeProp.Transform = new Transform3D(basis, pos);
+            _consumeProp.Visible = !ThirdPerson;
+        }
+        if (p >= 1)
+        {
+            _consumeDur = 0;
+            _consumeProp?.QueueFree();
+            _consumeProp = null;
+            _body.ShowConsumeProp(null);
+        }
+    }
 
     public override void _UnhandledInput(InputEvent e)
     {
@@ -171,6 +259,7 @@ public partial class LocalPlayer : CharacterBody3D
     public override void _PhysicsProcess(double delta)
     {
         var dt = (float)delta;
+        if (_noclip) { Fly(dt); return; }
         var v = Velocity;
         if (!IsOnFloor()) v.Y -= Gravity * dt;
 
@@ -231,7 +320,8 @@ public partial class LocalPlayer : CharacterBody3D
         // Running with a weapon: it swings down and across the chest; back up when the run ends or to aim.
         _sprintPose = Mathf.MoveToward(_sprintPose, Sprinting && !Aiming && moveK > 0.5f ? 1f : 0f, dt * 5f);
         var sp = Mathf.SmoothStep(0, 1, _sprintPose);
-        _swing = Mathf.MoveToward(_swing, 0, dt * 4.5f);
+        _swing = Mathf.MoveToward(_swing, 0, dt * (_melee ? 2.3f : 4.5f));
+        UpdateConsume(dt);
         _draw = Mathf.MoveToward(_draw, 0, dt * 2.8f);
         var s = Mathf.Sin(_swing * Mathf.Pi);   // 0 → 1 → 0 over the swing
         var d = _draw * _draw;                   // draw: comes up from below the screen, tilted, and settles
@@ -241,8 +331,10 @@ public partial class LocalPlayer : CharacterBody3D
         var basePos = _hip.Lerp(_adsPos, a);
         bob *= 1 - 0.85f * a;
         sway *= 1 - 0.85f * a;
-        _viewModel.Position = basePos + new Vector3(-0.18f * s + 0.05f * d + sway - 0.07f * sp, 0.06f * s - bob - 0.28f * d - 0.04f * sp, _recoil * (0.6f - 0.35f * a) - 0.12f * s + 0.05f * d + 0.05f * sp);
-        _viewModel.Rotation = new Vector3(-0.6f * s + _recoil * (2f - 1.2f * a) - 0.9f * d - 0.45f * sp, 0.5f * s + 0.85f * sp + sway * 2f, 0.9f * s + 0.5f * d + 0.35f * sp);
+        var (slashPos, slashRot) = _melee && _swing > 0 ? SlashPose(1 - _swing) : (new Vector3(-0.18f * s, 0.06f * s, -0.12f * s), new Vector3(-0.6f * s, 0.5f * s, 0.9f * s));
+        var lowered = _body.Consume;   // weapon dips out of view while eating / drinking
+        _viewModel.Position = basePos + slashPos + new Vector3(0.05f * d + sway - 0.07f * sp, -bob - 0.28f * d - 0.04f * sp - 0.45f * lowered, _recoil * (0.6f - 0.35f * a) + 0.05f * d + 0.05f * sp);
+        _viewModel.Rotation = slashRot + new Vector3(_recoil * (2f - 1.2f * a) - 0.9f * d - 0.45f * sp - 0.6f * lowered, 0.85f * sp + sway * 2f, 0.5f * d + 0.35f * sp);
         // Third person: over-the-shoulder close-up while aiming.
         if (ThirdPerson)
         {
@@ -331,6 +423,18 @@ public partial class LocalPlayer : CharacterBody3D
         _arms.Position = new Vector3(0, -_armsEye, -0.1f);
         var toArms = _arms.Transform.AffineInverse();
         var look = WeaponModels.For(_weaponId);
+        if (_consumeProp is not null && _body.Consume > 0.01f)
+        {
+            // Right hand holds the item (wrist just below and behind it); the left hand drops out of view.
+            Humanoid.HandTargets.FistAmount = 0.55f;
+            var item = _consumeProp.Position;
+            var hold = item + new Vector3(0.035f, -0.045f, 0.05f);
+            var fwdC = new Vector3(-0.15f, 0.55f, -1).Normalized();
+            var rxC = Vector3.Right.Rotated(fwdC, Mathf.DegToRad(GripRoll));
+            var lxC = Vector3.Right.Rotated(fwdC, Mathf.DegToRad(SupportRoll));
+            var lPos = new Vector3(-0.22f, -0.55f, -0.3f);
+            return (toArms * hold, toArms * lPos, toArms.Basis * fwdC, toArms.Basis * rxC, toArms.Basis * lxC, true);
+        }
         if (look is null || !_viewModel.Visible)
         {
             Humanoid.HandTargets.FistAmount = 1;
@@ -428,6 +532,33 @@ public partial class LocalPlayer : CharacterBody3D
         q.Exclude = [GetRid()];
         var hit = GetWorld3D().DirectSpaceState.IntersectRay(q);
         return hit.Count > 0 ? (Vector3)hit["position"] : from + forward * range;
+    }
+
+    void Fly(float dt)
+    {
+        var canMove = InputEnabled && Alive && Input.MouseMode == Input.MouseModeEnum.Captured;
+        var dir = Vector3.Zero;
+        if (canMove)
+        {
+            var input = Input.GetVector("move_left", "move_right", "move_forward", "move_back");
+            var look = _head.GlobalTransform.Basis;
+            dir = look * new Vector3(input.X, 0, input.Y);
+            if (Input.IsActionPressed("jump")) dir += Vector3.Up;
+            if (Input.IsActionPressed("crouch")) dir += Vector3.Down;
+        }
+        var speed = canMove && Input.IsActionPressed("sprint") ? 60f : 18f;
+        Velocity = Velocity.Lerp(dir.LimitLength(1) * speed, Mathf.Min(1, dt * 8));
+        GlobalPosition += Velocity * dt;
+        _head.Rotation = new Vector3(_pitch, 0, 0);
+        _head.Position = _head.Position with { Y = Mathf.Lerp(_head.Position.Y, EyeHeight, dt * 10) };
+        _body.Speed = 0;
+        _body.Airborne = true;
+        _sendTimer -= dt;
+        if (_sendTimer <= 0)
+        {
+            _sendTimer = 0.05f;
+            SendMove?.Invoke(GlobalPosition, Rotation.Y, _pitch, 16);
+        }
     }
 
     public void Teleport(Vector3 pos)

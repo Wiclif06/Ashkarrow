@@ -182,6 +182,45 @@ public partial class Humanoid : Node3D
         return Sources[file] = found;
     }
 
+    bool EnsureHand()
+    {
+        if (_hand is not null) return true;
+        if (_skeleton is null) return false;
+        var bone = -1;
+        for (var i = 0; i < _skeleton.GetBoneCount(); i++)
+            if (_skeleton.GetBoneName(i).EndsWith("RightHand")) { bone = i; break; }
+        if (bone < 0) return false;
+        _hand = new BoneAttachment3D { BoneIdx = bone };
+        _skeleton.AddChild(_hand);
+        return true;
+    }
+
+    Node3D? _consumeProp;
+
+    /// <summary>While eating, drinking or applying a medical item: that item in the right hand instead of the weapon (null puts the weapon back).</summary>
+    public void ShowConsumeProp(string? def)
+    {
+        _consumeProp?.QueueFree();
+        _consumeProp = null;
+        if (_held is not null && IsInstanceValid(_held)) _held.Visible = def is null;
+        if (def is null || !EnsureHand() || Props.Item(def) is not { } prop) return;
+        foreach (var n in prop.FindChildren("*", "MeshInstance3D", true, false))
+            if (n is MeshInstance3D m) m.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+        var holder = new Node3D();
+        holder.AddChild(prop);
+        _hand!.AddChild(holder);
+        _consumeProp = holder;
+        Callable.From(() =>
+        {
+            if (!IsInstanceValid(holder) || !holder.IsInsideTree()) return;
+            var inherited = Mathf.Max(_hand.GlobalBasis.Scale.X, 1e-4f);
+            holder.Scale = Vector3.One / inherited;
+            // In the palm: a little along the fingers and out of the palm, upright against the thumb.
+            holder.Position = new Vector3(0.02f, 0.085f, 0.035f) / inherited;
+            holder.RotationDegrees = new Vector3(0, 0, 90);
+        }).CallDeferred();
+    }
+
     /// <summary>Puts the weapon model in the character's right hand (visible to everyone in third person).</summary>
     public void SetHeld(string weaponId)
     {
@@ -191,16 +230,7 @@ public partial class Humanoid : Node3D
         _held = null;
         var look = WeaponModels.For(weaponId);
         if (look is null && _pose is not null) { _pose.Look = null; _pose.Active = true; }
-        if (look is null || _skeleton is null) return;
-        if (_hand is null)
-        {
-            var bone = -1;
-            for (var i = 0; i < _skeleton.GetBoneCount(); i++)
-                if (_skeleton.GetBoneName(i).EndsWith("RightHand")) { bone = i; break; }
-            if (bone < 0) return;
-            _hand = new BoneAttachment3D { BoneIdx = bone };
-            _skeleton.AddChild(_hand);
-        }
+        if (look is null || !EnsureHand()) return;
         // Firearms are held with both arms (low ready / aimed); melee weapons follow the animation.
         var firearm = ItemRules.Weapons.TryGetValue(weaponId, out var wd) && wd.Mode != FireMode.Melee;
         if (firearm && _pose is null)
@@ -257,8 +287,17 @@ public partial class Humanoid : Node3D
     /// <summary>0 = standing, 1 = kneeling at rest (smoothed).</summary>
     public float CrouchWeight => _stance is null ? 0 : Mathf.SmoothStep(0, 1, _stance.Crouch);
 
+    float _slashT;
+    /// <summary>Melee strike in progress: 0 → 1 over the swing (0 when idle).</summary>
+    public float SlashPhase => _slashT > 0 ? 1 - _slashT : 0;
+    /// <summary>Start a melee strike (knife / machete / axe / fists): wind-up over the right shoulder, diagonal cut.</summary>
+    public void TriggerSlash() => _slashT = 1;
+    /// <summary>Hand-to-mouth weight while eating or drinking (0..1, set by the owner).</summary>
+    public float Consume { get; set; }
+
     void UpdateRig(float d)
     {
+        _slashT = Mathf.MoveToward(_slashT, 0, d * 2.3f);
         if (_anim is null) return;
         var clips = _zombie ? ZombieClips : PlayerClips;
         string clip;
@@ -641,6 +680,41 @@ public partial class Humanoid : Node3D
             // Elbows: out and down beside the body standing; on the ground under the shoulders lying down.
             Vector3 PoleR(Vector3 s) => s + Vector3.Right * 0.35f + (Vector3.Down * 0.5f + Vector3.Back * 0.15f).Lerp(Vector3.Down * 0.6f + Vector3.Forward * 0.05f, prone);
             Vector3 PoleL(Vector3 s) => s - Vector3.Right * 0.35f + (Vector3.Down * 0.5f + Vector3.Back * 0.1f).Lerp(Vector3.Down * 0.6f + Vector3.Forward * 0.05f, prone);
+            var chestC = (rs + ls) / 2;
+            if (Owner.Consume > 0.01f)
+            {
+                // Eating / drinking: the right hand brings the item up to the mouth, elbow down and forward.
+                var k = Mathf.SmoothStep(0, 1, Owner.Consume);
+                var mouth = chestC + new Vector3(0.02f, 0.2f, -0.17f);
+                var rest0 = rs + new Vector3(0.05f, -0.45f, -0.12f);
+                Solve(sk, _ra, _rf, _rh, toSkel * rest0.Lerp(mouth, k), toSkel * (rs + new Vector3(0.25f, -0.45f, -0.15f)));
+                return;
+            }
+            if (Look is null && Owner.SlashPhase > 0)
+            {
+                // Melee strike: raise the hand behind the right shoulder, cut diagonally down across the body to the
+                // left hip, then come back. The other arm pulls in for balance.
+                var ph = Owner.SlashPhase;
+                var raised = rs + new Vector3(0.12f, 0.22f, 0.08f);
+                var cutEnd = chestC + new Vector3(-0.32f, -0.3f, -0.42f);
+                var restH = rs + new Vector3(0.04f, -0.42f, -0.18f);
+                Vector3 target;
+                if (ph < 0.3f) target = restH.Lerp(raised, Mathf.SmoothStep(0, 1, ph / 0.3f));
+                else if (ph < 0.55f)
+                {
+                    var q = (ph - 0.3f) / 0.25f;
+                    // Through a point in front of the face so the cut is an arc, not a straight line.
+                    var mid = chestC + new Vector3(0.0f, 0.12f, -0.55f);
+                    var a1 = raised.Lerp(mid, q);
+                    var a2 = mid.Lerp(cutEnd, q);
+                    target = a1.Lerp(a2, q);
+                }
+                else target = cutEnd.Lerp(restH, Mathf.SmoothStep(0, 1, (ph - 0.55f) / 0.45f));
+                Solve(sk, _ra, _rf, _rh, toSkel * target, toSkel * (rs + new Vector3(0.45f, -0.2f, 0.2f)));
+                var bal = Mathf.Sin(ph * Mathf.Pi);
+                Solve(sk, _la, _lf, _lh, toSkel * (ls + new Vector3(-0.05f, -0.35f, -0.2f - 0.12f * bal)), toSkel * PoleL(ls));
+                return;
+            }
             if (Look is null)
             {
                 // Unarmed and lying down: forearms on the ground in front, hands under the chin.

@@ -31,7 +31,7 @@ public partial class Hud : Control
     Compass _compass = null!;
     Label _help = null!;
     float _hurtAlpha, _lowPulse;
-    double _helpTimer = 25;
+    double _helpTimer;   // the controls line stays hidden; F1 shows it
 
     public override void _Ready()
     {
@@ -333,6 +333,45 @@ public partial class Hud : Control
         tw.TweenProperty(l, "modulate:a", 0.0, 1.0);
         tw.TweenCallback(Callable.From(l.QueueFree));
         while (_chat.GetChildCount() > 8) _chat.GetChild(0).QueueFree();
+    }
+
+    Control? _banner;
+
+    /// <summary>Test hook: the announcement banner state and the chat lines on screen.</summary>
+    public string DebugText()
+    {
+        var lines = new System.Collections.Generic.List<string>();
+        void Walk(Node n) { if (n is Label l) lines.Add(l.Text); else if (n is RichTextLabel r) lines.Add(r.GetParsedText()); foreach (var ch in n.GetChildren()) Walk(ch); }
+        Walk(_chat);
+        var banner = _banner is not null && IsInstanceValid(_banner);
+        return $"banner={banner} chat=[{string.Join(" | ", lines)}]";
+    }
+
+    /// <summary>Server-wide announcement from an administrator: a wide banner under the compass for a few seconds.</summary>
+    public void Announce(string from, string text)
+    {
+        _banner?.QueueFree();
+        var box = Pill(new Color(0.02f, 0.02f, 0.02f, 0.72f), 22, 12, 8);
+        box.SetAnchorsPreset(LayoutPreset.CenterTop, true);
+        box.GrowHorizontal = GrowDirection.Both;
+        box.OffsetTop = 86;
+        var col = new VBoxContainer();
+        col.AddThemeConstantOverride("separation", 4);
+        box.AddChild(col);
+        col.AddChild(Text($"AVISO DO ADMINISTRADOR · {from.ToUpperInvariant()}", 12, new Color(0.95f, 0.55f, 0.2f), HorizontalAlignment.Center));
+        var body = Text(text, 20, Bright, HorizontalAlignment.Center);
+        body.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        body.CustomMinimumSize = new Vector2(Mathf.Min(720, 60 + text.Length * 11), 0);
+        col.AddChild(body);
+        AddChild(box);
+        _banner = box;
+        box.Modulate = new Color(1, 1, 1, 0);
+        var tw = CreateTween();
+        tw.TweenProperty(box, "modulate:a", 1.0, 0.3);
+        tw.TweenInterval(9.0);
+        tw.TweenProperty(box, "modulate:a", 0.0, 1.0);
+        tw.TweenCallback(Callable.From(box.QueueFree));
+        Sfx.Play2D(this, "click", -4, 0.8f);
     }
 
     public void Hurt(float amount) => _hurtAlpha = Mathf.Clamp(_hurtAlpha + amount / 30f, 0, 0.85f);

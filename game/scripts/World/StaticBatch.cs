@@ -79,8 +79,20 @@ public class StaticBatch(int blockSize, float worldHalf)
         foreach (var ((bx, bz), mats) in _blocks)
         {
             var mesh = new ArrayMesh();
+            var part = 0;
+            void Emit()
+            {
+                root.AddChild(new MeshInstance3D
+                {
+                    Name = $"Buildings_{bx}_{bz}_{part++}", Mesh = mesh, VisibilityRangeEnd = visibleTo, VisibilityRangeEndMargin = 30,
+                    VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self,
+                });
+                mesh = new ArrayMesh();
+            }
             foreach (var (mat, s) in mats)
             {
+                // A mesh holds at most 256 surfaces: very busy blocks get a second mesh.
+                if (mesh.GetSurfaceCount() >= 250) Emit();
                 var arrays = new Godot.Collections.Array();
                 arrays.Resize((int)Mesh.ArrayType.Max);
                 arrays[(int)Mesh.ArrayType.Vertex] = s.V.ToArray();
@@ -91,11 +103,7 @@ public class StaticBatch(int blockSize, float worldHalf)
                 mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
                 mesh.SurfaceSetMaterial(mesh.GetSurfaceCount() - 1, mat);
             }
-            root.AddChild(new MeshInstance3D
-            {
-                Name = $"Buildings_{bx}_{bz}", Mesh = mesh, VisibilityRangeEnd = visibleTo, VisibilityRangeEndMargin = 30,
-                VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self,
-            });
+            if (mesh.GetSurfaceCount() > 0) Emit();
         }
         _blocks.Clear();
     }
