@@ -17,6 +17,10 @@ public partial class LocalPlayer : CharacterBody3D
     Node3D _head = null!;
     SpringArm3D _arm = null!;
     Humanoid _body = null!;
+    string _pendingOutfit = "";
+
+    /// <summary>Worn clothing on the third-person body.</summary>
+    public void SetOutfit(string look) { _pendingOutfit = look; _body?.SetOutfit(look); }
     public string Model { get; set; } = Survivors.Default;
     Node3D _viewModel = null!;
     OmniLight3D _muzzle = null!;
@@ -56,6 +60,7 @@ public partial class LocalPlayer : CharacterBody3D
         _body = Humanoid.Create(HumanoidStyle.Survivor, Model);
         _body.Visible = false;
         AddChild(_body);
+        _body.SetOutfit(_pendingOutfit);
 
         // First-person weapon (photo-scanned Poly Haven models; box fallback if the art is missing).
         _viewModel = new Node3D { Position = ViewBase };
@@ -68,7 +73,13 @@ public partial class LocalPlayer : CharacterBody3D
     }
 
     static readonly Vector3 ViewBase = new(0.17f, -0.17f, -0.36f);
+    Vector3 _hip = ViewBase, _adsPos = ViewBase;
+    float _ads;   // 0 = hip, 1 = aiming down the sights
     MeshInstance3D _viewMesh = null!;
+
+    /// <summary>Right mouse button held with a firearm (set by the client every frame).</summary>
+    public bool Aiming { get; set; }
+    bool _canAds;
     string _weaponId = "";
     bool _melee;
     float _swing;
@@ -85,10 +96,14 @@ public partial class LocalPlayer : CharacterBody3D
         {
             _viewMesh.RotationDegrees = look.FirstPersonRotation;
             _viewMesh.Scale = Vector3.One * look.FirstPersonScale;
+            _hip = look.ViewOffset;
+            _adsPos = look.AdsOffset;
+            _canAds = !melee;
             _draw = 1f;   // raise the weapon into view
             Sfx.Play2D(this, "click", -10, 0.8f);
         }
         _viewModel.Visible = !ThirdPerson && _viewMesh.Mesh is not null;
+        if (look is null) _canAds = false;
         _body.SetHeld(weaponId);
     }
 
@@ -105,8 +120,9 @@ public partial class LocalPlayer : CharacterBody3D
         if (!InputEnabled || !Alive) return;
         if (e is InputEventMouseMotion mm && Input.MouseMode == Input.MouseModeEnum.Captured)
         {
-            RotateY(-mm.Relative.X * MouseSensitivity);
-            _pitch = Mathf.Clamp(_pitch - mm.Relative.Y * MouseSensitivity, -1.45f, 1.45f);
+            var sens = MouseSensitivity * Camera.Fov / 75f;   // slower while zoomed in
+            RotateY(-mm.Relative.X * sens);
+            _pitch = Mathf.Clamp(_pitch - mm.Relative.Y * sens, -1.45f, 1.45f);
         }
         if (e.IsActionPressed("toggle_view")) ToggleView();
     }
@@ -123,8 +139,8 @@ public partial class LocalPlayer : CharacterBody3D
     {
         if (Perspective == "FirstPersonOnly") ThirdPerson = false;
         if (Perspective == "ThirdPersonOnly") ThirdPerson = true;
-        _arm.SpringLength = ThirdPerson ? 2.8f : 0f;
-        _arm.Position = ThirdPerson ? new Vector3(0.55f, 0.25f, 0) : Vector3.Zero;
+        _arm.SpringLength = ThirdPerson ? 2.6f : 0f;
+        _arm.Position = ThirdPerson ? new Vector3(0.55f, 0.2f, 0) : Vector3.Zero;
         _body.Visible = ThirdPerson;
         _viewModel.Visible = !ThirdPerson && _viewMesh.Mesh is not null;
     }
@@ -174,8 +190,21 @@ public partial class LocalPlayer : CharacterBody3D
         _draw = Mathf.MoveToward(_draw, 0, dt * 2.8f);
         var s = Mathf.Sin(_swing * Mathf.Pi);   // 0 → 1 → 0 over the swing
         var d = _draw * _draw;                   // draw: comes up from below the screen, tilted, and settles
-        _viewModel.Position = ViewBase + new Vector3(-0.18f * s + 0.05f * d, 0.06f * s + bob - 0.28f * d, _recoil * 0.6f - 0.12f * s + 0.05f * d);
-        _viewModel.Rotation = new Vector3(-0.6f * s + _recoil * 2f - 0.9f * d, 0.5f * s, 0.9f * s + 0.5f * d);
+        // Aim down the sights: the gun slides to the screen centre, sway and bob shrink.
+        _ads = Mathf.MoveToward(_ads, Aiming && _canAds && Alive ? 1f : 0f, dt * 6f);
+        var a = Mathf.SmoothStep(0, 1, _ads);
+        var basePos = _hip.Lerp(_adsPos, a);
+        bob *= 1 - 0.85f * a;
+        _viewModel.Position = basePos + new Vector3(-0.18f * s + 0.05f * d, 0.06f * s + bob - 0.28f * d, _recoil * (0.6f - 0.35f * a) - 0.12f * s + 0.05f * d);
+        _viewModel.Rotation = new Vector3(-0.6f * s + _recoil * (2f - 1.2f * a) - 0.9f * d, 0.5f * s, 0.9f * s + 0.5f * d);
+        // Third person: over-the-shoulder close-up while aiming.
+        if (ThirdPerson)
+        {
+            _arm.SpringLength = Mathf.Lerp(2.6f, 1.25f, a);
+            _arm.Position = new Vector3(Mathf.Lerp(0.55f, 0.62f, a), Mathf.Lerp(0.2f, 0.1f, a), 0);
+        }
+        _body.Aiming = a;
+        _body.AimPitch = _pitch + _recoil;
         _muzzleT -= dt;
         _muzzle.LightEnergy = _muzzleT > 0 ? 3.5f : 0;
 
@@ -196,7 +225,7 @@ public partial class LocalPlayer : CharacterBody3D
         if (_sendTimer <= 0 && Alive)
         {
             _sendTimer = 0.05f;
-            SendMove?.Invoke(GlobalPosition, Rotation.Y, _pitch, (Sprinting ? 1 : 0) | (Crouching ? 2 : 0));
+            SendMove?.Invoke(GlobalPosition, Rotation.Y, _pitch, (Sprinting ? 1 : 0) | (Crouching ? 2 : 0) | (_ads > 0.5f ? 4 : 0));
         }
     }
 

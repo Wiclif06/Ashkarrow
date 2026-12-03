@@ -77,6 +77,11 @@ public class GameDb(DbContextOptions<GameDb> options) : DbContext(options)
         if (!await Settings.AnyAsync(ct)) Settings.Add(new GameSettings());
         await AddMissing(Roles, Permissions.DefaultRoles(), r => r.Name, ct);
         await AddMissing(ItemDefinitions, SeedData.Items(), i => i.Id, ct);
+        // Portuguese names: rename items that still have the old default English name (admin edits are kept).
+        var names = SeedData.Items().ToDictionary(i => i.Id, i => i.Name);
+        foreach (var item in await ItemDefinitions.ToListAsync(ct))
+            if (SeedData.LegacyItemNames.TryGetValue(item.Id, out var old) && item.Name == old && names.TryGetValue(item.Id, out var pt))
+                item.Name = pt;
         await AddMissing(BaseTiers, SeedData.BaseTiers(), t => t.Level, ct);
         await AddMissing(VehicleTypes, SeedData.VehicleTypes(), v => v.Type, ct);
         await AddMissing(TraderPrices, SeedData.TraderPrices(), p => p.ItemDefinitionId, ct);

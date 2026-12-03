@@ -38,8 +38,8 @@ Requisitos: Godot 4.7 .NET (`winget install GodotEngine.GodotEngine.Mono`) e .NE
 | X | guardar a arma |
 | E | pegar item do chão, abrir/fechar porta, vasculhar corpo |
 | F1 | mostrar a ajuda de teclas |
-| Tab | inventário (usar, equipar, guardar, pegar) |
-| M | mapa (roda do mouse: zoom, arrastar: mover, Espaço: centralizar) |
+| Tab | inventário: arraste roupas para o personagem para vestir, para a mochila para tirar, para "No chão" para largar; clique duplo usa |
+| M | mapa (roda do mouse: zoom, arrastar: mover, botão direito: marcador que aparece na bússola, Espaço: centralizar) |
 | V | 1ª / 3ª pessoa (se o servidor permitir) |
 | Enter | chat por proximidade (60 m) |
 | Esc | menu |
@@ -47,17 +47,18 @@ Requisitos: Godot 4.7 .NET (`winget install GodotEngine.GodotEngine.Mono`) e .NE
 ## O que já funciona (verificado pelo teste automatizado)
 
 - Login e cadastro no backend; host local e conexão de um segundo jogador pela rede.
-- Mapa de 4 × 4 km gerado de forma determinística (terreno detalhado carregado em blocos ao redor do jogador), com 6 cidades ligadas por estradas: Porto Velho, Nova Esperança e Monte Azul (cidades com prefeitura, delegacia, hospital, mercado, bombeiros, loja de roupas e prédios no centro) e Vila Cinza, Santa Luzia e São Bento (vilas com igreja, delegacia, hospital, mercado e loja de roupas). Também: aeroporto, base militar, distrito industrial, Zona Contaminada, três fazendas, dois postos, três lagos e florestas.
+- Mapa de 5 × 5 km gerado de forma determinística (terreno detalhado carregado em blocos ao redor do jogador), com 9 cidades ligadas por estradas: Porto Velho, Nova Esperança, Monte Azul, Rio Claro e Pedra Branca (cidades com prefeitura, delegacia, hospital, mercado, bombeiros, loja de roupas e um centro de prédios colados com lojas no térreo e sacadas) e Vila Cinza, Santa Luzia, São Bento e Campo Alegre (vilas com igreja, delegacia, hospital, mercado e loja de roupas). Bairros com seis casas por quarteirão, cercas, portões e quintais; ruas com faixa central, faixas de pedestre, postes, carros estacionados, lixeiras e hidrantes. Também: aeroporto, base militar, distrito industrial, Zona Contaminada, quatro fazendas, três postos, cinco lagos e florestas.
+- Mapa (M) com relevo e curvas de nível, quadrículas A–J × 1–10, legenda, distância até o cursor e marcador (botão direito) mostrado também na bússola.
 - Toda casa tem porta que abre e fecha com E (sincronizada entre jogadores; fechada, bloqueia a passagem), parede interna, teto e móveis (sofá, mesa de centro, estante, quadro, mesa de jantar, planta, cama, criado-mudo, armário). Prédios públicos têm portas duplas, prateleiras, mesas e leitos.
 - Ciclo dia/noite, chuva, neblina, sombras, oclusão de ambiente.
 - Escolha de personagem no menu (5 homens e 3 mulheres, com prévia 3D), salva no servidor e visível para os outros jogadores.
 - Personagem com câmera 1ª/3ª pessoa, corrida, agachar, pulo, passos.
 - Sem baús: os itens ficam no chão (com modelo 3D) em cerca de 1.900 pontos fixos ligados ao backend, com raridade por nível de perigo da região. Cada ponto reabastece a cada 6 horas no mesmo lugar, sempre com um item diferente do anterior.
 - Inventário com peso, uso de consumíveis (comida, água, curativo, tala, antibiótico, bolsa de sangue, morfina) e equipamento de armas.
-- Roupas no chão (camiseta, flanela, moletom, jaqueta de couro, capa de chuva, parka, jeans, calça cargo, gorro, boné, tênis, coturno, luvas): vestir/tirar no inventário (Tab), uma peça por parte do corpo. Roupas aquecem (frio à noite e na chuva causa hipotermia) e algumas dão proteção; capacete e colete militares também são vestíveis. Roupa pega no chão é vestida automaticamente se a parte do corpo estiver livre.
+- Roupas no chão (camiseta, flanela, moletom, jaqueta de couro, capa de chuva, parka, jeans, calça cargo, gorro, boné, tênis, coturno, luvas): vestir/tirar no inventário (Tab), uma peça por parte do corpo. Roupas aquecem (frio à noite e na chuva causa hipotermia) e algumas dão proteção; capacete e colete militares também são vestíveis. Roupa pega no chão é vestida automaticamente se a parte do corpo estiver livre. A roupa vestida aparece no personagem (para você e para os outros jogadores), inclusive mochila, colete e capacete. Itens podem ser largados no chão e somem depois de um tempo.
 - Sobrevivência no servidor: fome, sede, energia, fôlego, temperatura, sangramento, infecção, fraturas, regeneração.
-- HUD: região e risco, relógio, bússola, vida e necessidades, clima, arma com munição e atalhos 1/2/3, avisos e efeito de dano.
-- Combate: a arma sacada aparece na mão (1ª e 3ª pessoa, visível para os outros jogadores); 8 armas de fogo e 2 brancas com cadência, carregador, recarga, dispersão, recuo, alcance e dano por região do corpo (cabeça ×2,5); PvP e PvE com os multiplicadores do servidor.
+- HUD: relógio, bússola, vida e necessidades, clima, arma com munição e atalhos 1/2/3, avisos e efeito de dano.
+- Combate: a arma sacada aparece na mão (1ª e 3ª pessoa, visível para os outros jogadores); 8 armas de fogo e 2 brancas com cadência, carregador, recarga, dispersão, recuo, alcance e mira. Tiros matam por número fixo, qualquer que seja a arma: infectado com 1 tiro na cabeça, 3 no corpo ou 5 em braços, mãos, pernas ou pés; jogador com 1 na cabeça, 10 no corpo ou 20 em braços, mãos, pernas ou pés (o colete não muda essa contagem; uma rajada de espingarda conta como um tiro). Armas brancas usam o dano da arma e os multiplicadores do servidor.
 - 240 infectados espalhados pelo mapa (os longe de jogadores ficam dormentes para poupar CPU) (comum, corredor, militar, brutamontes) com vozes gravadas (OpenGameArt, CC0), que reagem a movimento, corrida e tiros, perseguem e atacam (dano, sangramento, infecção, fratura); mortos reaparecem longe dos jogadores.
 - Morte: todos os itens vão para o corpo, saqueável por qualquer jogador; tela de morte e renascimento com kit inicial.
 - Comandos administrativos do painel aplicados ao vivo (teleporte, curar, reviver, expulsar, invencível, invisível).

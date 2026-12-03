@@ -51,6 +51,18 @@ public partial class GameNet : Node
     public void PickUp(string containerId) => Server?.OnPickUp(Sender(), containerId);
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void PickUpItem(string containerId, string itemId, bool wear) => Server?.OnPickUpItem(Sender(), containerId, itemId, wear);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void SetWorn(string itemId, bool on) => Server?.OnSetWorn(Sender(), itemId, on);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void DropItem(string itemId) => Server?.OnDrop(Sender(), itemId);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void GroundAdded(string containerId, Vector3 pos, string itemId, string itemName) => Client?.OnGroundAdded(containerId, pos, itemId, itemName);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
     public void ToggleDoor(int doorId) => Server?.OnToggleDoor(Sender(), doorId);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
@@ -74,6 +86,9 @@ public partial class GameNet : Node
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void PlayerWeapon(int peer, string weaponId) => Client?.OnPlayerWeapon(peer, weaponId);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void PlayerLook(int peer, string look) => Client?.OnPlayerLook(peer, look);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void PlayerLeft(int peer) => Client?.OnPlayerLeft(peer);

@@ -49,6 +49,7 @@ Gere um ID único (8–80 caracteres, ex.: GUID) **por ação do jogador**, guar
 | POST | `/server/items/move` | `{operationId, itemId, toContainerId, quantity?, slot?, mergeIntoItemId?, actorCharacterId?, expectedVersion?}` — mover, dividir (quantity parcial) ou empilhar. |
 | POST | `/server/items/consume` | `{operationId, itemId, quantity, actorCharacterId?}` — comer, beber, usar curativo, gastar munição/C4. |
 | PUT | `/server/items/{id}/durability` | `{durability}` — desgaste de armas/roupas. |
+| POST | `/server/items/{id}/drop` | `{operationId, position, actorCharacterId?}` — larga o item no chão: cria um contêiner `GroundPile` na posição, que expira junto com os corpos e some quando fica vazio. Responde `{containerId, itemId, position, expiresAt}`. |
 | POST | `/server/loot/spawn-points` | Lista `{id?, region, dangerTier, categories, position}` exportada do mapa. |
 | POST | `/server/loot/tick` | `{maxPoints}` — o backend também roda isso sozinho a cada minuto. Ponto vazio reabastece após `LootRespawnMinutes` (padrão 360 = 6 h) com um item diferente do último (`LastDefinitionId`). |
 

@@ -357,20 +357,70 @@ public partial class Main : Node
             Log($"clothing after pickup: {_server.DebugWorn(1)}");
             c.Me.LookDown(0);
             c.InventoryScreen.Open();
-            await Wait(0.8);
+            await Wait(1.5);
             Shot("03c_wearing.png");
+            c.InventoryScreen.Close();
+            // Drag and drop paths: take off (to backpack), drop (to ground), pick up straight onto the body.
+            var slotItem = cloth.Item;
+            c.DebugWear(slotItem, false);
+            await Wait(1.0);
+            Log($"inventory: after taking off {slotItem}: {_server.DebugWorn(1)}");
+            c.DebugDrop(slotItem);
+            await Wait(1.5);
+            Log($"inventory: after dropping, nearby = [{c.DebugNearby()}] carried = [{c.DebugInventoryList()}]");
+            c.InventoryScreen.Open();
+            await Wait(1.5);
+            Shot("03d_inventario_chao.png");
+            c.DebugPickUpNearest(true);
+            await Wait(1.5);
+            Log($"inventory: after dragging from the ground onto the body: {_server.DebugWorn(1)} nearby = [{c.DebugNearby()}]");
+            Shot("03e_inventario_vestido.png");
             c.InventoryScreen.Close();
         }
         else Log("WARN: no clothing on the ground found");
 
+        // A full outfit found around the map, dragged straight onto the body: it must show on the character.
+        foreach (var prefix in new[] { "cloth_parka", "cloth_jacket", "cloth_hoodie", "cloth_cargo", "cloth_jeans", "cloth_boots", "cloth_cap", "cloth_beanie", "mil_backpack", "mil_vest" })
+        {
+            if (await _server.DebugFindLoot(prefix) is not { } item || !c.DebugGoToLoot(item.Pos)) continue;
+            await Wait(0.8);
+            c.DebugPickUpNearest(true);
+            await Wait(1.2);
+        }
+        Log($"outfit: {_server.DebugWorn(1)}");
+        c.InventoryScreen.Open();
+        await Wait(2.0);
+        Shot("03f_roupas_no_boneco.png");
+        c.InventoryScreen.Close();
+        if (!c.Me!.ThirdPerson) c.Me.ToggleView();
+        await Wait(1.5);
+        Shot("03g_roupas_terceira_pessoa.png");
+        c.Me.ToggleView();
+
+        // Weapons lie on the ground too.
+        foreach (var prefix in new[] { "rifle_", "shotgun_", "smg_", "sniper_", "pistol_" })
+        {
+            if (await _server.DebugFindLoot(prefix) is not { } gun || !c.DebugGoToLoot(gun.Pos)) continue;
+            Log($"weapon on the ground: {gun.Item} at {gun.Pos}");
+            await Wait(1.0);
+            c.Me!.LookDown(0.7f);
+            await Wait(0.6);
+            Shot("02b_arma_no_chao.png");
+            c.Me.LookDown(0);
+            break;
+        }
+
         // Third person in town.
         c.DebugTeleport(new Vector3(-950, 0, 700), 0);
-        c.Me!.ToggleView();
+        if (!c.Me!.ThirdPerson) c.Me.ToggleView();
         await Wait(1.5);
         Shot("04_town_third_person.png");
         await Wait(3.0);
         Log("perf: " + c.DebugSummary());
         c.Me.ToggleView();
+
+        // Fixed shot counts by body part.
+        Log("shots to kill: " + _server.DebugShotTest(1));
 
         // Military base and the infected.
         c.DebugTeleport(new Vector3(1250, 0, -1100), 0);
@@ -391,6 +441,35 @@ public partial class Main : Node
         c.DebugTeleport(new Vector3(-950, 0, 660), 0.5f);
         await Wait(3.0);
         Shot("05d_casas.png");
+
+        // City streets: downtown rows of shops in Porto Velho, a fenced residential street, the new cities.
+        foreach (var (file, pos, yaw) in new[]
+                 {
+                     ("05q_centro_porto_velho.png", new Vector3(950 + 120, 0, 950 + 64), Mathf.Pi / 2),
+                     ("05r_rua_residencial.png", new Vector3(-950 + 40, 0, 650 + 128), Mathf.Pi / 2),
+                     ("05s_rio_claro.png", new Vector3(1800 + 100, 0, 1750 + 64), Mathf.Pi / 2),
+                     ("05t_pedra_branca.png", new Vector3(-1900 + 64, 0, -1700 + 110), 0f),
+                 })
+        {
+            c.DebugTeleport(pos, yaw);
+            await Wait(3.0);
+            Shot(file);
+        }
+        Log("perf city: " + c.DebugSummary());
+        // A shop sign seen from across the sidewalk: the lettering must be whole and in front of the facade.
+        if (c.World?.Landmarks.Find(l => l.Text is "PADARIA" or "FARMÁCIA" or "PAPELARIA" or "BARBEARIA" or "LANCHONETE") is { Text: not null } shop)
+        {
+            var stand = shop.Pos + shop.Facing * 9;
+            c.DebugTeleport(stand with { Y = 0 }, Mathf.Atan2(shop.Facing.X, shop.Facing.Z));
+            await Wait(2.5);
+            Shot("05u_letreiro.png");
+            Log($"sign: {shop.Text} at {shop.Pos}");
+        }
+
+        // Church (the roof must sit on the walls).
+        c.DebugTeleport(new Vector3(-950, 0, 650 + 70), 0);
+        await Wait(2.5);
+        Shot("05p_igreja.png");
 
         // City landmarks: police station, hospital, market and a church square.
         foreach (var (sign, idx, file) in new[] { ("POLÍCIA", 1, "05e_delegacia.png"), ("HOSPITAL", 1, "05f_hospital.png"), ("MERCADO", 0, "05g_mercado.png"), ("PREFEITURA", 0, "05h_prefeitura.png") })
@@ -426,6 +505,16 @@ public partial class Main : Node
                 c.Me!.RotateY(0.5f);
                 await Wait(1.0);
                 Shot("05l_interior_quarto.png");
+                // Third person indoors: the camera must stay under the ceiling, whichever way it turns.
+                c.Me.ToggleView();
+                c.Me.LookDown(0.5f);
+                await Wait(1.0);
+                Shot("05l2_quarto_terceira_pessoa.png");
+                c.Me.RotateY(2.2f);
+                await Wait(0.6);
+                Shot("05l3_quarto_terceira_pessoa_virando.png");
+                c.Me.LookDown(0);
+                c.Me.ToggleView();
                 c.DebugGoToDoor(-4);
                 await Wait(0.5);
                 c.DebugToggleDoor();
@@ -444,12 +533,19 @@ public partial class Main : Node
         c.MapScreen.DebugView(1);
         await Wait(0.4);
         Shot("05m_mapa.png");
+        c.MapScreen.DebugMarker(new Vector2(1800, 1750));
         c.MapScreen.DebugView(5);
         await Wait(0.4);
         Shot("05n_mapa_zoom.png");
+        c.MapScreen.DebugView(2.2f, new Vector2(1200, 1300));
+        await Wait(0.4);
+        Shot("05o_mapa_marcador.png");
         Input.ParseInputEvent(new InputEventAction { Action = "map", Pressed = true });
         await Wait(0.3);
         Log($"map open after second M: {c.MapScreen.IsOpen}");
+        await Wait(0.5);
+        Shot("05o2_bussola_marcador.png");
+        c.MapScreen.DebugMarker(null);
 
         // Night.
         c.OnClock(22.5f, "Clear");
@@ -471,10 +567,17 @@ public partial class Main : Node
         await Wait(0.6);
         Log("key 2 (draw): equipped " + c.DebugWeapon);
         c.DebugTeleport(new Vector3(-950, 0, 700), 0);
-        c.Me!.ToggleView();
+        if (!c.Me!.ThirdPerson) c.Me.ToggleView();
         await Wait(1.5);
         Shot("07b_pistol_third_person.png");
+        c.DebugForceAim = true;
+        await Wait(0.8);
+        Shot("07c_pistol_mirando_3p.png");
         c.Me.ToggleView();
+        await Wait(0.8);
+        Shot("07d_pistol_mirando_1p.png");
+        c.DebugForceAim = false;
+        await Wait(0.5);
         c.DrawSlot(3);
         await Wait(0.6);
         Log("key 3: equipped " + c.DebugWeapon);

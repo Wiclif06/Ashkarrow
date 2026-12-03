@@ -154,7 +154,7 @@ public class ItemDefinition
     public bool HasDurability { get; set; }
 }
 
-public enum ContainerKind { CharacterInventory, Corpse, WorldLoot, Storage, Safe, VehicleTrunk, Trader }
+public enum ContainerKind { CharacterInventory, Corpse, WorldLoot, Storage, Safe, VehicleTrunk, Trader, GroundPile }
 
 public class Container
 {

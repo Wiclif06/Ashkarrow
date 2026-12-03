@@ -139,7 +139,7 @@ public partial class Hud : Control
             pips.AddChild(_danger[i]);
         }
         left.AddChild(pips);
-        row.AddChild(new ColorRect { Color = Hair, CustomMinimumSize = new Vector2(1, 0), MouseFilter = MouseFilterEnum.Ignore });
+        left.Visible = false;   // region name and risk are shown on the map (M), not on screen
         var right = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         right.AddThemeConstantOverride("separation", 2);
         row.AddChild(right);
@@ -352,6 +352,15 @@ public partial class Hud : Control
 
     public void SetHeading(float yaw) => _compass.Heading = Mathf.PosMod(-Mathf.RadToDeg(yaw), 360f);
 
+    /// <summary>Map waypoint on the compass: bearing in degrees (same convention as the heading) and distance.</summary>
+    public void SetMarker(float? bearing, float distance)
+    {
+        if (_compass.Marker == bearing && Mathf.Abs(_compass.MarkerDistance - distance) < 1) return;
+        _compass.Marker = bearing;
+        _compass.MarkerDistance = distance;
+        _compass.QueueRedraw();
+    }
+
     /// <summary>Accepts "[E] Vasculhar" style text; the bracketed key becomes a keycap.</summary>
     public void SetPrompt(string text)
     {
@@ -451,6 +460,8 @@ public partial class Hud : Control
         public float Heading { get => _heading; set { if (Mathf.Abs(Mathf.AngleDifference(Mathf.DegToRad(value), Mathf.DegToRad(_heading))) > 0.002f) { _heading = value; QueueRedraw(); } } }
 
         static readonly string[] Names = ["N", "NE", "L", "SE", "S", "SO", "O", "NO"];
+        public float? Marker;
+        public float MarkerDistance;
 
         public override void _Draw()
         {
@@ -481,6 +492,16 @@ public partial class Hud : Control
                 }
             }
             DrawColoredPolygon([new Vector2(mid - 5, 0), new Vector2(mid + 5, 0), new Vector2(mid, 6)], new Color(1f, 0.6f, 0.3f));
+            if (Marker is { } m)
+            {
+                var off = Mathf.Clamp(Mathf.Wrap(m - _heading, -180f, 180f) * pxPerDeg, -mid + 8, mid - 8);
+                var x = mid + off;
+                var pin = new Color(0.95f, 0.22f, 0.18f);
+                DrawColoredPolygon([new Vector2(x, 2), new Vector2(x + 6, 9), new Vector2(x, 16), new Vector2(x - 6, 9)], pin);
+                var label = $"{MarkerDistance:0} m";
+                var tw = font.GetStringSize(label, HorizontalAlignment.Left, -1, 9).X;
+                DrawString(font, new Vector2(Mathf.Clamp(x - tw / 2, 0, w - tw), 28), label, HorizontalAlignment.Left, -1, 9, pin);
+            }
         }
     }
 }

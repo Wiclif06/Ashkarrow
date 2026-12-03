@@ -12,6 +12,7 @@ namespace Ashkarrow.Net;
 
 public class ServerPlayer
 {
+    public bool Aim;
     public int Peer;
     public Guid AccountId, CharacterId, Inventory;
     public string Name = "", Model = Survivors.Default;
@@ -40,7 +41,9 @@ public class ServerPlayer
         (true, true) => "LeftArm, LeftLeg", (true, false) => "LeftLeg", (false, true) => "LeftArm", _ => "None",
     };
 
-    public string SentWeapon = "";
+    public string SentWeapon = "", SentLook = "";
+    /// <summary>Worn clothing shown on the character model (sorted definition ids).</summary>
+    public string Look => Alive ? string.Join(",", Worn.Values.Select(id => Items.FirstOrDefault(i => i.Id == id)?.DefinitionId).Where(d => d is not null).Order()) : "";
     public string HeldWeapon => Alive && EquippedItem is { } held && ItemRules.Weapons.ContainsKey(held.DefinitionId) ? held.DefinitionId : "";
     public ItemDto? EquippedItem => Equipped is { } id ? Items.FirstOrDefault(i => i.Id == id) : null;
     public WeaponDef Weapon => EquippedItem is { } it && ItemRules.Weapons.TryGetValue(it.DefinitionId, out var w) ? w : ItemRules.Fists;
@@ -150,7 +153,7 @@ public partial class ServerGame : Node3D
                 loot = _loot.Select(l => new { c = l.Key, p = V(l.Value.Pos), i = l.Value.Item, n = l.Value.Name, t = l.Value.Tier }),
                 corpses = _corpses.Select(k => new { c = k.Key, p = V(k.Value.Pos), n = k.Value.Name, m = k.Value.Model }),
                 doors = _openDoors,
-                players = _players.Values.Where(o => o.Peer != peer).Select(o => new { peer = o.Peer, name = o.Name, model = o.Model, weapon = o.HeldWeapon }),
+                players = _players.Values.Where(o => o.Peer != peer).Select(o => new { peer = o.Peer, name = o.Name, model = o.Model, weapon = o.HeldWeapon, look = o.Look }),
                 model = p.Model,
             };
             _net.RpcId(peer, GameNet.MethodName.Welcome, JsonSerializer.Serialize(welcome, Json));
@@ -222,6 +225,39 @@ public partial class ServerGame : Node3D
         return pos;
     }
 
+    /// <summary>
+    /// Test hook: shots it takes to kill each kind of infected in each body part (through the real hit code), the
+    /// zones a few sample impacts are classified as, and the player shot counts.
+    /// </summary>
+    public string DebugShotTest(int peer)
+    {
+        if (!_players.TryGetValue(peer, out var p)) return "no player";
+        var parts = new List<string>();
+        foreach (var kind in new[] { ZombieKind.Common, ZombieKind.Runner, ZombieKind.Military, ZombieKind.Brute })
+            foreach (var zone in new[] { ItemRules.HitZone.Head, ItemRules.HitZone.Body, ItemRules.HitZone.Limb })
+            {
+                var z = Zombie.Create(_nextZombieId++, kind, p.Pos + new Vector3(0, -50, 0));
+                _zombies[z.Id] = z;
+                AddChild(z);
+                var shots = 0;
+                while (z.State != ZombieState.Dead && shots < 50) { ShootZombie(z, zone, z.GlobalPosition, p); shots++; }
+                parts.Add($"{kind}/{zone}={shots}");
+                _zombies.Remove(z.Id);
+                z.QueueFree();
+            }
+        foreach (var zone in new[] { ItemRules.HitZone.Head, ItemRules.HitZone.Body, ItemRules.HitZone.Limb })
+        {
+            double health = 100;
+            var shots = 0;
+            while (health > 0 && shots < 50) { health -= 100f / ItemRules.ShotsToKill(zone, true) + 0.01f; shots++; }
+            parts.Add($"Player/{zone}={shots}");
+        }
+        var fwd = new Vector3(0, 0, -1);
+        parts.Add($"zones: head={Zone(new Vector3(0, 1.6f, 0.2f), Vector3.Zero, 1.45f, fwd)} chest={Zone(new Vector3(0.05f, 1.2f, 0.35f), Vector3.Zero, 1.45f, fwd)}" +
+                  $" arm={Zone(new Vector3(0.3f, 1.2f, 0.15f), Vector3.Zero, 1.45f, fwd)} leg={Zone(new Vector3(0.1f, 0.5f, 0.3f), Vector3.Zero, 1.45f, fwd)}");
+        return string.Join(" ", parts);
+    }
+
     /// <summary>Test hook: a crate whose item id starts with <paramref name="prefix"/> (asks the backend crate by crate).</summary>
     public async Task<(Vector3 Pos, string Item)?> DebugFindLoot(string prefix)
     {
@@ -284,6 +320,7 @@ public partial class ServerGame : Node3D
         p.Pitch = pitch;
         p.Sprint = (flags & 1) != 0 && p.Stamina > 1 && !p.LegFracture;
         p.Crouch = (flags & 2) != 0;
+        p.Aim = (flags & 4) != 0;
         p.LastMoveAt = _now;
         p.Hitbox.GlobalPosition = pos;
     }
@@ -318,6 +355,8 @@ public partial class ServerGame : Node3D
         var kind = w.Pellets > 1 ? 4 : w.Damage >= 80 ? 5 : 1;
         var space = GetWorld3D().DirectSpaceState;
         var endPoint = origin + dir * w.Range;
+        var shotZombies = new Dictionary<Zombie, (ItemRules.HitZone Zone, Vector3 At)>();
+        var shotPlayers = new Dictionary<ServerPlayer, (ItemRules.HitZone Zone, Vector3 At, Vector3 Dir)>();
         for (var i = 0; i < w.Pellets; i++)
         {
             var d = (dir + new Vector3(_rng.RandfRange(-1, 1), _rng.RandfRange(-1, 1), _rng.RandfRange(-1, 1)) * w.Spread * (p.Sprint ? 2.5f : 1f)).Normalized();
@@ -328,15 +367,27 @@ public partial class ServerGame : Node3D
             var at = (Vector3)hit["position"];
             if (i == 0) endPoint = at;
             var collider = hit["collider"].As<Node>();
-            if (collider is Zombie z) DamageZombie(z, w, at, p);
+            if (collider is Zombie z)
+            {
+                var zone = Zone(at, z.GlobalPosition, z.HeadHeight, d);
+                if (!shotZombies.TryGetValue(z, out var prev) || zone < prev.Zone) shotZombies[z] = (zone, at);
+            }
             else if (collider is StaticBody3D sb && sb.HasMeta("peer") && _players.TryGetValue(sb.GetMeta("peer").AsInt32(), out var victim))
             {
-                var mult = Region(at.Y - victim.Pos.Y, 1.45f);
-                DamagePlayer(victim, w.Damage * mult * (float)_settings.PvpDamageMultiplier, $"Morto por {p.Name}", p.CharacterId, at - origin);
-                _net.Rpc(GameNet.MethodName.Effect, 2, at, -d);
-                _net.RpcId(p.Peer, GameNet.MethodName.Effect, victim.Alive ? 10 : 11, at, at);
+                var zone = Zone(at, victim.Pos, 1.45f, d);
+                if (!shotPlayers.TryGetValue(victim, out var prev) || zone < prev.Zone) shotPlayers[victim] = (zone, at, d);
             }
             else if (w.Mode != FireMode.Melee) _net.Rpc(GameNet.MethodName.Effect, 3, at, (Vector3)hit["normal"]);
+        }
+        foreach (var (z, hitZ) in shotZombies) ShootZombie(z, hitZ.Zone, hitZ.At, p);
+        foreach (var (victim, hitP) in shotPlayers)
+        {
+            // Fixed shot counts: a share of full health per hit (armour does not change the count).
+            var damage = 100f / ItemRules.ShotsToKill(hitP.Zone, true) + 0.01f;
+            DamagePlayer(victim, damage, $"Morto por {p.Name}", p.CharacterId, hitP.At - origin, ignoreArmor: true);
+            _net.Rpc(GameNet.MethodName.Effect, 2, hitP.At, -hitP.Dir);
+            _net.RpcId(p.Peer, GameNet.MethodName.Effect, victim.Alive ? 10 : 11, hitP.At, hitP.At);
+            if (hitP.Zone == ItemRules.HitZone.Head && !victim.Alive) _net.RpcId(p.Peer, GameNet.MethodName.Notice, "Tiro na cabeça");
         }
         _net.Rpc(GameNet.MethodName.Effect, kind, origin, endPoint);
         if (w.Mode != FireMode.Melee)
@@ -385,6 +436,45 @@ public partial class ServerGame : Node3D
         }
     }
 
+    /// <summary>
+    /// Body part hit: head above the neck line; legs and feet low; arms and hands on the flanks, i.e. far to the side
+    /// of the bullet's path through the body (every hit lands on the capsule's surface, so the side offset is what
+    /// tells a torso hit from one on the arm held beside it).
+    /// </summary>
+    static ItemRules.HitZone Zone(Vector3 at, Vector3 feet, float headHeight, Vector3 shotDir)
+    {
+        var dy = at.Y - feet.Y;
+        if (dy >= headHeight) return ItemRules.HitZone.Head;
+        if (dy < 0.85f) return ItemRules.HitZone.Limb;
+        var flat = new Vector3(shotDir.X, 0, shotDir.Z);
+        if (flat.LengthSquared() > 1e-4f)
+        {
+            var side = new Vector3(-flat.Z, 0, flat.X).Normalized();
+            if (Mathf.Abs((at - feet).Dot(side)) > 0.22f) return ItemRules.HitZone.Limb;
+        }
+        return ItemRules.HitZone.Body;
+    }
+
+    void ShootZombie(Zombie z, ItemRules.HitZone zone, Vector3 at, ServerPlayer by)
+    {
+        if (z.State == ZombieState.Dead) return;
+        DebugZombieHits++;
+        z.Health -= Zombie.MaxHealth(z.Kind) / ItemRules.ShotsToKill(zone, false) + 0.01f;
+        z.Hear(by.Pos, _now);
+        z.Stagger(_now, 0.25, (z.GlobalPosition - by.Pos) with { Y = 0 });
+        _net.Rpc(GameNet.MethodName.Effect, 2, at, Vector3.Up);
+        if (z.Health <= 0)
+        {
+            z.Kill(_now);
+            _net.RpcId(by.Peer, GameNet.MethodName.Effect, 11, at, at);
+            if (zone == ItemRules.HitZone.Head) _net.RpcId(by.Peer, GameNet.MethodName.Notice, "Tiro na cabeça");
+        }
+        else _net.RpcId(by.Peer, GameNet.MethodName.Effect, 10, at, at);
+    }
+
+    /// <summary>Last zone hit, for tests.</summary>
+    public static ItemRules.HitZone DebugZone(Vector3 at, Vector3 feet, float head, Vector3 dir) => Zone(at, feet, head, dir);
+
     static float Region(float heightAboveFeet, float head) =>
         heightAboveFeet >= head ? ItemRules.HeadshotMultiplier : heightAboveFeet < 0.85f ? ItemRules.LimbMultiplier : 1f;
 
@@ -406,10 +496,10 @@ public partial class ServerGame : Node3D
         else _net.RpcId(by.Peer, GameNet.MethodName.Effect, 10, at, at);
     }
 
-    void DamagePlayer(ServerPlayer p, float amount, string cause, Guid? attacker, Vector3 dir)
+    void DamagePlayer(ServerPlayer p, float amount, string cause, Guid? attacker, Vector3 dir, bool ignoreArmor = false)
     {
         if (!p.Alive || p.Invincible || amount <= 0) return;
-        amount *= (float)(1 - p.Armor);
+        if (!ignoreArmor) amount *= (float)(1 - p.Armor);
         p.Health -= amount;
         _net.RpcId(p.Peer, GameNet.MethodName.Hurt, amount, dir);
         if (p.Health <= 0) _ = Die(p, cause, attacker);
@@ -639,6 +729,103 @@ public partial class ServerGame : Node3D
         SendPrivate(p);
     }
 
+    // ------------------------------------------------------------------ inventory screen (drag and drop)
+
+    readonly Dictionary<Guid, DateTime> _piles = new();   // dropped piles → when the backend despawns them (UTC)
+
+    /// <summary>Wear / take off a piece of clothing (or hold / holster a weapon) explicitly.</summary>
+    public void OnSetWorn(int peer, string itemText, bool on)
+    {
+        if (!_players.TryGetValue(peer, out var p) || !p.Alive || !Guid.TryParse(itemText, out var id)) return;
+        if (p.Items.FirstOrDefault(i => i.Id == id) is not { } item) return;
+        if (ItemRules.Weapons.ContainsKey(item.DefinitionId))
+        {
+            if (on != (p.Equipped == id)) OnEquip(peer, itemText);
+            return;
+        }
+        if (!ItemRules.Clothing.TryGetValue(item.DefinitionId, out var cloth)) { Notice(p, "Isso não é de vestir."); SendInventory(p); return; }
+        var wearing = p.Worn.TryGetValue(cloth.Slot, out var current) && current == id;
+        if (on != wearing) ToggleWear(p, item, cloth);
+    }
+
+    /// <summary>Take one item from the ground (a loot spot, a dropped pile or an open corpse), optionally straight onto the body.</summary>
+    public async void OnPickUpItem(int peer, string containerText, string itemText, bool wear)
+    {
+        if (!_players.TryGetValue(peer, out var p) || !p.Alive || p.Busy || !Guid.TryParse(containerText, out var cid)) return;
+        if (!CanReach(p, cid, out var title)) { Notice(p, "Muito longe."); return; }
+        p.Busy = true;
+        Guid? taken = null;
+        try
+        {
+            var c = await _api.Container(cid);
+            var it = Guid.TryParse(itemText, out var wanted) ? c.Items.FirstOrDefault(i => i.Id == wanted) : c.Items.FirstOrDefault();
+            if (it is null) Notice(p, "Alguém pegou primeiro.");
+            else
+            {
+                taken = (await _api.Move(BackendClient.NewOp(), it.Id, p.Inventory, p.CharacterId)).MovedItemId;
+                Notice(p, it.Quantity > 1 ? $"Pegou: {it.Name} ×{it.Quantity}" : $"Pegou: {it.Name}");
+            }
+        }
+        catch (BackendException e) { Notice(p, e.Code == "container_overweight" ? "Mochila cheia: peso máximo atingido." : e.Status == 404 ? "Não há mais nada aqui." : e.Message); }
+        finally { p.Busy = false; }
+        await RefreshInventory(p);
+        if (wear && taken is { } t && p.Items.FirstOrDefault(i => i.Id == t) is { } got)
+        {
+            if (ItemRules.Clothing.TryGetValue(got.DefinitionId, out var cl)) { p.Worn[cl.Slot] = t; Notice(p, $"Vestiu: {got.Name} ({ItemRules.SlotPt(cl.Slot)})"); }
+            else if (ItemRules.Weapons.ContainsKey(got.DefinitionId)) p.Equipped = t;
+        }
+        SendInventory(p);
+        SendPrivate(p);
+        await RefreshSpot(cid);
+        if (p.OpenContainer == cid) await SendContainer(p, cid, title);
+    }
+
+    /// <summary>Drop an item on the ground in front of the player (a pile anyone can pick up until it despawns).</summary>
+    public async void OnDrop(int peer, string itemText)
+    {
+        if (!_players.TryGetValue(peer, out var p) || !p.Alive || p.Busy || !Guid.TryParse(itemText, out var id)) return;
+        if (p.Items.FirstOrDefault(i => i.Id == id) is not { } item) return;
+        if (p.Equipped == id) p.Equipped = null;
+        foreach (var slot in p.Worn.Where(w => w.Value == id).Select(w => w.Key).ToList()) p.Worn.Remove(slot);
+        var forward = new Vector3(-Mathf.Sin(p.Yaw), 0, -Mathf.Cos(p.Yaw));
+        var pos = _world.Ground(p.Pos.X + forward.X * 0.7f, p.Pos.Z + forward.Z * 0.7f);
+        if (pos.Y < p.Pos.Y - 1.5f || pos.Y > p.Pos.Y + 1.5f) pos = p.Pos;   // inside buildings the terrain is not the floor
+        p.Busy = true;
+        try
+        {
+            var r = await _api.Drop(BackendClient.NewOp(), id, new Vec3(pos.X, pos.Y, pos.Z), p.CharacterId);
+            _loot[r.ContainerId] = (pos, item.DefinitionId, item.Name, 0);
+            _piles[r.ContainerId] = r.ExpiresAt;
+            _net.Rpc(GameNet.MethodName.GroundAdded, r.ContainerId.ToString(), pos, item.DefinitionId, item.Name);
+            Notice(p, $"Largou: {item.Name}");
+        }
+        catch (BackendException e) { Notice(p, e.Message); }
+        finally { p.Busy = false; }
+        await RefreshInventory(p);
+        SendInventory(p);
+        SendPrivate(p);
+    }
+
+    /// <summary>Re-reads what lies on a ground spot and updates everyone's view of it.</summary>
+    async Task RefreshSpot(Guid cid)
+    {
+        if (!_loot.ContainsKey(cid)) return;
+        try { SetLoot(cid, (await _api.Container(cid)).Items.FirstOrDefault()); }
+        catch (BackendException e) when (e.Status == 404) { SetLoot(cid, null); if (_piles.Remove(cid)) _loot.Remove(cid); }
+        catch (BackendException) { }
+    }
+
+    /// <summary>Dropped piles the backend has despawned disappear for everyone.</summary>
+    void ExpirePiles()
+    {
+        foreach (var (cid, at) in _piles.Where(p => p.Value <= DateTime.UtcNow).ToList())
+        {
+            _piles.Remove(cid);
+            SetLoot(cid, null);
+            _loot.Remove(cid);
+        }
+    }
+
     void SetLoot(Guid cid, ItemDto? top)
     {
         if (!_loot.TryGetValue(cid, out var l)) return;
@@ -784,6 +971,7 @@ public partial class ServerGame : Node3D
     {
         _now += delta;
         if (!_ready) return;
+        if ((int)_now != (int)(_now - delta)) ExpirePiles();   // once a second
         var night = _hour < 6 || _hour > 19;
 
         foreach (var z in _zombies.Values)
@@ -905,7 +1093,7 @@ public partial class ServerGame : Node3D
             ids[i] = p.Peer;
             data[i * 6] = p.Pos.X; data[i * 6 + 1] = p.Pos.Y; data[i * 6 + 2] = p.Pos.Z;
             data[i * 6 + 3] = p.Yaw; data[i * 6 + 4] = p.Pitch;
-            data[i * 6 + 5] = (p.Alive ? 1 : 0) | (p.Sprint ? 2 : 0) | (p.Crouch ? 4 : 0);
+            data[i * 6 + 5] = (p.Alive ? 1 : 0) | (p.Sprint ? 2 : 0) | (p.Crouch ? 4 : 0) | (p.Aim ? 8 : 0);
         }
         _net.Rpc(GameNet.MethodName.Players, ids, data);
         foreach (var p in _players.Values)
@@ -913,6 +1101,12 @@ public partial class ServerGame : Node3D
             {
                 p.SentWeapon = p.HeldWeapon;
                 _net.Rpc(GameNet.MethodName.PlayerWeapon, p.Peer, p.SentWeapon);
+            }
+        foreach (var p in _players.Values)
+            if (p.Look != p.SentLook)
+            {
+                p.SentLook = p.Look;
+                _net.Rpc(GameNet.MethodName.PlayerLook, p.Peer, p.SentLook);
             }
 
         var zs = _zombies.Values.ToList();

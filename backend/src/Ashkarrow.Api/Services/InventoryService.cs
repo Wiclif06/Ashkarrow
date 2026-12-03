@@ -17,6 +17,8 @@ public record MoveItemRequest(string OperationId, Guid ItemId, Guid ToContainerI
 public record MoveItemResult(Guid MovedItemId, Guid? RemainderItemId, int MovedQuantity, Guid FromContainerId, Guid ToContainerId);
 public record ConsumeResult(Guid ItemId, int ConsumedQuantity, int RemainingQuantity, string DefinitionId);
 public record SpawnedLoot(Guid SpawnPointId, Guid ItemId, string DefinitionId, int Quantity);
+public record DropItemRequest(string OperationId, Vec3 Position, Guid? ActorCharacterId);
+public record DropItemResult(Guid ContainerId, Guid ItemId, Vec3 Position, DateTime ExpiresAt);
 
 public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempotency, AuditService audit, Random random)
 {
@@ -115,6 +117,29 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
 
             await OnContainerMaybeEmptiedAsync(from, item, ct);
             return new MoveItemResult(movedId, remainderId, qty, from.Id, to.Id);
+        }, ct);
+
+    /// <summary>Puts a whole item stack on the ground: a new pile container at the position that despawns like a corpse.</summary>
+    public Task<DropItemResult> DropAsync(Guid itemId, DropItemRequest r, CancellationToken ct) =>
+        idempotency.RunAsync(r.OperationId, "item.drop", async () =>
+        {
+            var item = await db.Items.FirstOrDefaultAsync(i => i.Id == itemId, ct) ?? throw GameException.NotFound("Item");
+            var from = await db.Containers.FirstAsync(c => c.Id == item.ContainerId, ct);
+            if (r.ActorCharacterId is { } actorId) await EnsureAccessAsync(actorId, from, ct);
+            var settings = await db.Settings.AsNoTracking().FirstAsync(ct);
+            var pile = new Container
+            {
+                Kind = ContainerKind.GroundPile, MaxWeight = 1_000, MaxSlots = 20,
+                PosX = r.Position.X, PosY = r.Position.Y, PosZ = r.Position.Z,
+                CreatedAt = Now, ExpiresAt = Now.AddMinutes(settings.CorpseDespawnMinutes),
+            };
+            db.Containers.Add(pile);
+            item.ContainerId = pile.Id;
+            item.Slot = null;
+            item.Version++;
+            await OnContainerMaybeEmptiedAsync(from, item, ct);
+            audit.Log(Actor.System, "item.drop", details: new { item = item.Id, item.DefinitionId, pile = pile.Id, actor = r.ActorCharacterId });
+            return new DropItemResult(pile.Id, item.Id, r.Position, pile.ExpiresAt.Value);
         }, ct);
 
     void Take(ItemInstance item, int qty)
@@ -216,10 +241,11 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
     /// <summary>When a world loot container is emptied, its spawn point starts the respawn timer.</summary>
     async Task OnContainerMaybeEmptiedAsync(Container from, ItemInstance movedItem, CancellationToken ct)
     {
-        if (from.Kind != ContainerKind.WorldLoot) return;
+        if (from.Kind is not (ContainerKind.WorldLoot or ContainerKind.GroundPile)) return;
         var stillHasItems = await db.Items.AnyAsync(i => i.ContainerId == from.Id && i.Id != movedItem.Id, ct)
                             || (movedItem.ContainerId == from.Id && movedItem.Quantity > 0 && db.Entry(movedItem).State != EntityState.Deleted);
         if (stillHasItems) return;
+        if (from.Kind == ContainerKind.GroundPile) { db.Containers.Remove(from); return; }   // picked clean: the pile is gone
         var point = await db.LootSpawnPoints.FirstOrDefaultAsync(p => p.ContainerId == from.Id, ct);
         if (point is null) return;
         var settings = await db.Settings.AsNoTracking().FirstAsync(ct);
@@ -263,6 +289,13 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
             }
             existing.Region = p.Region;
             existing.DangerTier = p.DangerTier;
+            if (existing.Categories != (p.Categories ?? "") && db.Entry(existing).State != EntityState.Added)
+            {
+                // The map changed what this spot holds: clear the stale loot and restock it on the next tick.
+                db.Items.RemoveRange(await db.Items.Where(i => i.ContainerId == existing.ContainerId && i.Origin == "loot").ToListAsync(ct));
+                existing.NextSpawnAt = Now;
+                existing.LastDefinitionId = null;
+            }
             existing.Categories = p.Categories ?? "";
             existing.PosX = p.Position.X; existing.PosY = p.Position.Y; existing.PosZ = p.Position.Z;
         }

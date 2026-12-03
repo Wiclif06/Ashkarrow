@@ -17,12 +17,22 @@ public static class GroundItems
         var spin = (Mathf.Abs(seed.GetHashCode()) % 628) / 100f;
         root.Rotation = new Vector3(0, spin, 0);
 
+        // Weapons: the same model as in the hands, lying on its side.
+        if (ItemRules.Weapons.ContainsKey(defId) && WeaponModels.For(defId) is { } look)
+        {
+            var w = new MeshInstance3D
+            {
+                Mesh = look.Mesh, Scale = Vector3.One * (look.TwoHanded ? 1f : look.HandScale * 0.9f), RotationDegrees = new Vector3(90, 0, 0),
+                VisibilityRangeEnd = 70, VisibilityRangeEndMargin = 8, VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self,
+            };
+            var wb = w.Transform * look.Mesh.GetAabb();
+            w.Position = new Vector3(-wb.GetCenter().X, -wb.Position.Y + 0.005f, -wb.GetCenter().Z);
+            root.AddChild(w);
+            return root;
+        }
+
         var (path, hide, scale, tilt) = defId switch
         {
-            var d when d.StartsWith("pistol_") => (P("service_pistol"), new[] { "_b", "magazine", "bullet" }, 1.0f, new Vector3(0, 0, 90)),
-            var d when d.StartsWith("rifle_") || d.StartsWith("smg_") || d.StartsWith("shotgun_") || d.StartsWith("sniper_")
-                => (P("service_pistol"), new[] { "_b", "magazine", "bullet" }, 1.8f, new Vector3(0, 0, 90)),
-            var d when d.StartsWith("melee_") => (P("fish_knife"), [], 1.2f, new Vector3(0, 0, 90)),
             var d when d.StartsWith("ammo_") => (P("ammo_box"), [], 1f, Vector3.Zero),
             var d when d.StartsWith("med_") => (P("medical_box"), [], 0.75f, Vector3.Zero),
             var d when d.StartsWith("food_") || d.StartsWith("drink_") => (P("cardboard_box_01"), [], 0.38f, Vector3.Zero),
@@ -54,7 +64,6 @@ public static class GroundItems
     /// <summary>Folded clothing / soft gear: a soft-edged slab tinted per item.</summary>
     static void Fabric(MeshInstance3D mi, string defId)
     {
-        var military = defId.StartsWith("mil_");
         var size = defId switch
         {
             "mil_backpack" => new Vector3(0.42f, 0.22f, 0.32f),
@@ -64,7 +73,19 @@ public static class GroundItems
             "cloth_beanie" or "cloth_cap" or "cloth_gloves" => new Vector3(0.2f, 0.05f, 0.18f),
             _ => new Vector3(0.38f, 0.07f, 0.3f),
         };
-        var color = defId switch
+        var color = ClothColor(defId);
+        mi.Mesh = defId == "mil_helmet"
+            ? new SphereMesh { Radius = 0.15f, Height = 0.16f, IsHemisphere = true }
+            : new BoxMesh { Size = size };
+        mi.MaterialOverride = new StandardMaterial3D { AlbedoColor = color, Roughness = 0.95f };
+        mi.Position = new Vector3(0, defId == "mil_helmet" ? 0 : size.Y / 2, 0);
+    }
+
+    /// <summary>Main colour of a clothing item (ground model, inventory icon).</summary>
+    public static Color ClothColor(string defId)
+    {
+        var military = defId.StartsWith("mil_");
+        return defId switch
         {
             "cloth_jeans" => new Color(0.2f, 0.27f, 0.4f),
             "cloth_raincoat" => new Color(0.75f, 0.6f, 0.12f),
@@ -75,10 +96,5 @@ public static class GroundItems
             "cloth_tshirt" or "cloth_sneakers" => new Color(0.82f, 0.82f, 0.78f),
             _ => military ? new Color(0.3f, 0.32f, 0.22f) : new Color(0.45f, 0.4f, 0.33f),
         };
-        mi.Mesh = defId == "mil_helmet"
-            ? new SphereMesh { Radius = 0.15f, Height = 0.16f, IsHemisphere = true }
-            : new BoxMesh { Size = size };
-        mi.MaterialOverride = new StandardMaterial3D { AlbedoColor = color, Roughness = 0.95f };
-        mi.Position = new Vector3(0, defId == "mil_helmet" ? 0 : size.Y / 2, 0);
     }
 }

@@ -30,6 +30,7 @@ public record MoveResult(Guid MovedItemId, Guid? RemainderItemId, int MovedQuant
 public record ConsumeResult(Guid ItemId, int ConsumedQuantity, int RemainingQuantity, string DefinitionId);
 public record DeathResult(Guid CharacterId, Guid CorpseContainerId, int ItemsDropped, Vec3 Position);
 public record SpawnedLoot(Guid SpawnPointId, Guid ItemId, string DefinitionId, int Quantity);
+public record DropResult(Guid ContainerId, Guid ItemId, Vec3 Position, DateTime ExpiresAt);
 public record SpawnPointDto(Guid Id, Guid ContainerId, string Region, int DangerTier, Vec3 Position, bool HasItems, string? ItemId = null, string? ItemName = null);
 public record StateSaveResult(bool Accepted, bool PositionRejected, Vec3 Position, string? Reason);
 public record ServerSettings(string ServerName, int MaxPlayers, string Perspective, string Weather, double WorldTimeScale,
@@ -94,6 +95,8 @@ public class BackendClient
     public Task<ContainerDto> Container(Guid id) => Send<ContainerDto>(HttpMethod.Get, $"/server/containers/{id}");
     public Task<MoveResult> Move(string op, Guid itemId, Guid to, Guid? actor, int? qty = null) =>
         Send<MoveResult>(HttpMethod.Post, "/server/items/move", new { operationId = op, itemId, toContainerId = to, quantity = qty, actorCharacterId = actor });
+    public Task<DropResult> Drop(string op, Guid itemId, Vec3 pos, Guid? actor) =>
+        Send<DropResult>(HttpMethod.Post, $"/server/items/{itemId}/drop", new { operationId = op, position = pos, actorCharacterId = actor });
     public Task<ConsumeResult> Consume(string op, Guid itemId, int qty, Guid? actor) =>
         Send<ConsumeResult>(HttpMethod.Post, "/server/items/consume", new { operationId = op, itemId, quantity = qty, actorCharacterId = actor });
     public Task<bool> UpsertSpawnPoints(object points) => Send<bool>(HttpMethod.Post, "/server/loot/spawn-points", points);

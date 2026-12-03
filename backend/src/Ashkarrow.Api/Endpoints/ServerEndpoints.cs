@@ -77,6 +77,7 @@ public static class ServerEndpoints
         // Inventory & loot -------------------------------------------------------
         s.MapGet("/containers/{id:guid}", (Guid id, InventoryService inv, CancellationToken ct) => inv.GetContainerAsync(id, ct));
         s.MapPost("/items/move", (MoveItemRequest r, InventoryService inv, CancellationToken ct) => inv.MoveAsync(r, ct));
+        s.MapPost("/items/{id:guid}/drop", (Guid id, DropItemRequest r, InventoryService inv, CancellationToken ct) => inv.DropAsync(id, r, ct));
         s.MapPost("/items/consume", (ConsumeRequest r, InventoryService inv, CancellationToken ct) => inv.ConsumeAsync(r.OperationId, r.ItemId, r.Quantity, r.ActorCharacterId, ct));
         s.MapPut("/items/{id:guid}/durability", (Guid id, DurabilityRequest r, InventoryService inv, CancellationToken ct) => inv.SetDurabilityAsync(id, r.Durability, ct));
         s.MapPost("/loot/spawn-points", async (List<InventoryService.SpawnPointInput> points, InventoryService inv, CancellationToken ct) =>

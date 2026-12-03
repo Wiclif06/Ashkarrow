@@ -16,6 +16,7 @@ window/size/viewport_height=900
 [physics]
 common/physics_ticks_per_second=60
 3d/physics_engine="Jolt Physics"
+jolt_physics_3d/limits/max_bodies=65536
 
 [rendering]
 anti_aliasing/quality/msaa_3d=2

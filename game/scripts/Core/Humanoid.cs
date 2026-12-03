@@ -19,6 +19,14 @@ public partial class Humanoid : Node3D
     public bool Attacking { get; set; }
     public bool Staggering { get; set; }
     public bool Crouching { get; set; }
+    /// <summary>0 = weapon at the low ready, 1 = shouldered and aimed along <see cref="AimPitch"/>.</summary>
+    public float Aiming { get; set; }
+    /// <summary>Remote players: aim state from the network, eased into <see cref="Aiming"/>.</summary>
+    public float AimTarget { set => _aimTarget = value; }
+    float _aimTarget = -1;
+    /// <summary>Look pitch in radians (up positive).</summary>
+    public float AimPitch { get; set; }
+    ArmPose? _pose;
 
     // ------------------------------------------------------------------ rigged path
 
@@ -163,6 +171,7 @@ public partial class Humanoid : Node3D
         _held?.QueueFree();
         _held = null;
         var look = WeaponModels.For(weaponId);
+        if (look is null && _pose is not null) _pose.Active = false;
         if (look is null || _skeleton is null) return;
         if (_hand is null)
         {
@@ -173,6 +182,15 @@ public partial class Humanoid : Node3D
             _hand = new BoneAttachment3D { BoneIdx = bone };
             _skeleton.AddChild(_hand);
         }
+        // Firearms are held with both arms (low ready / aimed); melee weapons follow the animation.
+        var firearm = ItemRules.Weapons.TryGetValue(weaponId, out var wd) && wd.Mode != FireMode.Melee;
+        if (firearm && _pose is null)
+        {
+            _pose = new ArmPose { Owner = this };
+            _skeleton.AddChild(_pose);
+            _pose.Bind(_skeleton);
+        }
+        if (_pose is not null) { _pose.Look = firearm ? look : null; _pose.Active = firearm; }
         _held = new Node3D();
         var mesh = new MeshInstance3D { Mesh = look.Mesh, RotationDegrees = look.HandRotation, VisibilityRangeEnd = 120 };
         _held.AddChild(mesh);
@@ -186,6 +204,20 @@ public partial class Humanoid : Node3D
             _held.Scale = Vector3.One * k;
             _held.Position = look.HandOffset / Mathf.Max(inherited, 1e-4f);
         }).CallDeferred();
+    }
+
+    string _outfit = "";
+    List<Node> _outfitNodes = new();
+
+    /// <summary>Shows the worn clothing (comma-separated item definition ids) on the character.</summary>
+    public void SetOutfit(string defs)
+    {
+        if (defs == _outfit) return;
+        _outfit = defs;
+        foreach (var n in _outfitNodes) if (IsInstanceValid(n)) n.QueueFree();
+        _outfitNodes = new();
+        if (_rig is null || _skeleton is null || defs == "") return;
+        _outfitNodes = Outfit.Dress(this, _rig, _skeleton, defs.Split(',', System.StringSplitOptions.RemoveEmptyEntries));
     }
 
     void Play(string clip, float blend = 0.25f)
@@ -268,6 +300,7 @@ public partial class Humanoid : Node3D
     public override void _Process(double delta)
     {
         var d = (float)delta;
+        if (_aimTarget >= 0) Aiming = Mathf.MoveToward(Aiming, _aimTarget, d * 6f);
         if (_rig is not null) { UpdateRig(d); return; }
         if (_legL is null || _legR is null || _armL is null || _armR is null) return;
         if (Dead)
@@ -287,5 +320,96 @@ public partial class Humanoid : Node3D
         _armL.RotationDegrees = _armL.RotationDegrees with { X = baseArm - swing * 25f + attack };
         _armR.RotationDegrees = _armR.RotationDegrees with { X = baseArm + swing * 25f - attack };
         Scale = Scale with { Y = Mathf.Lerp(Scale.Y, (Crouching ? 0.72f : 1f) * Scale.X, d * 10f) };
+    }
+
+    /// <summary>
+    /// Two-handed weapon pose on top of the body animation: two-bone IK puts the right hand on the grip and the left
+    /// hand on the handguard (or around the pistol grip), the gun pointing at the low ready or along the aim.
+    /// </summary>
+    public partial class ArmPose : SkeletonModifier3D
+    {
+        public Humanoid Owner = null!;
+        public WeaponModels.Look? Look;
+        int _ra = -1, _rf = -1, _rh = -1, _la = -1, _lf = -1, _lh = -1;
+
+        public void Bind(Skeleton3D sk)
+        {
+            int Find(string suffix)
+            {
+                for (var i = 0; i < sk.GetBoneCount(); i++)
+                    if (sk.GetBoneName(i).EndsWith(suffix)) return i;
+                return -1;
+            }
+            _ra = Find("RightArm"); _rf = Find("RightForeArm"); _rh = Find("RightHand");
+            _la = Find("LeftArm"); _lf = Find("LeftForeArm"); _lh = Find("LeftHand");
+        }
+
+        public override void _ProcessModificationWithDelta(double delta)
+        {
+            var sk = GetSkeleton();
+            if (sk is null || Look is null || Owner.Dead || _ra < 0 || _rh < 0 || _la < 0 || _lh < 0) return;
+            // Work in the character's own space (feet at the origin, facing -Z, right = +X), then convert.
+            var toSkel = sk.GlobalTransform.AffineInverse() * Owner.GlobalTransform;
+            var toLocal = toSkel.AffineInverse();
+            var rs = toLocal * sk.GetBoneGlobalPose(_ra).Origin;
+            var ls = toLocal * sk.GetBoneGlobalPose(_la).Origin;
+            var a = Mathf.Clamp(Owner.Aiming, 0, 1);
+            var pitch = Mathf.Lerp(Look.TwoHanded ? -0.55f : -0.75f, Mathf.Clamp(Owner.AimPitch, -1.2f, 1.2f), a);
+            var dir = new Vector3(0, Mathf.Sin(pitch), -Mathf.Cos(pitch));
+            var right = Vector3.Right;
+            var up = dir.Cross(right).Normalized() * -1;   // perpendicular to the aim, pointing up
+            if (up.Y < 0) up = -up;
+            Vector3 grip, support;
+            if (Look.TwoHanded)
+            {
+                // Stock in the shoulder: the grip sits a forearm's length ahead of the right shoulder.
+                grip = rs + dir * Mathf.Lerp(0.22f, 0.26f, a) - right * Mathf.Lerp(0.0f, 0.06f, a) - up * Mathf.Lerp(0.12f, 0.07f, a);
+                support = grip + dir * Mathf.Min(0.34f, Look.Length * 0.38f) + up * 0.01f - right * 0.02f;
+            }
+            else
+            {
+                var chest = (rs + ls) / 2;
+                grip = chest + dir * Mathf.Lerp(0.36f, 0.5f, a) + right * 0.03f - up * Mathf.Lerp(0.1f, 0.06f, a);
+                support = grip - right * 0.045f - up * 0.025f + dir * 0.01f;
+            }
+            var back = Vector3.Back;
+            Solve(sk, _ra, _rf, _rh, toSkel * grip, toSkel * (rs + right * 0.35f - Vector3.Up * 0.5f + back * 0.15f));
+            Solve(sk, _la, _lf, _lh, toSkel * support, toSkel * (ls - right * 0.35f - Vector3.Up * 0.5f + back * 0.1f));
+            // Point the gun: the held mesh maps the barrel to the hand's +Y and the top to the hand's -X.
+            var hand = sk.GetBoneGlobalPose(_rh);
+            var scale = hand.Basis.Scale;
+            var y = (toSkel.Basis * dir).Normalized();
+            var x = -(toSkel.Basis * up).Normalized();
+            x = (x - y * x.Dot(y)).Normalized();
+            var z = x.Cross(y).Normalized();
+            hand.Basis = new Basis(x * scale.X, y * scale.Y, z * scale.Z);
+            sk.SetBoneGlobalPose(_rh, hand);
+        }
+
+        static void Solve(Skeleton3D sk, int upper, int lower, int hand, Vector3 target, Vector3 pole)
+        {
+            if (upper < 0 || lower < 0 || hand < 0) return;
+            var gu = sk.GetBoneGlobalPose(upper);
+            var gl = sk.GetBoneGlobalPose(lower);
+            var gh = sk.GetBoneGlobalPose(hand);
+            var s = gu.Origin;
+            float l1 = s.DistanceTo(gl.Origin), l2 = gl.Origin.DistanceTo(gh.Origin);
+            if (l1 < 1e-4f || l2 < 1e-4f) return;
+            var toT = target - s;
+            var dist = Mathf.Clamp(toT.Length(), Mathf.Abs(l1 - l2) + 1e-3f, (l1 + l2) * 0.999f);
+            var dir = toT.Normalized();
+            var along = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
+            var height = Mathf.Sqrt(Mathf.Max(l1 * l1 - along * along, 0));
+            var pd = pole - s;
+            pd = (pd - dir * pd.Dot(dir)).Normalized();
+            var elbow = s + dir * along + pd * height;
+            gu.Basis = new Basis(new Quaternion((gl.Origin - s).Normalized(), (elbow - s).Normalized())) * gu.Basis;
+            sk.SetBoneGlobalPose(upper, gu);
+            gl = sk.GetBoneGlobalPose(lower);
+            gh = sk.GetBoneGlobalPose(hand);
+            var wrist = s + dir * dist;
+            gl.Basis = new Basis(new Quaternion((gh.Origin - gl.Origin).Normalized(), (wrist - gl.Origin).Normalized())) * gl.Basis;
+            sk.SetBoneGlobalPose(lower, gl);
+        }
     }
 }

@@ -57,7 +57,10 @@ void fragment() {
 	mud = max(mud, shore);
 
 	// Grade the dry-grass scan towards a muted, damp olive.
-	vec3 alb = tex2(grass_albedo, uv, m) * vec3(0.72, 0.80, 0.58);
+	vec3 alb = tex2(grass_albedo, uv, m) * vec3(0.60, 0.76, 0.46);
+	// Lush meadow patches between the drier ones.
+	float lush = smoothstep(0.4, 0.7, fbm(wpos.xz * 0.008 + 31.0));
+	alb = mix(alb, alb * vec3(0.78, 1.0, 0.72), lush);
 	vec3 nrm = tex2(grass_normal, uv, m);
 	float rgh = tex2(grass_rough, uv, m).r;
 	alb = mix(alb, tex2(forest_albedo, uv * 1.4, m), forest);

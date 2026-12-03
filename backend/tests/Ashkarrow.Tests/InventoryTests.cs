@@ -49,6 +49,29 @@ public class InventoryTests
     }
 
     [Fact]
+    public async Task Dropped_item_lies_in_a_pile_that_vanishes_once_picked_up()
+    {
+        using var host = new TestHost();
+        var (_, c) = await host.PlayerAsync("dropper");
+        var server = host.GameServer();
+        var water = (await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}")).Items.Single(i => i.DefinitionId == "drink_water");
+
+        var op = Op();
+        var drop = await Post<DropItemResult>(server, $"/server/items/{water.Id}/drop", new DropItemRequest(op, new Vec3(10, 2, 20), c.Id));
+        var again = await Post<DropItemResult>(server, $"/server/items/{water.Id}/drop", new DropItemRequest(op, new Vec3(10, 2, 20), c.Id));
+        Assert.Equal(drop.ContainerId, again.ContainerId);   // retried drop is applied once
+        var pile = await Get<ContainerDto>(server, $"/server/containers/{drop.ContainerId}");
+        Assert.Equal(ContainerKind.GroundPile, pile.Kind);
+        Assert.Equal(water.Id, pile.Items.Single().Id);
+        Assert.NotNull(pile.ExpiresAt);
+        Assert.DoesNotContain((await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}")).Items, i => i.Id == water.Id);
+
+        await Post<MoveItemResult>(server, "/server/items/move", new MoveItemRequest(Op(), water.Id, c.InventoryContainerId, null, null, null, c.Id, null));
+        Assert.Contains((await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}")).Items, i => i.Id == water.Id);
+        Assert.False(await host.WithDb(db => db.Containers.AnyAsync(x => x.Id == drop.ContainerId)));
+    }
+
+    [Fact]
     public async Task Stale_version_and_double_spend_are_rejected()
     {
         using var host = new TestHost();

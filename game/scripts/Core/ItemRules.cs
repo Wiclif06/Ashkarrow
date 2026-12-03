@@ -79,6 +79,20 @@ public static class ItemRules
     public const float HeadshotMultiplier = 2.5f;
     public const float LimbMultiplier = 0.7f;
 
+    /// <summary>Where a bullet landed on a body.</summary>
+    public enum HitZone { Head, Body, Limb }
+
+    /// <summary>
+    /// Firearm shots needed to kill from full health, whatever the gun: infected die to 1 head shot, 3 body shots or
+    /// 5 shots in the arms, legs, hands or feet; players to 1, 10 and 20. A shotgun blast counts as one shot.
+    /// </summary>
+    public static int ShotsToKill(HitZone zone, bool player) => zone switch
+    {
+        HitZone.Head => 1,
+        HitZone.Body => player ? 10 : 3,
+        _ => player ? 20 : 5,
+    };
+
     public static string Pt(string category) => category switch
     {
         "Weapon" => "Arma", "Ammo" => "Munição", "Food" => "Alimento", "Medical" => "Medicamento",

@@ -30,6 +30,7 @@ public partial class ClientGame : Node3D
     readonly Dictionary<int, string> _names = new();
     readonly Dictionary<int, string> _models = new();
     readonly Dictionary<int, string> _held = new();
+    readonly Dictionary<int, string> _looks = new();
     readonly Dictionary<int, (Humanoid Body, Vector3 Target, float Yaw, double NextGroan)> _zombies = new();
     readonly Dictionary<string, (Node3D Node, Vector3 Pos, string Item, string Name)> _loot = new();
     readonly Dictionary<string, (Node3D Node, Vector3 Pos)> _corpses = new();
@@ -48,6 +49,8 @@ public partial class ClientGame : Node3D
     public Hud Hud => _hud;
     public InventoryUi InventoryScreen => _inv;
     public MapUi MapScreen => _map;
+    /// <summary>Test hook: the world as this client built it.</summary>
+    public WorldGen? World => _world;
 
     public ClientGame(GameNet net)
     {
@@ -74,6 +77,11 @@ public partial class ClientGame : Node3D
             OnEquip = id => ToServer(GameNet.MethodName.Equip, id),
             OnTake = (c, i) => ToServer(GameNet.MethodName.TakeItem, c, i),
             OnPut = (c, i) => ToServer(GameNet.MethodName.PutItem, c, i),
+            OnWear = (i, on) => ToServer(GameNet.MethodName.SetWorn, i, on),
+            OnDrop = i => ToServer(GameNet.MethodName.DropItem, i),
+            OnPickUp = (c, i, wear) => ToServer(GameNet.MethodName.PickUpItem, c, i, wear),
+            OnNotice = text => _hud.Notice(text),
+            Nearby = NearbyGround,
         };
         root.AddChild(_inv);
         _map = new MapUi { Player = () => _me is null ? null : (_me.GlobalPosition, _me.Rotation.Y) };
@@ -125,9 +133,12 @@ public partial class ClientGame : Node3D
             _names[p.GetProperty("peer").GetInt32()] = p.GetProperty("name").GetString()!;
             _models[p.GetProperty("peer").GetInt32()] = p.GetProperty("model").GetString()!;
             if (p.TryGetProperty("weapon", out var pw)) _held[p.GetProperty("peer").GetInt32()] = pw.GetString() ?? "";
+            if (p.TryGetProperty("look", out var pl)) _looks[p.GetProperty("peer").GetInt32()] = pl.GetString() ?? "";
         }
 
         _me = new LocalPlayer { Name = "LocalPlayer", Perspective = w.GetProperty("perspective").GetString()!, Model = w.GetProperty("model").GetString()! };
+        _inv.Model = _me.Model;
+        _me.SetOutfit(_looks.GetValueOrDefault(Multiplayer.GetUniqueId(), ""));
         _me.SendMove = (pos, yaw, pitch, flags) => ToServer(GameNet.MethodName.Move, pos, yaw, pitch, flags);
         AddChild(_me);
         _me.Teleport(Vec(w.GetProperty("pos")));
@@ -185,6 +196,7 @@ public partial class ClientGame : Node3D
                 AddChild(body);
                 body.GlobalPosition = pos;
                 body.SetHeld(_held.GetValueOrDefault(id, ""));
+                body.SetOutfit(_looks.GetValueOrDefault(id, ""));
                 var tag = new Label3D { Text = _names.GetValueOrDefault(id, "?"), Position = new Vector3(0, 2.15f, 0), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, FontSize = 28, Modulate = new Color(1, 1, 1, 0.8f), NoDepthTest = false };
                 body.AddChild(tag);
                 o = (body, tag, pos, 0);
@@ -193,6 +205,8 @@ public partial class ClientGame : Node3D
             o.Yaw = data[i * 6 + 3];
             o.Body.Dead = (flags & 1) == 0;
             o.Body.Crouching = (flags & 4) != 0;
+            o.Body.AimPitch = data[i * 6 + 4];
+            o.Body.AimTarget = (flags & 8) != 0 ? 1f : 0f;
             o.Tag.Text = _names.GetValueOrDefault(id, "?");
             _others[id] = o;
         }
@@ -289,6 +303,13 @@ public partial class ClientGame : Node3D
         _hud.SetRegion(region?.Name ?? "Floresta", region?.DangerTier ?? 1, _hour);
         _hud.SetCrosshair(!_inv.IsOpen && !_map.IsOpen && _alive);
         _hud.SetHeading(_me.Rotation.Y);
+        if (_map.Marker is { } mk)
+        {
+            var dx = mk.X - _me.GlobalPosition.X;
+            var dz = mk.Y - _me.GlobalPosition.Z;
+            _hud.SetMarker(Mathf.PosMod(-Mathf.RadToDeg(Mathf.Atan2(-dx, -dz)), 360f), Mathf.Sqrt(dx * dx + dz * dz));
+        }
+        else _hud.SetMarker(null, 0);
 
         // Interaction prompt.
         _nearContainer = null;
@@ -333,7 +354,10 @@ public partial class ClientGame : Node3D
             if (w.Mode == FireMode.Melee) _me.Swing();
             else if (_mag > 0) _me.Kick(w.Recoil);
         }
-        _me.Camera.Fov = Mathf.Lerp(_me.Camera.Fov, Input.IsActionPressed("aim") && CanAct() ? 50 : 75, (float)delta * 10);
+        var aiming = (Input.IsActionPressed("aim") && CanAct() || DebugForceAim) && w.Mode != FireMode.Melee && _weapon != "";
+        _me.Aiming = aiming;
+        var fov = !aiming ? 75 : _weapon.StartsWith("sniper") ? 26 : _weapon.StartsWith("pistol") ? 62 : 54;
+        _me.Camera.Fov = Mathf.Lerp(_me.Camera.Fov, fov, (float)delta * 10);
     }
 
     bool CanAct() => _me is not null && _alive && !_inv.IsOpen && !_map.IsOpen && !_pause.Visible && !_chat.Visible && Input.MouseMode == Input.MouseModeEnum.Captured;
@@ -464,6 +488,13 @@ public partial class ClientGame : Node3D
 
     public void DebugToggleDoor() { if (_nearDoor >= 0) ToServer(GameNet.MethodName.ToggleDoor, _nearDoor); }
 
+    public void OnPlayerLook(int peer, string look)
+    {
+        _looks[peer] = look;
+        if (peer == Multiplayer.GetUniqueId()) { _me?.SetOutfit(look); return; }
+        if (_others.TryGetValue(peer, out var o)) o.Body.SetOutfit(look);
+    }
+
     public void OnPlayerWeapon(int peer, string weaponId)
     {
         _held[peer] = weaponId;
@@ -539,6 +570,43 @@ public partial class ClientGame : Node3D
 
     public string DebugWeapon => $"{_weapon} mag={_mag}";
 
+    /// <summary>Test hook: hold the aim button.</summary>
+    public bool DebugForceAim;
+
+    /// <summary>Test hook: drop the first carried item whose id starts with the prefix.</summary>
+    public bool DebugDrop(string prefix)
+    {
+        if (_lastInventory is not { } inv) return false;
+        foreach (var it in inv.GetProperty("items").EnumerateArray())
+            if (it.GetProperty("definitionId").GetString()!.StartsWith(prefix))
+            {
+                ToServer(GameNet.MethodName.DropItem, it.GetProperty("id").GetString()!);
+                return true;
+            }
+        return false;
+    }
+
+    public string DebugNearby() => string.Join(", ", NearbyGround().Select(n => n.Def));
+
+    /// <summary>Test hook: pick the nearest ground item (as dragging it to the backpack, or onto the body).</summary>
+    public void DebugPickUpNearest(bool wear)
+    {
+        if (NearbyGround() is { Count: > 0 } near) ToServer(GameNet.MethodName.PickUpItem, near[0].Cid, "", wear);
+    }
+
+    /// <summary>Test hook: put on / take off the first carried item whose id starts with the prefix.</summary>
+    public bool DebugWear(string prefix, bool on)
+    {
+        if (_lastInventory is not { } inv) return false;
+        foreach (var it in inv.GetProperty("items").EnumerateArray())
+            if (it.GetProperty("definitionId").GetString()!.StartsWith(prefix))
+            {
+                ToServer(GameNet.MethodName.SetWorn, it.GetProperty("id").GetString()!, on);
+                return true;
+            }
+        return false;
+    }
+
     public bool DebugEquip(string definitionId)
     {
         if (_lastInventory is not { } inv) return false;
@@ -610,6 +678,23 @@ public partial class ClientGame : Node3D
         anchor.GlobalPosition = pos;
         _loot[id] = (anchor, pos, "", "");
         OnLootState(id, item, name);
+    }
+
+    /// <summary>Items lying within reach of the local player, nearest first (inventory "No chão" panel).</summary>
+    List<(string Cid, string Def, string Name)> NearbyGround()
+    {
+        if (_me is null) return [];
+        var me = _me.GlobalPosition;
+        return _loot.Where(l => l.Value.Item != "" && l.Value.Pos.DistanceTo(me) < 2.8f)
+            .OrderBy(l => l.Value.Pos.DistanceTo(me)).Take(12)
+            .Select(l => (l.Key, l.Value.Item, l.Value.Name)).ToList();
+    }
+
+    /// <summary>Something a player dropped: a new pile on the ground.</summary>
+    public void OnGroundAdded(string id, Vector3 pos, string item, string name)
+    {
+        if (_loot.ContainsKey(id)) OnLootState(id, item, name);
+        else AddLoot(id, pos, item, name);
     }
 
     public void OnLootState(string id, string item, string name)
