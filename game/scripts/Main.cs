@@ -305,6 +305,45 @@ public partial class Main : Node
         _server!.DebugInvincible(1, true);   // the scripted tour measures things; it must not die on the way
         await Wait(4.0);
         Shot("01_spawn.png");
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") is "favela" or "perf")
+        {
+            var cq = _client!;
+            var fq = WorldGen.FavelaSpec;
+            if (cq.Me!.ThirdPerson) cq.Me.ToggleView();
+            string Mem() => $"static={OS.GetStaticMemoryUsage() / 1048576}MB video={Performance.GetMonitor(Performance.Monitor.RenderVideoMemUsed) / 1048576:0}MB objects={Performance.GetMonitor(Performance.Monitor.ObjectCount)} nodes={Performance.GetMonitor(Performance.Monitor.ObjectNodeCount)}";
+            if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "favela")
+            {
+                foreach (var (file, pos, yaw, look) in new[]
+                         {
+                             ("fv_a_encosta.png", new Vector3(fq.X, 0, fq.Z + fq.R + 30), 0f, -0.15f),
+                             ("fv_b_beco.png", new Vector3(fq.X - 24, 0, fq.Z + 30), 0f, 0f),
+                             ("fv_c_espinha.png", new Vector3(fq.X - 40, 0, fq.Z + 4 + 7 * Mathf.Sin(-40 / 21f)), -Mathf.Pi / 2, 0.05f),
+                             ("fv_d_alto.png", new Vector3(fq.X + 60, 0, fq.Z - fq.R - 40), Mathf.Pi * 0.8f, -0.3f),
+                         })
+                {
+                    cq.DebugTeleport(pos, yaw);
+                    cq.Me.LookDown(look);
+                    await Wait(3.5);
+                    Shot(file);
+                }
+                Log("perf favela: " + cq.DebugSummary() + " " + Mem());
+            }
+            else
+            {
+                // Walk the busiest places and sample frame rate and memory: memory must not keep climbing.
+                var spots = new[] { new Vector3(fq.X, 0, fq.Z), new Vector3(950, 0, 1100), new Vector3(-300, 0, 900), new Vector3(-350, 0, -540), new Vector3(1850, 0, -640) };
+                for (var round = 0; round < 3; round++)
+                    foreach (var s in spots)
+                    {
+                        cq.DebugTeleport(s, round * 1.3f);
+                        await Wait(5.0);
+                        Log($"perf r{round} {s}: fps={Engine.GetFramesPerSecond()} frame={Performance.GetMonitor(Performance.Monitor.TimeProcess) * 1000:0.0}ms {cq.DebugSummary()} {Mem()}");
+                    }
+            }
+            Log("DONE");
+            Quit();
+            return;
+        }
         if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "fp")
         {
             // Quick check of the first-person hands only.
@@ -312,6 +351,9 @@ public partial class Main : Node
             cq.DebugTeleport(new Vector3(-300, 0, 900), 0.3f);
             if (cq.Me!.ThirdPerson) cq.Me.ToggleView();
             await Wait(3.0);
+            Log("grip: " + cq.Me.DebugGripInfo());
+            await Wait(1.0);
+            Log("hand: " + cq.Me.DebugHandInfo());
             cq.Me.LookDown(0);
             foreach (var gy in new[] { 0f, 1f })
             {
@@ -338,12 +380,12 @@ public partial class Main : Node
             return;
         }
 
-        if (_args.Contains("--perfprobe"))
+        if (_args.Contains("--perfprobe") || OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "probe")
         {
             // Look across the forest and measure FPS with each feature switched off in turn.
             c.DebugTeleport(new Vector3(200, 0, -800), 0.6f);
             await Wait(5.0);
-            Log($"probe baseline fps={Engine.GetFramesPerSecond()} cpu_process_ms={Performance.GetMonitor(Performance.Monitor.TimeProcess) * 1000:0.0} physics_ms={Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000:0.0}");
+            Log($"probe baseline fps={Engine.GetFramesPerSecond()} vsync={DisplayServer.WindowGetVsyncMode()} mode={DisplayServer.WindowGetMode()} gpu={RenderingServer.GetVideoAdapterName()} size={GetViewport().GetVisibleRect().Size} cpu_process_ms={Performance.GetMonitor(Performance.Monitor.TimeProcess) * 1000:0.0} physics_ms={Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000:0.0} active={Performance.GetMonitor(Performance.Monitor.Physics3DActiveObjects)} pairs={Performance.GetMonitor(Performance.Monitor.Physics3DCollisionPairs)} islands={Performance.GetMonitor(Performance.Monitor.Physics3DIslandCount)} static={OS.GetStaticMemoryUsage() / 1048576}MB");
             foreach (var f in new[] { "volumetric", "ssao", "glow", "shadows", "grass", "vegetation", "terrain" })
             {
                 c.DebugToggle(f, false);
@@ -353,7 +395,7 @@ public partial class Main : Node
             }
             foreach (var f in new[] { "volumetric", "ssao", "glow", "shadows", "grass", "vegetation", "terrain" }) c.DebugToggle(f, false);
             await Wait(2.5);
-            Log($"probe everything off fps={Engine.GetFramesPerSecond()} physics_ms={Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000:0.0}");
+            Log($"probe everything off fps={Engine.GetFramesPerSecond()} {c.DebugSummary().Split(" fps=")[1]} physics_ms={Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000:0.0} active={Performance.GetMonitor(Performance.Monitor.Physics3DActiveObjects)} pairs={Performance.GetMonitor(Performance.Monitor.Physics3DCollisionPairs)} islands={Performance.GetMonitor(Performance.Monitor.Physics3DIslandCount)} static={OS.GetStaticMemoryUsage() / 1048576}MB");
             Quit();
             return;
         }

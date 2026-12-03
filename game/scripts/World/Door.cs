@@ -62,6 +62,8 @@ public partial class Door : StaticBody3D
     {
         IsOpen = open;
         if (instant) Apply(open ? OpenAngle * _swing : 0);
+        // Only a swinging door needs the physics tick (thousands of doors stand still).
+        SetPhysicsProcess(!instant);
         if (!instant && _visual && IsInsideTree()) Sfx.PlayAt(GetParent(), "click", GlobalTransform * new Vector3(0.5f, 1, 0), -6, open ? 0.55f : 0.45f, 20);
     }
 
@@ -80,7 +82,7 @@ public partial class Door : StaticBody3D
     public override void _PhysicsProcess(double delta)
     {
         var target = IsOpen ? OpenAngle * _swing : 0f;
-        if (Mathf.IsEqualApprox(_angle, target)) return;
+        if (Mathf.IsEqualApprox(_angle, target)) { SetPhysicsProcess(false); return; }
         Apply(Mathf.MoveToward(_angle, target, (float)delta * 4.5f));
     }
 }

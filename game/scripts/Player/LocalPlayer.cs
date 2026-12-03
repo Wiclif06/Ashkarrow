@@ -1,3 +1,4 @@
+using System.Linq;
 using Ashkarrow.Core;
 using Godot;
 
@@ -354,18 +355,60 @@ public partial class LocalPlayer : CharacterBody3D
         var tilt = Mathf.DegToRad(GripTilt);
         var along = (dir * Mathf.Cos(tilt) + up * Mathf.Sin(tilt)).Normalized();
 
-        var gripCentre = grip + dir * GripOffset.X + up * GripOffset.Y;
-        var wrist = gripCentre - along * 0.075f + side * GripOffset.Z;
-        var support = wrist - side * 0.045f - up * 0.025f + dir * 0.01f;
+        // Measured on the service pistol: the grip runs about f -0.045..0, u -0.06..0.045 from the gun origin.
+        var wrist = grip + dir * GripOffset.X + up * GripOffset.Y + side * GripOffset.Z;
+        var support = grip + dir * SupportOffset.X + up * SupportOffset.Y + side * SupportOffset.Z;
         var rx = side.Rotated(along, Mathf.DegToRad(GripRoll));
         var lx = side.Rotated(along, Mathf.DegToRad(SupportRoll));
         return (toArms * wrist, toArms * support, toArms.Basis * along, toArms.Basis * rx, toArms.Basis * lx, twoHands);
     }
 
+    /// <summary>Test hook: where the gun's grip is (centre of the lower-back vertices), in the gun frame (forward, up, right) from its origin.</summary>
+    public string DebugGripInfo()
+    {
+        if (_viewMesh.Mesh is not { } mesh) return "no mesh";
+        var aabb = mesh.GetAabb();
+        var pts = new System.Collections.Generic.List<Vector3>();
+        for (var s = 0; s < mesh.GetSurfaceCount(); s++)
+            foreach (var v in (Vector3[])mesh.SurfaceGetArrays(s)[(int)Mesh.ArrayType.Vertex]) pts.Add(v);
+        var gun = _viewModel.Transform * _viewMesh.Transform;
+        var dir = (gun.Basis * Vector3.Right).Normalized();
+        var up = (gun.Basis * Vector3.Up).Normalized();
+        var side = up.Cross(dir).Normalized() * -1;
+        var local = pts.ConvertAll(p => gun * p - gun.Origin);
+        float F(Vector3 p) => p.Dot(dir);
+        float U(Vector3 p) => p.Dot(up);
+        float S(Vector3 p) => p.Dot(side);
+        float minU = float.MaxValue, maxU = float.MinValue, minF = float.MaxValue, maxF = float.MinValue;
+        foreach (var p in local) { minU = Mathf.Min(minU, U(p)); maxU = Mathf.Max(maxU, U(p)); minF = Mathf.Min(minF, F(p)); maxF = Mathf.Max(maxF, F(p)); }
+        var low = local.FindAll(p => U(p) < minU + (maxU - minU) * 0.45f);
+        var c = Vector3.Zero; foreach (var p in low) c += new Vector3(F(p), U(p), S(p)); c /= Mathf.Max(1, low.Count);
+        float gMinF = float.MaxValue, gMaxF = float.MinValue; foreach (var p in low) { gMinF = Mathf.Min(gMinF, F(p)); gMaxF = Mathf.Max(gMaxF, F(p)); }
+        return $"aabb={aabb} fwd=[{minF:0.000},{maxF:0.000}] up=[{minU:0.000},{maxU:0.000}] gripCentre(f,u,s)={c} gripFwd=[{gMinF:0.000},{gMaxF:0.000}] n={low.Count}";
+    }
+
+    /// <summary>Test hook: hand bones relative to the gun origin, in the gun frame (forward, up, right).</summary>
+    public string DebugHandInfo()
+    {
+        if (_arms is null) return "no arms";
+        var gun = _viewModel.Transform * _viewMesh.Transform;
+        var dir = (gun.Basis * Vector3.Right).Normalized();
+        var up = (gun.Basis * Vector3.Up).Normalized();
+        var side = up.Cross(dir).Normalized() * -1;
+        var toCam = Camera.GlobalTransform.AffineInverse();
+        string P(string bone)
+        {
+            if (!Humanoid.HandTargets.Solved.TryGetValue(bone, out var w)) return bone + "=?";
+            var p = toCam * w - gun.Origin;
+            return $"{bone}=({p.Dot(dir):0.000},{p.Dot(up):0.000},{p.Dot(side):0.000})";
+        }
+        return string.Join(" ", new[] { "RightForeArm", "RightHand", "RightHandIndex1", "RightHandMiddle1", "RightHandPinky1", "RightHandMiddle3", "RightHandThumb2", "LeftHand", "LeftHandMiddle1", "LeftHandMiddle3", "LeftHandIndex1", "LeftHandPinky1", "LeftHandThumb2" }.Select(P));
+    }
+
     /// <summary>One-handed grip: how far the hand leans up from the barrel line (degrees) and where the grip's middle is
     /// relative to the gun origin (forward, up, right).</summary>
-    public static float GripTilt = 55f, GripRoll = 90f, SupportRoll = 270f;
-    public static Vector3 GripOffset = new(-0.03f, -0.01f, 0.035f);
+    public static float GripTilt = 10f, GripRoll = 270f, SupportRoll = 90f;
+    public static Vector3 GripOffset = new(-0.085f, -0.015f, 0.03f), SupportOffset = new(-0.085f, -0.055f, -0.045f);
 
     /// <summary>Where the crosshair points: ray from the camera into the world.</summary>
     public Vector3 AimPoint(float range)

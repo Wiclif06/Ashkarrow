@@ -36,6 +36,15 @@ public partial class Humanoid : Node3D
     string _current = "";
     bool _zombie;
     Skeleton3D? _skeleton;
+
+    /// <summary>Test hook: world position of the first bone whose name ends with <paramref name="suffix"/>.</summary>
+    public Vector3? DebugBone(string suffix)
+    {
+        if (_skeleton is null) return null;
+        for (var i = 0; i < _skeleton.GetBoneCount(); i++)
+            if (_skeleton.GetBoneName(i).EndsWith(suffix)) return _skeleton.GlobalTransform * _skeleton.GetBoneGlobalPose(i).Origin;
+        return null;
+    }
     BoneAttachment3D? _hand;
     Node3D? _held;
     string _heldId = "";
@@ -393,7 +402,10 @@ public partial class Humanoid : Node3D
         /// <summary>Finger joints and how far each bends (radians) to close the hands around a grip.</summary>
         readonly List<(int Bone, float Angle)> _curl = new();
         /// <summary>Sign of the finger bend about the bone's own X axis (rig convention).</summary>
-        public static float CurlSign = -1f;
+        public static float CurlSign = 1f;
+        /// <summary>Test hook: world positions of the hand bones after the last solve (modifier results are not readable outside).</summary>
+        public static readonly System.Collections.Generic.Dictionary<string, Vector3> Solved = new();
+        static readonly string[] Watch = { "RightForeArm", "RightHand", "RightHandIndex1", "RightHandMiddle1", "RightHandPinky1", "RightHandMiddle3", "RightHandThumb2", "LeftHand", "LeftHandMiddle1", "LeftHandMiddle3", "LeftHandIndex1", "LeftHandPinky1", "LeftHandThumb2" };
 
         public void Bind(Skeleton3D sk)
         {
@@ -416,8 +428,8 @@ public partial class Humanoid : Node3D
                         if (b < 0) continue;
                         var a = finger switch
                         {
-                            "Thumb" => j == 1 ? 0.1f : 0.35f,
-                            "Index" when hand == "RightHand" => j == 1 ? 0.45f : 0.35f,
+                            "Thumb" => j == 1 ? 0.35f : 0.75f,
+                            "Index" when hand == "RightHand" => j == 1 ? 0.75f : j == 2 ? 0.9f : 0.5f,   // on the trigger
                             _ => j == 1 ? 1.05f : j == 2 ? 1.2f : 0.7f,
                         };
                         _curl.Add((b, a));
@@ -450,6 +462,9 @@ public partial class Humanoid : Node3D
                 ArmPose.Solve(sk, _la, _lf, _lh, toSkel * t.Left, toSkel * (ls - Vector3.Right * 0.3f - Vector3.Up * 0.45f + Vector3.Back * 0.05f));
                 Orient(sk, _lh, toSkel, t.Dir, t.LeftX);
             }
+            foreach (var name in Watch)
+                for (var i = 0; i < sk.GetBoneCount(); i++)
+                    if (sk.GetBoneName(i).EndsWith(name)) { Solved[name] = sk.GlobalTransform * sk.GetBoneGlobalPose(i).Origin; break; }
         }
 
         /// <summary>Hand bone: fingers (+Y) along <paramref name="along"/>, its X axis along <paramref name="xAxis"/>.</summary>

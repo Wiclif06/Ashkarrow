@@ -1638,8 +1638,8 @@ public class WorldGen
 
     static readonly Color[] FavelaPaint =
     [
-        new(0.93f, 0.62f, 0.62f), new(0.95f, 0.86f, 0.52f), new(0.62f, 0.80f, 0.93f), new(0.66f, 0.86f, 0.62f),
-        new(0.93f, 0.92f, 0.88f), new(0.95f, 0.72f, 0.45f), new(0.80f, 0.68f, 0.90f),
+        new(0.80f, 0.58f, 0.52f), new(0.86f, 0.78f, 0.55f), new(0.60f, 0.70f, 0.74f), new(0.66f, 0.74f, 0.58f),
+        new(0.84f, 0.82f, 0.76f), new(0.82f, 0.66f, 0.48f), new(0.70f, 0.62f, 0.72f), new(0.55f, 0.62f, 0.50f),
     ];
 
     /// <summary>
@@ -1653,27 +1653,77 @@ public class WorldGen
         var brick = Tex("brick_4", 1.6f);
         var rawBrick = Tex("brick_4", 1.6f, new Color(0.86f, 0.74f, 0.66f));
         var slab = Tex("brushed_concrete", 2f, new Color(0.66f, 0.65f, 0.62f));
-        var tank = new StandardMaterial3D { AlbedoColor = new Color(0.16f, 0.36f, 0.66f), Roughness = 0.45f };
+        var frame = Tex("brushed_concrete", 1.5f, new Color(0.58f, 0.57f, 0.55f));
+        var render = Tex("plastered_wall", 2.2f, new Color(0.62f, 0.61f, 0.58f));   // grey cement render (chapisco)
+        var path = Tex("brushed_concrete", 3f, new Color(0.55f, 0.53f, 0.5f));
+        var tank = new StandardMaterial3D { AlbedoColor = new Color(0.14f, 0.33f, 0.62f), Roughness = 0.45f };
         var rebar = new StandardMaterial3D { AlbedoColor = new Color(0.26f, 0.17f, 0.12f), Roughness = 0.7f, Metallic = 0.4f };
         var sheet = Tex("rusty_metal_02", 2.5f, new Color(0.7f, 0.68f, 0.64f), 0.4f);
         var grille = new StandardMaterial3D { AlbedoColor = new Color(0.12f, 0.12f, 0.12f), Roughness = 0.5f, Metallic = 0.6f };
         var inner = Tex("plastered_wall", 2.4f, new Color(0.82f, 0.8f, 0.76f));
-        const float cell = 9.0f, t = 0.2f, storey = 2.75f;
-        var houses = 0;
-        for (var gx = -fr; gx <= fr; gx += cell)
-        for (var gz = -fr; gz <= fr; gz += cell)
+        Material[] cloth =
+        [
+            new StandardMaterial3D { AlbedoColor = new Color(0.75f, 0.2f, 0.2f), Roughness = 0.95f },
+            new StandardMaterial3D { AlbedoColor = new Color(0.2f, 0.35f, 0.7f), Roughness = 0.95f },
+            new StandardMaterial3D { AlbedoColor = new Color(0.9f, 0.88f, 0.8f), Roughness = 0.95f },
+            new StandardMaterial3D { AlbedoColor = new Color(0.85f, 0.7f, 0.2f), Roughness = 0.95f },
+        ];
+        const float lot = 6.2f, t = 0.2f, storey = 2.75f;
+
+        // Winding alleys (becos and stairways): one spine across the hill and branches climbing it. Houses are packed
+        // wall to wall in between, fronts opening onto the nearest alley.
+        float Alley(float lx, float lz)
         {
-            var x = fx + gx + rng.RandfRange(-0.5f, 0.5f);
-            var z = fz + gz + rng.RandfRange(-0.5f, 0.5f);
-            if (new Vector2(x - fx, z - fz).Length() > fr - 4) continue;
-            if (RoadDistance(x, z) < 8.5f) continue;
-            var w = rng.RandfRange(4.4f, 6.6f);
-            var d = rng.RandfRange(4.6f, 6.8f);
-            // Fronts face the nearest alley axis, slightly askew as self-built houses are.
-            var yaw = rng.RandiRange(0, 3) * Mathf.Pi / 2 + rng.RandfRange(-0.07f, 0.07f);
+            var dist = Mathf.Abs(lz - 7f * Mathf.Sin(lx / 21f) - 4f);
+            var i = 0;
+            foreach (var ax in new[] { -58f, -24f, 8f, 41f, 70f })
+            {
+                dist = Mathf.Min(dist, Mathf.Abs(lx - ax - 6f * Mathf.Sin(lz / 15f + i * 1.7f)));
+                i++;
+            }
+            // A ring path half way out, and short dead ends.
+            dist = Mathf.Min(dist, Mathf.Abs(new Vector2(lx, lz).Length() - fr * 0.62f));
+            return dist;
+        }
+        var houses = 0;
+        for (var gx = -fr; gx <= fr; gx += lot)
+        for (var gz = -fr; gz <= fr; gz += lot)
+        {
+            var x = fx + gx;
+            var z = fz + gz;
+            if (new Vector2(gx, gz).Length() > fr - 3) continue;
+            if (RoadDistance(x, z) < 7.5f) continue;
+            var alley = Alley(gx, gz);
+            if (alley < 3.6f || rng.Randf() < 0.05f)
+            {
+                // Alley ground: a concrete path laid on the slope (no grass), stepping down the hill.
+                if (_visuals && alley < 3.6f)
+                {
+                    var hx = Height(x + 1, z) - Height(x - 1, z);
+                    var hz = Height(x, z + 1) - Height(x, z - 1);
+                    var n = new Vector3(-hx / 2, 1, -hz / 2).Normalized();
+                    var tiltAxis = Vector3.Up.Cross(n);
+                    var tb = tiltAxis.LengthSquared() > 1e-6f ? new Basis(tiltAxis.Normalized(), Vector3.Up.AngleTo(n)) : Basis.Identity;
+                    BoxT(new Transform3D(tb, Ground(x, z) + n * -0.06f), new Vector3(lot + 0.3f, 0.2f, lot + 0.3f), path, collide: false);
+                }
+                continue;
+            }
+            // The front faces the closest alley.
+            var best = 0;
+            var bestD = float.MaxValue;
+            for (var k = 0; k < 4; k++)
+            {
+                var a = k * Mathf.Pi / 2;
+                var probe = Alley(gx + Mathf.Sin(a) * 4, gz + Mathf.Cos(a) * 4);
+                if (probe < bestD) { bestD = probe; best = k; }
+            }
+            var yaw = best * Mathf.Pi / 2 + rng.RandfRange(-0.03f, 0.03f);
             var basis = new Basis(Vector3.Up, yaw);
+            var onAlley = bestD < 3.6f;
+            // Lots are filled nearly to the edge: neighbours share walls, only a crack between them.
+            var w = lot - rng.RandfRange(0.15f, 0.7f);
+            var d = lot - rng.RandfRange(0.15f, 1.2f);
             var pos0 = new Vector3(x, 0, z);
-            // On the slope: the floor stands on the highest corner, a concrete base fills down to the lowest.
             float hi = float.MinValue, lo = float.MaxValue;
             foreach (var (cx, cz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
             {
@@ -1682,121 +1732,159 @@ public class WorldGen
                 hi = Mathf.Max(hi, hh);
                 lo = Mathf.Min(lo, hh);
             }
-            if (hi - lo > 4.5f || lo < WaterLevel + 0.5f) continue;
+            if (hi - lo > 5f || lo < WaterLevel + 0.5f) continue;
             var floorY = hi + 0.15f;
             var pos = pos0 with { Y = floorY };
-            Vector3 W(float lx, float ly, float lz) => pos + basis * new Vector3(lx, ly, lz);
-            Transform3D X(float lx, float ly, float lz) => new(basis, W(lx, ly, lz));
-            Block(pos, w + 1.2f, d + 1.2f, yaw);
+            Vector3 W(Vector3 at, float lx, float ly, float lz) => at + basis * new Vector3(lx, ly, lz);
+            Block(pos, w + 0.6f, d + 0.6f, yaw);
             _footprints.Add((pos, w / 2, d / 2, yaw));
             var baseH = floorY - lo + 0.6f;
-            BoxT(X(0, -baseH / 2, 0), new Vector3(w + 0.1f, baseH, d + 0.1f), slab);
+            BoxT(new Transform3D(basis, W(pos, 0, -baseH / 2, 0)), new Vector3(w + 0.1f, baseH, d + 0.1f), slab);
 
-            var floors = rng.Randf() < 0.35f ? 1 : rng.Randf() < 0.7f ? 2 : 3;
-            var painted = rng.Randf() < 0.6f;
+            var floors = rng.Randf() < 0.22f ? 1 : rng.Randf() < 0.62f ? 2 : rng.Randf() < 0.75f ? 3 : 4;
+            var finish = rng.Randf();
             var paintMat = Tex("plastered_wall", 2.2f, FavelaPaint[rng.RandiRange(0, FavelaPaint.Length - 1)]);
+            var unfinishedTop = floors >= 2 && rng.Randf() < 0.3f;
             for (var k = 0; k < floors; k++)
             {
                 var y0 = k * storey;
-                // Ground floors are often finished; the floors added later stay bare brick.
-                var wall = k == 0 ? (painted ? paintMat : brick) : (painted && rng.Randf() < 0.3f ? paintMat : rawBrick);
+                var last = k == floors - 1;
+                // Upper floors often reach out over the alley on a cantilevered slab.
+                var over = k > 0 && onAlley && rng.Randf() < 0.45f ? rng.RandfRange(0.5f, 0.9f) : 0f;
+                var dk = d + over;
+                var at = W(pos, 0, 0, over / 2);
+                Transform3D X(float lx, float ly, float lz) => new(basis, W(at, lx, ly, lz));
+                // Half-built top storey: the concrete frame stands, brick only half way, rebar on top.
+                if (last && unfinishedTop)
+                {
+                    foreach (var (px, pz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+                    {
+                        BoxT(X(px * (w / 2 - 0.12f), y0 + storey / 2, pz * (dk / 2 - 0.12f)), new Vector3(0.24f, storey, 0.24f), frame);
+                        BoxT(X(px * (w / 2 - 0.12f), y0 + storey + 0.5f, pz * (dk / 2 - 0.12f)), new Vector3(0.03f, 1f, 0.03f), rebar, collide: false);
+                    }
+                    var half = rng.RandfRange(0.6f, 1.4f);
+                    BoxT(X(0, y0 + half / 2, -dk / 2 + t / 2), new Vector3(w, half, t), rawBrick);
+                    BoxT(X(-w / 2 + t / 2, y0 + half / 2, 0), new Vector3(t, half, dk), rawBrick);
+                    BoxT(X(0, y0 + storey - 0.15f, -dk / 2 + 0.12f), new Vector3(w, 0.3f, 0.24f), frame, collide: false);
+                    BoxT(X(-w / 2 + 0.12f, y0 + storey - 0.15f, 0), new Vector3(0.24f, 0.3f, dk), frame, collide: false);
+                    break;
+                }
+                // Finish: painted render on the ground floor (sometimes all the way), grey render, or bare brick.
+                var wall = finish < 0.35f ? (k == 0 || rng.Randf() < 0.4f ? paintMat : rawBrick)
+                    : finish < 0.55f ? (k == 0 ? render : rawBrick)
+                    : k == 0 && rng.Randf() < 0.5f ? brick : rawBrick;
                 var front = new List<Hole>();
                 var back = new List<Hole>();
                 var left = new List<Hole>();
                 var right = new List<Hole>();
-                const float dw = 0.95f, dh = 2.05f, ww = 0.8f, wh = 0.9f;
+                const float dw = 0.9f, dh = 2.05f, ww = 0.8f, wh = 0.95f;
                 var doorX = rng.RandfRange(-w / 2 + 1.0f, w / 2 - 1.0f);
                 if (k == 0)
                 {
                     front.Add(new Hole(doorX, dw, y0, y0 + dh, true));
-                    if (rng.Randf() < 0.5f) AddDoor(X(doorX - dw / 2, y0, d / 2 - t / 2), dw, dh);
-                    // Concrete step at the door.
-                    BoxT(X(doorX, -0.1f, d / 2 + 0.35f), new Vector3(dw + 0.4f, 0.3f, 0.6f), slab);
+                    if (rng.Randf() < 0.6f) AddDoor(X(doorX - dw / 2, y0, dk / 2 - t / 2), dw, dh);
+                    BoxT(X(doorX, -0.1f, dk / 2 + 0.3f), new Vector3(dw + 0.3f, 0.3f, 0.5f), slab);
                 }
                 void Win(List<Hole> list, float along, bool alongX, float fixedCoord, float outward)
                 {
                     var b = y0 + 1.0f;
                     list.Add(new Hole(along, ww, b, b + wh));
-                    if (rng.Randf() < 0.55f)
-                        WindowFill(basis, pos, alongX, fixedCoord, along, ww, b, b + wh, t, outward, Glass);
+                    var pick = rng.Randf();
+                    if (pick < 0.5f) WindowFill(basis, at, alongX, fixedCoord, along, ww, b, b + wh, t, outward, Glass);
                     else
                     {
-                        // Burglar bars instead of glass.
-                        for (var gb = -ww / 2 + 0.1f; gb < ww / 2; gb += 0.13f)
-                        {
-                            var lp = alongX ? new Vector3(along + gb, b + wh / 2, fixedCoord + outward * (t / 2 + 0.02f)) : new Vector3(fixedCoord + outward * (t / 2 + 0.02f), b + wh / 2, along + gb);
-                            BoxT(X(lp.X, lp.Y, lp.Z), new Vector3(0.02f, wh, 0.02f), grille, collide: false);
-                        }
+                        // Burglar bars (or a bare opening on the newer floors).
+                        if (pick < 0.85f)
+                            for (var gb = -ww / 2 + 0.1f; gb < ww / 2; gb += 0.13f)
+                            {
+                                var lp = alongX ? new Vector3(along + gb, b + wh / 2, fixedCoord + outward * (t / 2 + 0.02f)) : new Vector3(fixedCoord + outward * (t / 2 + 0.02f), b + wh / 2, along + gb);
+                                BoxT(X(lp.X, lp.Y, lp.Z), new Vector3(0.02f, wh, 0.02f), grille, collide: false);
+                            }
+                        // Concrete lintel over the opening.
+                        var lt = alongX ? new Vector3(along, b + wh + 0.06f, fixedCoord) : new Vector3(fixedCoord, b + wh + 0.06f, along);
+                        BoxT(X(lt.X, lt.Y, lt.Z), alongX ? new Vector3(ww + 0.3f, 0.12f, t + 0.02f) : new Vector3(t + 0.02f, 0.12f, ww + 0.3f), frame, collide: false);
                     }
                 }
                 var fw = Mathf.Abs(doorX) > 0.2f ? -Mathf.Sign(doorX) * (w / 4 + 0.2f) : w / 4 + 0.4f;
-                if (k > 0 || Mathf.Abs(fw - doorX) > dw / 2 + ww / 2 + 0.25f) Win(front, k > 0 ? rng.RandfRange(-w / 4, w / 4) : fw, true, d / 2 - t / 2, 1);
-                if (rng.Randf() < 0.6f) Win(back, rng.RandfRange(-w / 4, w / 4), true, -d / 2 + t / 2, -1);
-                if (rng.Randf() < 0.5f) Win(left, rng.RandfRange(-d / 4, d / 4), false, -w / 2 + t / 2, -1);
-                if (rng.Randf() < 0.5f) Win(right, rng.RandfRange(-d / 4, d / 4), false, w / 2 - t / 2, 1);
-                OpenWall(basis, pos, true, d / 2 - t / 2, -w / 2, w / 2, y0, storey, t, front, wall);
-                OpenWall(basis, pos, true, -d / 2 + t / 2, -w / 2, w / 2, y0, storey, t, back, wall);
-                OpenWall(basis, pos, false, -w / 2 + t / 2, -d / 2 + t, d / 2 - t, y0, storey, t, left, wall);
-                OpenWall(basis, pos, false, w / 2 - t / 2, -d / 2 + t, d / 2 - t, y0, storey, t, right, wall);
-                // Slab over each floor (the floor of the next one), edge showing as a concrete band.
-                BoxT(X(0, y0 + storey + 0.08f, 0), new Vector3(w + 0.12f, 0.16f, d + 0.12f), slab);
-                if (_visuals) BoxT(X(0, y0 + storey - 0.02f, 0), new Vector3(w - 2 * t, 0.02f, d - 2 * t), inner, collide: false);
+                if (k > 0 || Mathf.Abs(fw - doorX) > dw / 2 + ww / 2 + 0.25f) Win(front, k > 0 ? rng.RandfRange(-w / 4, w / 4) : fw, true, dk / 2 - t / 2, 1);
+                if (k > 0 && rng.Randf() < 0.5f) Win(front, Mathf.Clamp(-front[^1].C, -w / 2 + 0.7f, w / 2 - 0.7f), true, dk / 2 - t / 2, 1);
+                if (rng.Randf() < 0.4f) Win(back, rng.RandfRange(-w / 4, w / 4), true, -dk / 2 + t / 2, -1);
+                if (rng.Randf() < 0.3f) Win(left, rng.RandfRange(-dk / 4, dk / 4), false, -w / 2 + t / 2, -1);
+                if (rng.Randf() < 0.3f) Win(right, rng.RandfRange(-dk / 4, dk / 4), false, w / 2 - t / 2, 1);
+                // Overlapping wins on the same wall are dropped (keep the first).
+                for (var i = front.Count - 1; i > 0; i--)
+                    if (Mathf.Abs(front[i].C - front[0].C) < (front[i].W + front[0].W) / 2 + 0.3f) front.RemoveAt(i);
+                OpenWall(basis, at, true, dk / 2 - t / 2, -w / 2, w / 2, y0, storey, t, front, wall);
+                OpenWall(basis, at, true, -dk / 2 + t / 2, -w / 2, w / 2, y0, storey, t, back, wall);
+                OpenWall(basis, at, false, -w / 2 + t / 2, -dk / 2 + t, dk / 2 - t, y0, storey, t, left, wall);
+                OpenWall(basis, at, false, w / 2 - t / 2, -dk / 2 + t, dk / 2 - t, y0, storey, t, right, wall);
+                // Exposed concrete frame: corner columns and the slab edge beam.
+                if (_visuals)
+                    foreach (var (px, pz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+                        BoxT(X(px * (w / 2 - 0.1f), y0 + storey / 2, pz * (dk / 2 - 0.1f)), new Vector3(0.26f, storey, 0.26f), frame, collide: false);
+                BoxT(X(0, y0 + storey + 0.1f, 0), new Vector3(w + 0.14f, 0.22f, dk + 0.14f), slab);
+                if (_visuals) BoxT(X(0, y0 + storey - 0.03f, 0), new Vector3(w - 2 * t, 0.02f, dk - 2 * t), inner, collide: false);
+                // Clothesline across a front window now and then.
+                if (_visuals && k > 0 && rng.Randf() < 0.25f)
+                    for (var c = 0; c < 3; c++)
+                        BoxT(X(-0.7f + c * 0.6f, y0 + 1.2f, dk / 2 + 0.18f), new Vector3(0.45f, 0.6f, 0.02f), cloth[rng.RandiRange(0, cloth.Length - 1)], collide: false);
             }
-            var top = floors * storey + 0.16f;
-            var roofKind = rng.Randf();
-            if (roofKind < 0.3f)
+            var built = unfinishedTop ? floors - 1 : floors;
+            var top = built * storey + 0.21f;
+            var topAt = pos;
+            if (!unfinishedTop)
             {
-                // Corrugated sheet roof, slightly pitched, with an overhang.
-                var tilt = new Basis(Vector3.Right, 0.1f);
-                BoxT(new Transform3D(basis * tilt, W(0, top + 0.35f, 0)), new Vector3(w + 0.5f, 0.05f, d + 0.6f), sheet);
-                foreach (var (px, pz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
-                    BoxT(X(px * (w / 2 - 0.1f), top + 0.2f, pz * (d / 2 - 0.1f)), new Vector3(0.1f, 0.4f + pz * 0.3f, 0.1f), rebar, collide: false);
+                if (rng.Randf() < 0.25f)
+                {
+                    // Corrugated sheet roof, slightly pitched, weighed down with bricks.
+                    var tilt = new Basis(Vector3.Right, 0.08f);
+                    BoxT(new Transform3D(basis * tilt, W(topAt, 0, top + 0.3f, 0)), new Vector3(w + 0.4f, 0.04f, d + 0.5f), sheet);
+                    for (var b = 0; b < 3; b++)
+                        BoxT(new Transform3D(basis * tilt, W(topAt, rng.RandfRange(-w / 3, w / 3), top + 0.38f, rng.RandfRange(-d / 3, d / 3))), new Vector3(0.2f, 0.1f, 0.1f), rawBrick, collide: false);
+                }
+                else
+                {
+                    // Flat slab (laje) with a low parapet; rebar left for the next floor.
+                    var ph = rng.RandfRange(0.3f, 0.9f);
+                    BoxT(new Transform3D(basis, W(topAt, 0, top + ph / 2, d / 2 - 0.08f)), new Vector3(w, ph, 0.16f), rawBrick, collide: false);
+                    BoxT(new Transform3D(basis, W(topAt, 0, top + ph / 2, -d / 2 + 0.08f)), new Vector3(w, ph, 0.16f), rawBrick, collide: false);
+                    BoxT(new Transform3D(basis, W(topAt, w / 2 - 0.08f, top + ph / 2, 0)), new Vector3(0.16f, ph, d), rawBrick, collide: false);
+                    BoxT(new Transform3D(basis, W(topAt, -w / 2 + 0.08f, top + ph / 2, 0)), new Vector3(0.16f, ph, d), rawBrick, collide: false);
+                    if (rng.Randf() < 0.6f)
+                        foreach (var (px, pz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+                            BoxT(new Transform3D(basis, W(topAt, px * (w / 2 - 0.1f), top + 0.55f, pz * (d / 2 - 0.1f))), new Vector3(0.03f, 1.1f, 0.03f), rebar, collide: false);
+                }
             }
-            else
+            if (rng.Randf() < 0.75f)
             {
-                // Flat slab with a low parapet; rebar left sticking up where the next floor will go.
-                BoxT(X(0, top + 0.25f, d / 2 - 0.08f), new Vector3(w, 0.5f, 0.16f), rawBrick, collide: false);
-                BoxT(X(0, top + 0.25f, -d / 2 + 0.08f), new Vector3(w, 0.5f, 0.16f), rawBrick, collide: false);
-                BoxT(X(w / 2 - 0.08f, top + 0.25f, 0), new Vector3(0.16f, 0.5f, d), rawBrick, collide: false);
-                BoxT(X(-w / 2 + 0.08f, top + 0.25f, 0), new Vector3(0.16f, 0.5f, d), rawBrick, collide: false);
-                if (rng.Randf() < 0.6f)
-                    foreach (var (px, pz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f), (0f, -1f), (0f, 1f) })
-                        BoxT(X(px * (w / 2 - 0.12f), top + 0.55f, pz * (d / 2 - 0.12f)), new Vector3(0.025f, 1.1f, 0.025f), rebar, collide: false);
-            }
-            if (rng.Randf() < 0.8f)
-            {
-                // Blue water tank on the roof.
+                // Blue water tank (caixa d'água) with its lid.
                 var tx = rng.RandfRange(-w / 4, w / 4);
                 var tz = rng.RandfRange(-d / 4, d / 4);
-                BoxT(X(tx, top + (roofKind < 0.3f ? 0.75f : 0.5f), tz), new Vector3(1.0f, 0.85f, 1.0f), tank, collide: false);
+                BoxT(new Transform3D(basis, W(topAt, tx, top + 0.45f, tz)), new Vector3(1.0f, 0.8f, 1.0f), tank, collide: false);
+                BoxT(new Transform3D(basis, W(topAt, tx, top + 0.88f, tz)), new Vector3(1.1f, 0.08f, 1.1f), tank, collide: false);
             }
-            if (rng.Randf() < 0.45f) AddLoot(W(0, 0.05f, -d / 4), 2, "Food,Clothing,Tool,Ammo,Weapon,Medical", name);
+            if (_visuals && rng.Randf() < 0.3f)
+                BoxT(new Transform3D(basis, W(topAt, w / 2 - 0.4f, top + 1.3f, -d / 2 + 0.4f)), new Vector3(0.04f, 2.6f, 0.04f), grille, collide: false);   // TV antenna
+            if (rng.Randf() < 0.45f) AddLoot(W(pos, 0, 0.05f, -d / 4), 2, "Food,Clothing,Tool,Ammo,Weapon,Medical", name);
             houses++;
         }
-        // A few poles carrying the tangle of overhead wires along the alleys.
+        // Poles carrying the tangle of overhead wires along the spine alley.
         if (_visuals)
         {
-            var pole = Tex("wood_planks_dirt", 1.5f, new Color(0.55f, 0.5f, 0.45f));
+            var pole = Tex("brushed_concrete", 1.5f, new Color(0.6f, 0.6f, 0.58f));
             var wire = new StandardMaterial3D { AlbedoColor = new Color(0.05f, 0.05f, 0.05f), Roughness = 0.6f };
             var prev = Vector3.Zero;
-            for (var i = 0; i < 14; i++)
+            for (var lx = -fr + 10; lx < fr - 10; lx += 16)
             {
-                var a = i / 14f * Mathf.Tau;
-                var px = fx + Mathf.Cos(a) * fr * 0.55f;
-                var pz = fz + Mathf.Sin(a) * fr * 0.55f;
-                if (!GroundFree(px, pz)) continue;
-                var p = Ground(px, pz);
+                var lz = 7f * Mathf.Sin(lx / 21f) + 4f + 1.6f;
+                var p = Ground(fx + lx, fz + lz);
                 Box(p + Vector3.Up * 4, new Vector3(0.22f, 8, 0.22f), 0, pole);
                 var topP = p + Vector3.Up * 7.6f;
-                if (prev != Vector3.Zero && prev.DistanceTo(topP) < 60)
+                if (prev != Vector3.Zero)
                 {
-                    var mid = (prev + topP) / 2 + Vector3.Down * 0.6f;
-                    foreach (var off in new[] { 0f, 0.3f, -0.3f })
-                    {
-                        var o = Vector3.Up * off;
-                        var seg = (topP - prev);
-                        _batch.Box(wire, new Transform3D(Basis.LookingAt(seg.Normalized(), Vector3.Up), mid + o), new Vector3(0.03f, 0.03f, seg.Length()));
-                    }
+                    var seg = topP - prev;
+                    foreach (var off in new[] { 0f, 0.25f, -0.25f, 0.5f })
+                        _batch.Box(wire, new Transform3D(Basis.LookingAt(seg.Normalized(), Vector3.Up), (prev + topP) / 2 + Vector3.Down * (0.5f + Mathf.Abs(off)) + Vector3.Up * off), new Vector3(0.03f, 0.03f, seg.Length()));
                 }
                 prev = topP;
             }
