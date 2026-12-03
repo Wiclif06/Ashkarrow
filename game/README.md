@@ -18,7 +18,7 @@ Na raiz do repositório:
 powershell -ExecutionPolicy Bypass -File run-local.ps1
 ```
 
-O script cria uma chave de servidor de desenvolvimento em `local/`, inicia o backend (SQLite em `local/ashkarrow-dev.db`), compila e abre o jogo. No menu: **CRIAR CONTA** → **HOSPEDAR PARTIDA LOCAL**.
+O script cria uma chave de servidor de desenvolvimento em `local/`, inicia o backend (SQLite em `local/ashkarrow-dev.db`), compila e abre o jogo. No menu: **CRIAR CONTA** → **JOGAR · HOSPEDAR PARTIDA** (o personagem é escolhido com as setas embaixo dele).
 
 Para um segundo jogador na mesma rede: abra o jogo em outro PC (ou outra janela), faça login no mesmo backend e use **CONECTAR** com o IP de quem hospeda (porta UDP 7777).
 
@@ -39,7 +39,7 @@ Requisitos: Godot 4.7 .NET (`winget install GodotEngine.GodotEngine.Mono`) e .NE
 | E | pegar item do chão, abrir/fechar porta, vasculhar corpo, negociar no mercado negro |
 | F1 | mostrar a ajuda de teclas |
 | Tab | inventário: arraste roupas para o personagem para vestir, para a mochila para tirar, para "No chão" para largar; clique duplo usa |
-| M | mapa (roda do mouse: zoom, arrastar: mover, botão direito: marcador que aparece na bússola, Espaço: centralizar) |
+| M | mapa (roda do mouse: zoom, arrastar: mover, Espaço: centralizar; botão direito: marcador temporário · duplo clique direito: marcador fixo, que continua salvo depois de sair do jogo · botão direito em cima de um marcador: menu com Fixar / Excluir) |
 | V | 1ª / 3ª pessoa (se o servidor permitir) |
 | Enter | chat por proximidade (60 m) |
 | Esc | menu |
@@ -50,7 +50,7 @@ Requisitos: Godot 4.7 .NET (`winget install GodotEngine.GodotEngine.Mono`) e .NE
 - Mapa de 5 × 5 km gerado de forma determinística (terreno detalhado carregado em blocos ao redor do jogador), com 12 cidades ligadas por estradas: Porto Velho, Nova Esperança, Monte Azul, Rio Claro, Pedra Branca e Morro Alto (cidades com prefeitura, delegacia, hospital, mercado, bombeiros, loja de roupas e um centro de prédios colados com lojas no térreo e sacadas) e Vila Cinza, Santa Luzia, São Bento, Campo Alegre, Serra Verde e Boa Vista (vilas com igreja, delegacia, hospital, mercado e loja de roupas). Bairros com seis casas por quarteirão, cercas, portões e quintais; ruas com faixa central, faixas de pedestre, postes, carros estacionados, lixeiras e hidrantes. A Favela do Morro, ao lado de Morro Alto, tem cerca de 370 casas de tijolo ou reboco desbotado coladas umas nas outras ao longo de becos tortos, com pilares e vigas de concreto aparentes, andares inacabados com vergalhão, lajes, caixas d'água, varais, grades e fiação. Também: aeroporto, base militar, distrito industrial, Zona Contaminada, quatro fazendas, três postos, cinco lagos e florestas.
 - Zona Segura Refúgio: área murada com portões, torres e barracas onde ninguém leva tiro nem dano de ataque, as armas não disparam e os infectados não entram (fome, sede e sangramento continuam). Dentro dela fica o Mercado Negro: vende-se qualquer item da mochila (o preço cai com o desgaste) e compram-se munição, comida, remédios e materiais com o dinheiro da carteira do backend; armas raras, explosivos e equipamento militar só são comprados, nunca vendidos.
 - Janelas de verdade: aberturas na parede com vidro, batente, travessa e peitoril (algumas tapadas com tábuas); prédios com sacadas só nos andares de cima.
-- Mapa (M) com relevo e curvas de nível, quadrículas A–J × 1–10, legenda, distância até o cursor e marcador (botão direito) mostrado também na bússola.
+- Mapa (M) em estilo topográfico limpo (campos claros, matas verdes, água azul, estradas em âmbar, ruas brancas, prédios com sombra, curvas de nível), quadrículas A–J × 1–10, legenda e nomes que não se sobrepõem. Marcadores: o temporário (âmbar) e os fixos (ciano, salvos neste computador) aparecem no mapa, na bússola e no mundo como uma coluna de luz com um anel no chão, visível de longe e que some quando você chega.
 - Toda casa tem porta que abre e fecha com E (sincronizada entre jogadores; fechada, bloqueia a passagem), parede interna, teto e móveis (sofá, mesa de centro, estante, quadro, mesa de jantar, planta, cama, criado-mudo, armário). Prédios públicos têm portas duplas, prateleiras, mesas e leitos.
 - Ciclo dia/noite, chuva, neblina, sombras, oclusão de ambiente.
 - Escolha de personagem no menu (5 homens e 3 mulheres, com prévia 3D), salva no servidor e visível para os outros jogadores.
@@ -59,7 +59,7 @@ Requisitos: Godot 4.7 .NET (`winget install GodotEngine.GodotEngine.Mono`) e .NE
 - Inventário com peso, uso de consumíveis (comida, água, curativo, tala, antibiótico, bolsa de sangue, morfina) e equipamento de armas.
 - Roupas no chão (camiseta, flanela, moletom, jaqueta de couro, capa de chuva, parka, jeans, calça cargo, gorro, boné, tênis, coturno, luvas): vestir/tirar no inventário (Tab), uma peça por parte do corpo. Roupas aquecem (frio à noite e na chuva causa hipotermia) e algumas dão proteção; capacete e colete militares também são vestíveis. Roupa pega no chão é vestida automaticamente se a parte do corpo estiver livre. A roupa vestida aparece no personagem (para você e para os outros jogadores), inclusive mochila, colete e capacete. Itens podem ser largados no chão e somem depois de um tempo.
 - Sobrevivência no servidor: fome, sede, energia, fôlego, temperatura, sangramento, infecção, fraturas, regeneração.
-- HUD: relógio, bússola, vida e necessidades, clima, arma com munição e atalhos 1/2/3, avisos e efeito de dano.
+- HUD limpa, sem caixas: bússola fina com os graus, hora no canto, cinco anéis com ícone (vida, fome, sede, energia, fôlego) que ficam discretos quando cheios e acendem/piscam quando baixos, etiquetas de estado (sangrando, infecção, fratura, frio), munição sem moldura com os atalhos 1/2/3, avisos e efeito de dano.
 - Combate: a arma sacada aparece na mão (1ª e 3ª pessoa, visível para os outros jogadores); 8 armas de fogo e 2 brancas com cadência, carregador, recarga, dispersão, recuo, alcance e mira. Tiros matam por número fixo, qualquer que seja a arma: infectado com 1 tiro na cabeça, 3 no corpo ou 5 em braços, mãos, pernas ou pés; jogador com 1 na cabeça, 10 no corpo ou 20 em braços, mãos, pernas ou pés (o colete não muda essa contagem; uma rajada de espingarda conta como um tiro). Armas brancas usam o dano da arma e os multiplicadores do servidor. Arma de fogo encontrada já vem com 5 a 30 balas no carregador (limitado à capacidade dele).
 - 240 infectados espalhados pelo mapa (os longe de jogadores ficam dormentes para poupar CPU) (comum, corredor, militar, brutamontes) com vozes gravadas (OpenGameArt, CC0), que reagem a movimento, corrida e tiros, perseguem e atacam (dano, sangramento, infecção, fratura); mortos reaparecem longe dos jogadores.
 - Morte: todos os itens vão para o corpo, saqueável por qualquer jogador; tela de morte e renascimento com kit inicial.

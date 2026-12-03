@@ -29,66 +29,92 @@ public partial class MainMenu : Control
     public override void _Ready()
     {
         SetAnchorsPreset(LayoutPreset.FullRect, true);
-        var bg = new ColorRect { Color = new Color(0.025f, 0.028f, 0.025f) };
+        var bg = new ColorRect { Color = new Color(0.025f, 0.028f, 0.028f) };
         bg.SetAnchorsPreset(LayoutPreset.FullRect, true);
         AddChild(bg);
-        var shade = new ColorRect { Color = new Color(0.30f, 0.16f, 0.05f, 0.08f) };
+
+        // The survivor, lit in a dark space, fills the screen behind the menu.
+        _picker = new CharacterSelect();
+        AddChild(_picker);
+
+        // Darken the left side so the menu reads cleanly over the scene.
+        var shade = new TextureRect
+        {
+            Texture = new GradientTexture2D
+            {
+                Gradient = new Gradient { Offsets = [0f, 0.38f, 0.62f], Colors = [new Color(0.015f, 0.016f, 0.016f, 0.94f), new Color(0.015f, 0.016f, 0.016f, 0.72f), new Color(0.015f, 0.016f, 0.016f, 0)] },
+                FillFrom = new Vector2(0, 0.5f), FillTo = new Vector2(1, 0.5f), Width = 512, Height = 4,
+            },
+            StretchMode = TextureRect.StretchModeEnum.Scale, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, MouseFilter = MouseFilterEnum.Ignore,
+        };
         shade.SetAnchorsPreset(LayoutPreset.FullRect, true);
         AddChild(shade);
 
         var left = new VBoxContainer();
         left.SetAnchorsPreset(LayoutPreset.LeftWide, true);
-        left.OffsetLeft = 110; left.OffsetRight = 640; left.OffsetTop = 150;
-        left.AddThemeConstantOverride("separation", 14);
+        left.OffsetLeft = 120; left.OffsetRight = 560; left.OffsetTop = 0; left.OffsetBottom = 0;
+        left.Alignment = BoxContainer.AlignmentMode.Center;
+        left.AddThemeConstantOverride("separation", 12);
         AddChild(left);
 
-        var title = Ui.Label("A S H K A R R O W", 54, Ui.Text);
-        left.AddChild(title);
-        left.AddChild(new ColorRect { Color = Ui.Accent, CustomMinimumSize = new Vector2(90, 3), SizeFlagsHorizontal = SizeFlags.ShrinkBegin });
-        left.AddChild(Ui.Label("Sobreviva. Construa. Resista.", 16, Ui.Muted));
-        left.AddChild(new Control { CustomMinimumSize = new Vector2(0, 30) });
+        var title = Ui.Label("ASHKARROW", 52, new Color(0.94f, 0.93f, 0.90f));
+        title.AddThemeConstantOverride("outline_size", 0);
+        title.LabelSettings = new LabelSettings { FontSize = 52, FontColor = new Color(0.94f, 0.93f, 0.90f) };
+        left.AddChild(Spaced(title, 14));
+        var tag = new HBoxContainer();
+        tag.AddThemeConstantOverride("separation", 12);
+        tag.AddChild(new ColorRect { Color = Ui.Accent, CustomMinimumSize = new Vector2(28, 2), SizeFlagsVertical = SizeFlags.ShrinkCenter });
+        tag.AddChild(Ui.Label("SOBREVIVA  ·  CONSTRUA  ·  RESISTA", 12, Ui.Muted));
+        left.AddChild(tag);
+        left.AddChild(new Control { CustomMinimumSize = new Vector2(0, 44) });
 
         _authBox = new VBoxContainer();
-        _authBox.AddThemeConstantOverride("separation", 10);
+        _authBox.AddThemeConstantOverride("separation", 8);
         left.AddChild(_authBox);
         _url = Field(_authBox, "Servidor de contas", BackendUrl);
         _user = Field(_authBox, "Usuário", LastUser);
         _pass = Field(_authBox, "Senha", "");
         _pass.Secret = true;
         _pass.TextSubmitted += _ => Submit(false);
-        var authRow = new HBoxContainer();
-        authRow.AddThemeConstantOverride("separation", 10);
-        authRow.AddChild(Ui.Button("ENTRAR", () => Submit(false), 160));
-        authRow.AddChild(Ui.Button("CRIAR CONTA", () => Submit(true), 160));
-        _authBox.AddChild(authRow);
+        _authBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 8) });
+        _authBox.AddChild(Primary("ENTRAR", () => Submit(false)));
+        _authBox.AddChild(Ghost("CRIAR CONTA", () => Submit(true)));
 
         _playBox = new VBoxContainer { Visible = false };
         _playBox.AddThemeConstantOverride("separation", 10);
         left.AddChild(_playBox);
-        _who = Ui.Label("", 15, Ui.Olive);
-        _playBox.AddChild(_who);
-        _hostBtn = Ui.Button("HOSPEDAR PARTIDA LOCAL", () => OnHost?.Invoke(), 340);
+        var whoRow = new HBoxContainer();
+        whoRow.AddThemeConstantOverride("separation", 8);
+        whoRow.AddChild(new ColorRect { Color = new Color(0.45f, 0.78f, 0.42f), CustomMinimumSize = new Vector2(7, 7), SizeFlagsVertical = SizeFlags.ShrinkCenter });
+        _who = Ui.Label("", 13, Ui.Muted);
+        whoRow.AddChild(_who);
+        _playBox.AddChild(whoRow);
+        _playBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 4) });
+        _hostBtn = Primary("JOGAR  ·  HOSPEDAR PARTIDA", () => OnHost?.Invoke());
         _playBox.AddChild(_hostBtn);
-        _ip = Field(_playBox, "Conectar a (IP)", "127.0.0.1");
-        _playBox.AddChild(Ui.Button("CONECTAR", () => OnJoin?.Invoke(_ip.Text.Trim()), 340));
+        _playBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 6) });
+        _playBox.AddChild(Caption("ENTRAR NO SERVIDOR DE UM AMIGO"));
+        var joinRow = new HBoxContainer();
+        joinRow.AddThemeConstantOverride("separation", 8);
+        _ip = InputField("127.0.0.1");
+        _ip.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _ip.TextSubmitted += t => OnJoin?.Invoke(t.Trim());
+        joinRow.AddChild(_ip);
+        var join = Ghost("CONECTAR", () => OnJoin?.Invoke(_ip.Text.Trim()));
+        join.CustomMinimumSize = new Vector2(130, 42);
+        joinRow.AddChild(join);
+        _playBox.AddChild(joinRow);
 
-        _status = Ui.Label("", 14, Ui.Accent);
+        _status = Ui.Label("", 13, Ui.Accent);
         _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _status.CustomMinimumSize = new Vector2(500, 0);
+        _status.CustomMinimumSize = new Vector2(400, 0);
         left.AddChild(_status);
-        left.AddChild(new Control { CustomMinimumSize = new Vector2(0, 20) });
-        var gfxBtn = Ui.Button("GRÁFICOS", () => _gfx.Visible = !_gfx.Visible, 160);
-        gfxBtn.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
-        left.AddChild(gfxBtn);
-        var quit = Ui.Button("SAIR", () => OnQuit?.Invoke(), 120);
-        quit.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
-        left.AddChild(quit);
-
-        // Survivor picker (shown after login).
-        _picker = new CharacterSelect { Visible = false };
-        _picker.SetAnchorsPreset(LayoutPreset.CenterRight, true);
-        _picker.OffsetLeft = -720; _picker.OffsetRight = -90; _picker.OffsetTop = -330; _picker.OffsetBottom = 330;
-        AddChild(_picker);
+        left.AddChild(new Control { CustomMinimumSize = new Vector2(0, 26) });
+        var bottom = new HBoxContainer();
+        bottom.AddThemeConstantOverride("separation", 26);
+        bottom.AddChild(TextButton("GRÁFICOS", () => _gfx.Visible = !_gfx.Visible));
+        bottom.AddChild(TextButton("SAIR", () => OnQuit?.Invoke()));
+        left.AddChild(bottom);
 
         _gfx = new GraphicsPanel { Visible = false };
         _gfx.SetAnchorsPreset(LayoutPreset.Center, true);
@@ -96,16 +122,89 @@ public partial class MainMenu : Control
         _gfx.OnClose = () => _gfx.Visible = false;
         AddChild(_gfx);
 
-        var ver = Ui.Label("protótipo jogável · build de desenvolvimento", 12, Ui.Muted, HorizontalAlignment.Right);
+        var ver = Ui.Label("protótipo · build de desenvolvimento", 11, new Color(1, 1, 1, 0.3f), HorizontalAlignment.Right);
         ver.SetAnchorsPreset(LayoutPreset.BottomRight, true);
-        ver.OffsetLeft = -420; ver.OffsetTop = -40; ver.OffsetRight = -30; ver.OffsetBottom = -16;
+        ver.OffsetLeft = -420; ver.OffsetTop = -36; ver.OffsetRight = -30; ver.OffsetBottom = -14;
         AddChild(ver);
+    }
+
+    const float ColumnWidth = 380;
+
+    static Control Spaced(Label l, int spacing)
+    {
+        // Wide tracking for the logo.
+        l.Text = string.Join(" ", l.Text.ToCharArray());
+        l.LabelSettings!.FontSize = 46;
+        l.LabelSettings.LineSpacing = 0;
+        l.AddThemeConstantOverride("line_spacing", spacing);
+        return l;
+    }
+
+    static StyleBoxFlat Flat(Color bg, Color border, int bottomOnly = -1, int radius = 3)
+    {
+        var s = new StyleBoxFlat
+        {
+            BgColor = bg, BorderColor = border,
+            CornerRadiusTopLeft = radius, CornerRadiusTopRight = radius, CornerRadiusBottomLeft = radius, CornerRadiusBottomRight = radius,
+            ContentMarginLeft = 14, ContentMarginRight = 14, ContentMarginTop = 8, ContentMarginBottom = 8,
+        };
+        if (bottomOnly >= 0) s.BorderWidthBottom = bottomOnly;
+        else { s.BorderWidthLeft = 1; s.BorderWidthTop = 1; s.BorderWidthRight = 1; s.BorderWidthBottom = 1; }
+        return s;
+    }
+
+    static Button Primary(string text, Action onPressed)
+    {
+        var b = new Button { Text = text, CustomMinimumSize = new Vector2(ColumnWidth, 46), FocusMode = FocusModeEnum.None, SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
+        b.AddThemeStyleboxOverride("normal", Flat(Ui.Accent, Ui.Accent));
+        b.AddThemeStyleboxOverride("hover", Flat(Ui.Accent.Lightened(0.12f), Ui.Accent.Lightened(0.12f)));
+        b.AddThemeStyleboxOverride("pressed", Flat(Ui.Accent.Darkened(0.15f), Ui.Accent.Darkened(0.15f)));
+        b.AddThemeStyleboxOverride("disabled", Flat(new Color(1, 1, 1, 0.06f), new Color(1, 1, 1, 0.06f)));
+        b.AddThemeColorOverride("font_color", new Color(0.07f, 0.05f, 0.03f));
+        b.AddThemeColorOverride("font_hover_color", new Color(0.04f, 0.03f, 0.02f));
+        b.AddThemeColorOverride("font_pressed_color", new Color(0.04f, 0.03f, 0.02f));
+        b.AddThemeFontSizeOverride("font_size", 15);
+        b.Pressed += onPressed;
+        return b;
+    }
+
+    static Button Ghost(string text, Action onPressed)
+    {
+        var b = new Button { Text = text, CustomMinimumSize = new Vector2(ColumnWidth, 42), FocusMode = FocusModeEnum.None, SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
+        b.AddThemeStyleboxOverride("normal", Flat(new Color(1, 1, 1, 0.03f), new Color(1, 1, 1, 0.16f)));
+        b.AddThemeStyleboxOverride("hover", Flat(new Color(1, 1, 1, 0.07f), Ui.Accent));
+        b.AddThemeStyleboxOverride("pressed", Flat(new Color(1, 1, 1, 0.02f), Ui.Accent));
+        b.AddThemeColorOverride("font_hover_color", Colors.White);
+        b.AddThemeFontSizeOverride("font_size", 14);
+        b.Pressed += onPressed;
+        return b;
+    }
+
+    static Button TextButton(string text, Action onPressed)
+    {
+        var b = new Button { Text = text, Flat = true, FocusMode = FocusModeEnum.None };
+        foreach (var s in new[] { "normal", "hover", "pressed" }) b.AddThemeStyleboxOverride(s, new StyleBoxEmpty());
+        b.AddThemeColorOverride("font_color", Ui.Muted);
+        b.AddThemeColorOverride("font_hover_color", Ui.Accent);
+        b.AddThemeFontSizeOverride("font_size", 13);
+        b.Pressed += onPressed;
+        return b;
+    }
+
+    static Label Caption(string text) => Ui.Label(text, 10, new Color(1, 1, 1, 0.4f));
+
+    static LineEdit InputField(string value)
+    {
+        var e = new LineEdit { Text = value, CustomMinimumSize = new Vector2(ColumnWidth, 42) };
+        e.AddThemeStyleboxOverride("normal", Flat(new Color(1, 1, 1, 0.04f), new Color(1, 1, 1, 0.22f), 1, 2));
+        e.AddThemeStyleboxOverride("focus", Flat(new Color(1, 1, 1, 0.06f), Ui.Accent, 2, 2));
+        return e;
     }
 
     static LineEdit Field(VBoxContainer parent, string label, string value)
     {
-        parent.AddChild(Ui.Label(label.ToUpperInvariant(), 11, Ui.Muted));
-        var e = new LineEdit { Text = value, CustomMinimumSize = new Vector2(340, 38) };
+        parent.AddChild(Caption(label.ToUpperInvariant()));
+        var e = InputField(value);
         e.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
         parent.AddChild(e);
         return e;
@@ -124,7 +223,7 @@ public partial class MainMenu : Control
     {
         _authBox.Visible = false;
         _playBox.Visible = true;
-        _picker.Visible = true;
+        _picker.PickerVisible = true;
         _who.Text = $"Conectado como {username}";
         _hostBtn.Disabled = !canHost;
         _hostBtn.TooltipText = canHost ? "" : "Este computador não tem a chave de servidor configurada (use run-local.ps1).";

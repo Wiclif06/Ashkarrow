@@ -15,7 +15,7 @@ const raw = join(root, "local", "asset-cache", "raw");
 const out = join(root, "game", "assets", "generated", "trees");
 
 const sources = [
-  { id: "fir_tree_01", twig: "twig", trunk: /trunk/, drop: [], lods: [{ keep: 0.04, scale: 3.3, segments: 12, keepBranches: true }, { keep: 0.013, scale: 8.5, segments: 6, keepBranches: false }, { keep: 0.0012, scale: 22, segments: 5, keepBranches: false }] },
+  { id: "fir_tree_01", twig: "twig", trunk: /trunk/, drop: [], lods: [{ keep: 0.075, scale: 2.6, segments: 12, keepBranches: true }, { keep: 0.013, scale: 8.5, segments: 6, keepBranches: false }, { keep: 0.0012, scale: 22, segments: 5, keepBranches: false }] },
   { id: "fir_sapling", twig: "twigs", trunk: null, drop: [], lods: [{ keep: 0.08, scale: 1.8, segments: 0, keepBranches: true }, { keep: 0.02, scale: 3.2, segments: 0, keepBranches: true }] },
 ];
 

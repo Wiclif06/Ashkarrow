@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Ashkarrow.World;
 using Godot;
@@ -17,8 +18,15 @@ public partial class MapUi : Control
     public bool IsOpen => Visible;
     /// <summary>Current position and yaw of the local player (null when there is none).</summary>
     public Func<(Vector3 Pos, float Yaw)?>? Player;
-    /// <summary>Waypoint placed with the right mouse button (world X/Z), shown here and on the HUD compass.</summary>
+    /// <summary>Temporary waypoint (right click), world X/Z. Shown here, on the compass and as a light beam in the world.</summary>
     public Vector2? Marker { get; private set; }
+    /// <summary>Permanent waypoints (double right click), saved on this computer and kept between sessions.</summary>
+    public readonly List<Vector2> Pinned = new();
+    /// <summary>Bumped whenever a waypoint is added, moved or removed (the world beams rebuild on change).</summary>
+    public int Version { get; private set; }
+    const string PinFile = "user://map_markers.cfg";
+    PopupMenu _menu = null!;
+    int _menuTarget = -2;   // -1 = temporary marker, >= 0 = index in Pinned
     /// <summary>Grid square side: the map is split into 10 × 10 squares, columns A–J and rows 1–10.</summary>
     const float Cell = WorldGen.Size / 10f;
     Vector2? _hover;
@@ -37,12 +45,12 @@ public partial class MapUi : Control
         Visible = false;
         MouseFilter = MouseFilterEnum.Stop;
         SetAnchorsPreset(LayoutPreset.FullRect, true);
-        AddChild(new ColorRect { Color = new Color(0.02f, 0.025f, 0.02f, 0.94f), MouseFilter = MouseFilterEnum.Ignore, AnchorRight = 1, AnchorBottom = 1 });
+        AddChild(new ColorRect { Color = new Color(0.06f, 0.065f, 0.065f, 0.96f), MouseFilter = MouseFilterEnum.Ignore, AnchorRight = 1, AnchorBottom = 1 });
 
         var title = Ui.Label("MAPA", 22, Ui.Text);
         title.Position = new Vector2(36, 22);
         AddChild(title);
-        var help = Ui.Label("M ou Esc fechar   ·   roda: zoom   ·   arrastar: mover   ·   botão direito: marcador   ·   Espaço: centralizar", 13, Ui.Muted);
+        var help = Ui.Label("M ou Esc fechar   ·   roda: zoom   ·   arrastar: mover   ·   direito: marcador · duplo direito: fixar · direito no marcador: excluir   ·   Espaço: centralizar", 13, Ui.Muted);
         help.SetAnchorsPreset(LayoutPreset.TopRight, true);
         help.HorizontalAlignment = HorizontalAlignment.Right;
         help.OffsetLeft = -900; help.OffsetRight = -36; help.OffsetTop = 28; help.OffsetBottom = 50;
@@ -57,6 +65,13 @@ public partial class MapUi : Control
         _view.SetAnchorsPreset(LayoutPreset.FullRect, true);
         _view.OffsetLeft = 36; _view.OffsetTop = 64; _view.OffsetRight = -36; _view.OffsetBottom = -48;
         AddChild(_view);
+
+        _menu = new PopupMenu();
+        _menu.AddItem("Fixar marcador", 1);
+        _menu.AddItem("Excluir marcador", 2);
+        _menu.IdPressed += id => MenuAction((int)id);
+        AddChild(_menu);
+        LoadPins();
     }
 
     /// <summary>Starts rendering the map picture in the background (call once the world is built).</summary>
@@ -159,8 +174,7 @@ public partial class MapUi : Control
             case InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.WheelDown } wd: ZoomAt(wd.Position, 1 / 1.2f); break;
             case InputEventMouseButton { ButtonIndex: MouseButton.Left } mb: _dragging = mb.Pressed; break;
             case InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Right } rb:
-                if (Marker is { } old && ToScreen(old.X, old.Y).DistanceTo(rb.Position) < 14) Marker = null;
-                else Marker = ToWorld(rb.Position);
+                RightClick(rb.Position, rb.DoubleClick);
                 break;
             case InputEventMouseMotion mm:
                 _hover = mm.Position;
@@ -179,8 +193,110 @@ public partial class MapUi : Control
         return $"{(char)('A' + col)}{row + 1}";
     }
 
-    /// <summary>Test hook: place (or clear) the waypoint.</summary>
-    public void DebugMarker(Vector2? at) => Marker = at;
+    /// <summary>Test hook: place (or clear) the temporary waypoint.</summary>
+    public void DebugMarker(Vector2? at) { Marker = at; Version++; }
+
+    /// <summary>Test hook: a right click (or double click) on the map at a world position, as the mouse would do it.</summary>
+    public void DebugRightClick(Vector2 world, bool doubleClick) => RightClick(ToScreen(world.X, world.Y), doubleClick);
+
+    /// <summary>Test hook: pick an entry of the marker menu (1 = pin, 2 = delete); returns whether the menu was open.</summary>
+    public bool DebugMenu(int id)
+    {
+        var open = _menu.Visible;
+        if (open) { _menu.Hide(); MenuAction(id); }
+        return open;
+    }
+
+    // ----------------------------------------------------------------- waypoints
+
+    /// <summary>
+    /// Right click: on a waypoint opens its menu (pin / delete); elsewhere drops the temporary waypoint.
+    /// Double right click pins the spot for good.
+    /// </summary>
+    void RightClick(Vector2 screen, bool doubleClick)
+    {
+        if (doubleClick)
+        {
+            _menu.Hide();
+            var at = ToWorld(screen);
+            if (Marker is { } m && ToScreen(m.X, m.Y).DistanceTo(screen) < 24) { at = m; Marker = null; }
+            if (HitPinned(screen) < 0) Pinned.Add(at);
+            SavePins();
+            Version++;
+            return;
+        }
+        var pin = HitPinned(screen);
+        var onTemp = Marker is { } t && Near(t, screen);
+        if (pin >= 0 || onTemp)
+        {
+            _menuTarget = pin >= 0 ? pin : -1;
+            _menu.SetItemDisabled(_menu.GetItemIndex(1), pin >= 0);
+            _menu.Position = (Vector2I)(_view.GetScreenPosition() + screen);
+            _menu.Popup();
+            return;
+        }
+        Marker = ToWorld(screen);
+        Version++;
+    }
+
+    /// <summary>Whether a screen point is on a waypoint's pin (its tip or its head).</summary>
+    bool Near(Vector2 world, Vector2 screen)
+    {
+        var p = ToScreen(world.X, world.Y);
+        return p.DistanceTo(screen) < 12 || (p + new Vector2(0, -15)).DistanceTo(screen) < 12;
+    }
+
+    int HitPinned(Vector2 screen)
+    {
+        for (var i = Pinned.Count - 1; i >= 0; i--)
+            if (Near(Pinned[i], screen)) return i;
+        return -1;
+    }
+
+    void MenuAction(int id)
+    {
+        if (_menuTarget == -1 && Marker is { } m)
+        {
+            if (id == 1) Pinned.Add(m);
+            Marker = null;
+        }
+        else if (_menuTarget >= 0 && _menuTarget < Pinned.Count && id == 2) Pinned.RemoveAt(_menuTarget);
+        _menuTarget = -2;
+        SavePins();
+        Version++;
+    }
+
+    void LoadPins()
+    {
+        var cfg = new ConfigFile();
+        if (cfg.Load(PinFile) != Error.Ok) return;
+        foreach (var v in (Godot.Collections.Array)cfg.GetValue("markers", "pinned", new Godot.Collections.Array()))
+            Pinned.Add((Vector2)v);
+        Version++;
+    }
+
+    void SavePins()
+    {
+        var cfg = new ConfigFile();
+        var list = new Godot.Collections.Array();
+        foreach (var p in Pinned) list.Add(p);
+        cfg.SetValue("markers", "pinned", list);
+        cfg.Save(PinFile);
+    }
+
+    /// <summary>The waypoint the compass follows: the temporary one, else the nearest pinned one.</summary>
+    public Vector2? CompassTarget(Vector3 from)
+    {
+        if (Marker is { } m) return m;
+        Vector2? best = null;
+        var bestD = float.MaxValue;
+        foreach (var p in Pinned)
+        {
+            var d = p.DistanceSquaredTo(new Vector2(from.X, from.Z));
+            if (d < bestD) { bestD = d; best = p; }
+        }
+        return best;
+    }
 
     /// <summary>Test hook: zoom level and centre in world metres.</summary>
     public void DebugView(float zoom, Vector2? center = null)
@@ -204,10 +320,10 @@ public partial class MapUi : Control
         var tl = ToScreen(-half, -half);
         var br = ToScreen(half, half);
         v.DrawTextureRect(_texture, new Rect2(tl, br - tl), false);
-        v.DrawRect(new Rect2(tl, br - tl), new Color(0, 0, 0, 0.6f), false, 2);
+        v.DrawRect(new Rect2(tl, br - tl), new Color(0, 0, 0, 0.35f), false, 1);
 
         // Grid squares A–J × 1–10, labelled along the edges of the view.
-        var grid = new Color(0, 0, 0, 0.28f);
+        var grid = new Color(0.25f, 0.28f, 0.32f, 0.16f);
         for (var k = 0; k <= 10; k++)
         {
             var g = -half + k * Cell;
@@ -219,18 +335,37 @@ public partial class MapUi : Control
             var mid = -half + (k + 0.5f) * Cell;
             var top = Mathf.Max(ToScreen(mid, -half).Y, 0) + 14;
             var left = Mathf.Max(ToScreen(-half, mid).X, 0) + 12;
-            Text(v, font, new Vector2(ToScreen(mid, 0).X, top), ((char)('A' + k)).ToString(), 14, new Color(1, 1, 1, 0.85f));
-            Text(v, font, new Vector2(left, ToScreen(0, mid).Y), (k + 1).ToString(), 14, new Color(1, 1, 1, 0.85f));
+            Text(v, font, new Vector2(ToScreen(mid, 0).X, top), ((char)('A' + k)).ToString(), 13, Ink with { A = 0.55f }, true);
+            Text(v, font, new Vector2(left, ToScreen(0, mid).Y), (k + 1).ToString(), 13, Ink with { A = 0.55f }, true);
         }
 
-        // Building labels once zoomed in.
-        if (_zoom >= 4)
+        // Building labels once zoomed in, skipping any that would overlap one already drawn.
+        var taken = new System.Collections.Generic.List<Rect2>();
+        bool Free(Vector2 center, string text, int size)
+        {
+            var w = font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
+            var r = new Rect2(center - new Vector2(w / 2 + 4, size * 0.8f), new Vector2(w + 8, size * 1.5f));
+            foreach (var o in taken) if (o.Intersects(r)) return false;
+            taken.Add(r);
+            return true;
+        }
+        foreach (var r in _world.Regions)
+        {
+            var town = Array.Find(WorldGen.Towns, t => t.Name == r.Name);
+            var size = town is null ? 13 : town.City ? 22 : 18;
+            var p = ToScreen(r.Center.X, r.Center.Z);
+            if (town is null) p += new Vector2(0, -r.Radius * Scale - 6);
+            Free(p, r.Name, size);
+        }
+        if (_zoom >= 5)
             foreach (var (text, pos, _) in _world.Landmarks)
             {
                 var p = ToScreen(pos.X, pos.Z);
                 if (!new Rect2(Vector2.Zero, v.Size).Grow(40).HasPoint(p)) continue;
-                v.DrawCircle(p, 3, new Color(0.95f, 0.88f, 0.6f));
-                Text(v, font, p + new Vector2(0, -7), text, 11, new Color(0.95f, 0.9f, 0.75f));
+                if (!Free(p + new Vector2(0, -9), text, 10)) continue;
+                v.DrawCircle(p, 3.2f, Colors.White);
+                v.DrawCircle(p, 2.2f, new Color(0.35f, 0.38f, 0.42f));
+                Text(v, font, p + new Vector2(0, -9), text, 10, new Color(0.30f, 0.32f, 0.36f), true);
             }
 
         // Place names: cities big, towns medium, everything else small.
@@ -240,9 +375,9 @@ public partial class MapUi : Control
             var size = town is null ? 13 : town.City ? 22 : 18;
             var p = ToScreen(r.Center.X, r.Center.Z);
             if (town is null) p += new Vector2(0, -r.Radius * Scale - 6);
-            var color = r.DangerTier >= 4 ? new Color(1f, 0.62f, 0.5f) : Colors.White;
-            Text(v, font, p, r.Name, size, color);
-            if (town is not null) Text(v, font, p + new Vector2(0, size * 0.95f), town.City ? "cidade" : "vila", 11, new Color(1, 1, 1, 0.7f));
+            var color = r.DangerTier >= 4 ? new Color(0.72f, 0.16f, 0.10f) : Ink;
+            Text(v, font, p, town is not null ? r.Name.ToUpperInvariant() : r.Name, size, color, true);
+            if (town is not null) Text(v, font, p + new Vector2(0, size * 0.95f), town.City ? "cidade" : "vila", 10, Ink with { A = 0.6f }, true);
         }
 
         // Player arrow.
@@ -258,14 +393,18 @@ public partial class MapUi : Control
             v.DrawPolyline([.. arrow, arrow[0]], new Color(0, 0, 0, 0.8f), 1.5f, true);
         }
 
-        // Waypoint: orange pin with its distance.
+        // Pinned waypoints (cyan) and the temporary one (amber), each with its distance.
+        foreach (var pp in Pinned)
+        {
+            var p = ToScreen(pp.X, pp.Y);
+            DrawPin(v, p, PinnedColor);
+            if (Player?.Invoke() is { } me2) Text(v, font, p + new Vector2(0, -32), $"{pp.DistanceTo(new Vector2(me2.Pos.X, me2.Pos.Z)):0} m", 11, PinnedColor);
+        }
         if (Marker is { } mk)
         {
             var p = ToScreen(mk.X, mk.Y);
-            var pin = new Color(0.95f, 0.22f, 0.18f);
-            v.DrawColoredPolygon([p, p + new Vector2(-7, -14), p + new Vector2(7, -14)], pin);
-            v.DrawCircle(p + new Vector2(0, -17), 7, pin);
-            v.DrawCircle(p + new Vector2(0, -17), 2.6f, new Color(0.15f, 0.08f, 0.02f));
+            var pin = TempColor;
+            DrawPin(v, p, pin);
             if (Player?.Invoke() is { } pl)
             {
                 var from = ToScreen(pl.Pos.X, pl.Pos.Z);
@@ -276,13 +415,13 @@ public partial class MapUi : Control
         }
 
         // Legend.
-        var lg = new Vector2(v.Size.X - 168, v.Size.Y - 182);
-        v.DrawRect(new Rect2(lg, new Vector2(154, 168)), new Color(0, 0, 0, 0.55f));
+        var lg = new Vector2(v.Size.X - 168, v.Size.Y - 224);
+        v.DrawRect(new Rect2(lg, new Vector2(154, 210)), new Color(0.07f, 0.075f, 0.08f, 0.82f));
         var rows = new (Color C, string T, int Kind)[]
         {
-            (new Color(0.86f, 0.80f, 0.64f), "Estrada / rua", 0), (new Color(0.33f, 0.30f, 0.29f), "Construção", 1),
-            (new Color(0.20f, 0.30f, 0.17f), "Floresta", 1), (new Color(0.47f, 0.52f, 0.33f), "Campo", 1),
-            (new Color(0.20f, 0.33f, 0.42f), "Água", 1), (Ui.Accent, "Você", 2), (new Color(0.95f, 0.22f, 0.18f), "Marcador", 2),
+            (new Color(0.99f, 0.86f, 0.56f), "Estrada", 0), (Colors.White, "Rua", 0), (new Color(0.70f, 0.66f, 0.64f), "Construção", 1),
+            (new Color(0.60f, 0.71f, 0.52f), "Floresta", 1), (new Color(0.84f, 0.86f, 0.75f), "Campo", 1),
+            (new Color(0.66f, 0.80f, 0.89f), "Água", 1), (Ui.Accent, "Você", 2), (TempColor, "Marcador", 2), (PinnedColor, "Marcador fixo", 2),
         };
         for (var i = 0; i < rows.Length; i++)
         {
@@ -294,23 +433,40 @@ public partial class MapUi : Control
         }
 
         // North marker and scale bar.
-        Text(v, font, new Vector2(v.Size.X - 34, 30), "N", 18, Colors.White);
-        v.DrawLine(new Vector2(v.Size.X - 34, 34), new Vector2(v.Size.X - 34, 56), Colors.White, 2);
+        var nPos = new Vector2(v.Size.X - 40, 44);
+        v.DrawCircle(nPos, 20, new Color(0.07f, 0.075f, 0.08f, 0.82f));
+        v.DrawColoredPolygon([nPos + new Vector2(0, -15), nPos + new Vector2(6, 2), nPos + new Vector2(-6, 2)], Ui.Accent);
+        v.DrawColoredPolygon([nPos + new Vector2(0, 15), nPos + new Vector2(6, 2), nPos + new Vector2(-6, 2)], new Color(1, 1, 1, 0.5f));
+        Text(v, font, nPos + new Vector2(0, -26), "N", 12, Colors.White);
         var meters = _zoom >= 6 ? 100 : _zoom >= 2.5f ? 250 : 500;
         var bar = meters * Scale;
         var b0 = new Vector2(20, v.Size.Y - 20);
-        v.DrawRect(new Rect2(b0 - new Vector2(4, 22), new Vector2(bar + 54, 30)), new Color(0, 0, 0, 0.45f));
+        v.DrawRect(new Rect2(b0 - new Vector2(8, 22), new Vector2(bar + 62, 32)), new Color(0.07f, 0.075f, 0.08f, 0.82f));
         v.DrawLine(b0, b0 + new Vector2(bar, 0), Colors.White, 3);
         v.DrawLine(b0 - new Vector2(0, 5), b0 + new Vector2(0, 2), Colors.White, 2);
         v.DrawLine(b0 + new Vector2(bar, -5), b0 + new Vector2(bar, 2), Colors.White, 2);
         v.DrawString(font, b0 + new Vector2(bar + 6, 5), $"{meters} m", HorizontalAlignment.Left, -1, 12, Colors.White);
     }
 
-    static void Text(Control v, Font font, Vector2 center, string text, int size, Color color)
+    public static readonly Color TempColor = new(1f, 0.74f, 0.22f);
+    public static readonly Color PinnedColor = new(0.35f, 0.85f, 1f);
+
+    static void DrawPin(Control v, Vector2 p, Color pin)
+    {
+        v.DrawCircle(p, 3, new Color(0, 0, 0, 0.5f));
+        v.DrawColoredPolygon([p, p + new Vector2(-7, -14), p + new Vector2(7, -14)], pin);
+        v.DrawCircle(p + new Vector2(0, -17), 7, pin);
+        v.DrawCircle(p + new Vector2(0, -17), 2.6f, new Color(0.08f, 0.08f, 0.08f));
+    }
+
+    static readonly Color Ink = new(0.16f, 0.17f, 0.19f);
+
+    /// <summary>Centred text; on the light map dark ink with a white halo, on UI chrome light text with a dark outline.</summary>
+    static void Text(Control v, Font font, Vector2 center, string text, int size, Color color, bool onMap = false)
     {
         var w = font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
         var at = center - new Vector2(w / 2, -size * 0.35f);
-        v.DrawStringOutline(font, at, text, HorizontalAlignment.Left, -1, size, 4, new Color(0, 0, 0, 0.85f));
+        v.DrawStringOutline(font, at, text, HorizontalAlignment.Left, -1, size, onMap ? 5 : 4, onMap ? new Color(1, 1, 1, 0.85f) : new Color(0, 0, 0, 0.85f));
         v.DrawString(font, at, text, HorizontalAlignment.Left, -1, size, color);
     }
 

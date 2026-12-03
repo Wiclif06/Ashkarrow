@@ -30,10 +30,11 @@ public static class CharacterChoice
 }
 
 /// <summary>
-/// Character picker shown in the main menu: a list of the 8 survivors (5 men, 3 women) and a rotating 3D preview
-/// of the rigged model rendered in its own viewport.
+/// Full-screen menu backdrop: the selected survivor stands under a soft key light on the right of the screen, in a
+/// dark, foggy space with drifting ash. After login a small picker (arrows, name, description, dots) sits under the
+/// character to browse the 8 survivors.
 /// </summary>
-public partial class CharacterSelect : PanelContainer
+public partial class CharacterSelect : Control
 {
     public Action<string>? OnChosen;
 
@@ -41,96 +42,151 @@ public partial class CharacterSelect : PanelContainer
     Node3D _turntable = null!;
     Humanoid? _preview;
     Label _name = null!, _desc = null!;
-    readonly System.Collections.Generic.Dictionary<string, Button> _buttons = new();
+    HBoxContainer _dots = null!;
+    Control _picker = null!;
     string _selected = Survivors.Default;
     double _t;
 
     public string Selected => _selected;
 
+    /// <summary>Shows the survivor browser (only after login).</summary>
+    public bool PickerVisible { get => _picker.Visible; set => _picker.Visible = value; }
+
     public override void _Ready()
     {
-        CustomMinimumSize = new Vector2(620, 640);
-        var row = new HBoxContainer();
-        row.AddThemeConstantOverride("separation", 14);
-        AddChild(row);
+        SetAnchorsPreset(LayoutPreset.FullRect, true);
+        MouseFilter = MouseFilterEnum.Ignore;
 
-        // ---- list
-        var list = new VBoxContainer { CustomMinimumSize = new Vector2(200, 0) };
-        list.AddThemeConstantOverride("separation", 6);
-        row.AddChild(list);
-        list.AddChild(Ui.Label("PERSONAGEM", 17, Ui.Text));
-        list.AddChild(new HSeparator());
-        Section(list, "HOMENS", false);
-        list.AddChild(new Control { CustomMinimumSize = new Vector2(0, 6) });
-        Section(list, "MULHERES", true);
-
-        // ---- preview
-        var right = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        right.AddThemeConstantOverride("separation", 6);
-        row.AddChild(right);
-        var frame = new SubViewportContainer { Stretch = true, CustomMinimumSize = new Vector2(380, 520), SizeFlagsVertical = SizeFlags.ExpandFill };
-        right.AddChild(frame);
-        _viewport = new SubViewport { OwnWorld3D = true, TransparentBg = false, Msaa3D = Viewport.Msaa.Msaa4X, Size = new Vector2I(380, 520) };
+        var frame = new SubViewportContainer { Stretch = true, MouseFilter = MouseFilterEnum.Ignore };
+        frame.SetAnchorsPreset(LayoutPreset.FullRect, true);
+        AddChild(frame);
+        _viewport = new SubViewport { OwnWorld3D = true, Msaa3D = Viewport.Msaa.Msaa4X, Size = new Vector2I(1600, 900) };
         frame.AddChild(_viewport);
         BuildStage();
-        _name = Ui.Label("", 22, Ui.Text, HorizontalAlignment.Center);
+
+        // Picker under the character (right part of the screen).
+        _picker = new VBoxContainer { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        _picker.SetAnchorsPreset(LayoutPreset.BottomRight, true);
+        _picker.AnchorLeft = 0.56f; _picker.AnchorRight = 0.92f;
+        _picker.OffsetLeft = 0; _picker.OffsetRight = 0; _picker.OffsetTop = -120; _picker.OffsetBottom = -34;
+        ((VBoxContainer)_picker).AddThemeConstantOverride("separation", 4);
+        AddChild(_picker);
+        var row = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center, MouseFilter = MouseFilterEnum.Ignore };
+        row.AddThemeConstantOverride("separation", 26);
+        _picker.AddChild(row);
+        row.AddChild(Arrow("‹", -1));
+        _name = Ui.Label("", 30, Ui.Text, HorizontalAlignment.Center);
+        _name.CustomMinimumSize = new Vector2(260, 0);
+        _name.AddThemeConstantOverride("outline_size", 0);
+        row.AddChild(_name);
+        row.AddChild(Arrow("›", 1));
         _desc = Ui.Label("", 13, Ui.Muted, HorizontalAlignment.Center);
-        right.AddChild(_name);
-        right.AddChild(_desc);
+        _picker.AddChild(_desc);
+        _dots = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center, MouseFilter = MouseFilterEnum.Ignore };
+        _dots.AddThemeConstantOverride("separation", 8);
+        _picker.AddChild(new Control { CustomMinimumSize = new Vector2(0, 6), MouseFilter = MouseFilterEnum.Ignore });
+        _picker.AddChild(_dots);
+        for (var i = 0; i < Survivors.All.Length; i++)
+        {
+            var id = Survivors.All[i].Id;
+            var dot = new Button { CustomMinimumSize = new Vector2(i == 0 ? 10 : 10, 10), FocusMode = FocusModeEnum.None, TooltipText = Survivors.All[i].Name, Flat = true };
+            dot.Pressed += () => Select(id, notify: true);
+            _dots.AddChild(dot);
+        }
 
         Select(CharacterChoice.Saved ?? Survivors.Default, notify: false);
     }
 
-    void Section(VBoxContainer list, string title, bool female)
+    Button Arrow(string glyph, int step)
     {
-        list.AddChild(Ui.Label(title, 11, Ui.Muted));
-        foreach (var e in Survivors.All)
+        var b = new Button { Text = glyph, Flat = true, FocusMode = FocusModeEnum.None, CustomMinimumSize = new Vector2(44, 44) };
+        b.AddThemeFontSizeOverride("font_size", 34);
+        b.AddThemeColorOverride("font_color", Ui.Muted);
+        b.AddThemeColorOverride("font_hover_color", Ui.Accent);
+        b.AddThemeStyleboxOverride("normal", new StyleBoxEmpty());
+        b.AddThemeStyleboxOverride("hover", new StyleBoxEmpty());
+        b.AddThemeStyleboxOverride("pressed", new StyleBoxEmpty());
+        b.Pressed += () =>
         {
-            if (e.Female != female) continue;
-            var id = e.Id;
-            var b = Ui.Button(e.Name, () => Select(id, notify: true), 190);
-            b.ToggleMode = true;
-            list.AddChild(b);
-            _buttons[id] = b;
-        }
+            var all = Survivors.All;
+            var i = Array.FindIndex(all, e => e.Id == _selected);
+            Select(all[(i + step + all.Length) % all.Length].Id, notify: true);
+        };
+        return b;
     }
 
     void BuildStage()
     {
+        var sky = new Gradient { Offsets = [0f, 1f], Colors = [new Color(0.10f, 0.11f, 0.11f), new Color(0.02f, 0.022f, 0.022f)] };
         var env = new Godot.Environment
         {
-            BackgroundMode = Godot.Environment.BGMode.Color, BackgroundColor = new Color(0.05f, 0.055f, 0.05f),
-            AmbientLightSource = Godot.Environment.AmbientSource.Color, AmbientLightColor = new Color(0.55f, 0.56f, 0.52f), AmbientLightEnergy = 0.5f,
-            TonemapMode = Godot.Environment.ToneMapper.Filmic,
+            BackgroundMode = Godot.Environment.BGMode.Color, BackgroundColor = new Color(0.035f, 0.038f, 0.04f),
+            AmbientLightSource = Godot.Environment.AmbientSource.Color, AmbientLightColor = new Color(0.45f, 0.50f, 0.55f), AmbientLightEnergy = 0.35f,
+            TonemapMode = Godot.Environment.ToneMapper.Agx, TonemapExposure = 1.05f,
+            FogEnabled = true, FogLightColor = new Color(0.07f, 0.075f, 0.08f), FogDensity = 0.16f, FogSkyAffect = 0,
+            GlowEnabled = true, GlowIntensity = 0.4f, GlowBloom = 0.05f,
+            SsaoEnabled = true,
         };
+        _ = sky;
         _viewport.AddChild(new WorldEnvironment { Environment = env });
-        var key = new DirectionalLight3D { LightEnergy = 1.6f, ShadowEnabled = true, LightColor = new Color(1f, 0.94f, 0.86f) };
-        key.RotationDegrees = new Vector3(-35, 35, 0);
+
+        // Key light: warm, from the front-left and above, with soft shadows; cold rim from behind.
+        var key = new SpotLight3D { LightEnergy = 9f, SpotRange = 9, SpotAngle = 26, SpotAngleAttenuation = 1.4f, ShadowEnabled = true, LightColor = new Color(1f, 0.88f, 0.74f) };
+        key.Position = new Vector3(-1.6f, 4.2f, 3.0f);
         _viewport.AddChild(key);
-        var rim = new DirectionalLight3D { LightEnergy = 0.8f, LightColor = new Color(0.6f, 0.7f, 0.9f) };
-        rim.RotationDegrees = new Vector3(-15, 200, 0);
+        key.LookAtFromPosition(key.Position, new Vector3(0, 0.9f, 0));
+        var rim = new SpotLight3D { LightEnergy = 6f, SpotRange = 8, SpotAngle = 30, LightColor = new Color(0.55f, 0.68f, 0.95f) };
+        rim.Position = new Vector3(1.8f, 3.0f, -2.6f);
         _viewport.AddChild(rim);
+        rim.LookAtFromPosition(rim.Position, new Vector3(0, 1.2f, 0));
+        var fill = new OmniLight3D { LightEnergy = 0.5f, OmniRange = 6, LightColor = new Color(0.8f, 0.6f, 0.45f), Position = new Vector3(-2.5f, 1.0f, 2.0f) };
+        _viewport.AddChild(fill);
+
         var floor = new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.9f, BottomRadius = 0.9f, Height = 0.04f },
-            MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.12f, 0.13f, 0.11f), Roughness = 0.9f },
-            Position = new Vector3(0, -0.02f, 0),
+            Mesh = new PlaneMesh { Size = new Vector2(40, 40) },
+            MaterialOverride = AssetLib.Surface("brushed_concrete", 1.2f, new Color(0.22f, 0.22f, 0.22f)) ?? new StandardMaterial3D { AlbedoColor = new Color(0.10f, 0.105f, 0.10f), Roughness = 0.95f },
         };
         _viewport.AddChild(floor);
+
+        // Drifting ash.
+        var ashMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            AlbedoColor = new Color(0.85f, 0.82f, 0.78f, 0.35f), BillboardMode = BaseMaterial3D.BillboardModeEnum.Enabled,
+            AlbedoTexture = new GradientTexture2D { Gradient = new Gradient { Offsets = [0f, 1f], Colors = [Colors.White, new Color(1, 1, 1, 0)] }, Fill = GradientTexture2D.FillEnum.Radial, FillFrom = new Vector2(0.5f, 0.5f), FillTo = new Vector2(1f, 0.5f), Width = 32, Height = 32 },
+        };
+        var ash = new CpuParticles3D
+        {
+            Amount = 220, Lifetime = 9, Preprocess = 9, Mesh = new QuadMesh { Size = new Vector2(0.008f, 0.008f), Material = ashMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box, EmissionBoxExtents = new Vector3(4, 2.2f, 1.6f),
+            Direction = new Vector3(0.3f, -1, 0), Spread = 25, InitialVelocityMin = 0.05f, InitialVelocityMax = 0.18f, Gravity = new Vector3(0.04f, -0.02f, 0),
+            ScaleAmountMin = 0.5f, ScaleAmountMax = 1.4f, Position = new Vector3(-0.6f, 1.6f, -0.4f),
+        };
+        _viewport.AddChild(ash);
+
         _turntable = new Node3D { RotationDegrees = new Vector3(0, 180, 0) };   // characters face -Z; turn them towards the camera
         _viewport.AddChild(_turntable);
-        var cam = new Camera3D { Fov = 30, Current = true, Position = new Vector3(0, 1.05f, 4.1f) };
+        // Character on the right third of the screen.
+        var cam = new Camera3D { Fov = 30, Current = true, Position = new Vector3(-0.95f, 1.25f, 5.3f) };
         _viewport.AddChild(cam);
-        cam.LookAt(new Vector3(0, 0.95f, 0));
+        cam.LookAtFromPosition(cam.Position, new Vector3(-0.95f, 0.78f, 0));
     }
 
     public void Select(string id, bool notify)
     {
         _selected = Survivors.Normalize(id);
-        foreach (var (k, b) in _buttons) b.SetPressedNoSignal(k == _selected);
         var entry = Array.Find(Survivors.All, e => e.Id == _selected)!;
         _name.Text = entry.Name.ToUpperInvariant();
-        _desc.Text = (entry.Female ? "Mulher" : "Homem") + " · " + entry.Description;
+        _desc.Text = (entry.Female ? "Mulher" : "Homem") + "  ·  " + entry.Description;
+        for (var i = 0; i < _dots.GetChildCount(); i++)
+        {
+            var on = Survivors.All[i].Id == _selected;
+            var style = new StyleBoxFlat { BgColor = on ? Ui.Accent : new Color(1, 1, 1, 0.25f), CornerRadiusTopLeft = 5, CornerRadiusTopRight = 5, CornerRadiusBottomLeft = 5, CornerRadiusBottomRight = 5 };
+            var dot = _dots.GetChild<Button>(i);
+            dot.CustomMinimumSize = new Vector2(on ? 22 : 10, 10);
+            foreach (var s in new[] { "normal", "hover", "pressed" }) dot.AddThemeStyleboxOverride(s, style);
+        }
         _preview?.QueueFree();
         _preview = Humanoid.Create(HumanoidStyle.Survivor, _selected);
         _turntable.AddChild(_preview);
@@ -143,8 +199,8 @@ public partial class CharacterSelect : PanelContainer
 
     public override void _Process(double delta)
     {
-        // Gentle sway around the front view instead of a full spin.
+        // Gentle sway around a three-quarter view instead of a full spin.
         _t += delta;
-        if (_turntable is not null) _turntable.Rotation = new Vector3(0, Mathf.Pi + Mathf.Sin((float)_t * 0.7f) * 0.55f, 0);
+        if (_turntable is not null) _turntable.Rotation = new Vector3(0, Mathf.Pi - 0.25f + Mathf.Sin((float)_t * 0.5f) * 0.35f, 0);
     }
 }

@@ -15,7 +15,12 @@ public static class WeaponModels
     /// <param name="AdsOffset">View-model position while aiming down the sights (camera space).</param>
     /// <param name="ViewOffset">View-model position at the hip (camera space).</param>
     public record Look(Mesh Mesh, Vector3 FirstPersonRotation, float FirstPersonScale, Vector3 HandRotation, Vector3 HandOffset, float HandScale,
-        Vector3 ViewOffset, Vector3 AdsOffset, bool TwoHanded, float Length);
+        Vector3 ViewOffset, Vector3 AdsOffset, bool TwoHanded, float Length)
+    {
+        /// <summary>Where the hand closes, relative to the model origin in first-person metres (forward, up, right).
+        /// Zero for guns (the grip is at the origin); blades move the hand down onto the handle.</summary>
+        public Vector3 GripShift { get; init; }
+    }
 
     static readonly Dictionary<string, Look?> Cache = new();
 
@@ -37,7 +42,12 @@ public static class WeaponModels
         {
             var knife = AssetLib.Model($"{P}fish_knife/fish_knife.gltf") ?? new BoxMesh { Size = new Vector3(0.03f, 0.03f, 0.25f) };
             var big = id == "melee_machete" ? 1.9f : 1.0f;
-            return new Look(knife, new Vector3(0, 90, -20), 1.4f * big, handRot, new Vector3(0, 0.08f, 0.02f), 1.3f * big, HipPistol, HipPistol, false, 0.3f);
+            // The scanned knife stands along +Y: handle centre 5 cm below the origin, blade above it.
+            var fpScale = 1.25f * big;
+            return new Look(knife, new Vector3(0, 90, -20), fpScale, handRot, new Vector3(0, 0.08f, 0.02f), 1.3f * big, HipPistol, HipPistol, false, 0.3f)
+            {
+                GripShift = new Vector3(0.02f, -0.05f * fpScale + 0.02f, 0),
+            };
         }
         if (id == "melee_axe") return new Look(Axe(), new Vector3(0, 90, -25), 1f, handRot, new Vector3(0, 0.03f, 0.02f), 1f, HipPistol + new Vector3(0, 0.02f, 0.05f), HipPistol, false, 0.8f);
         if (id.StartsWith("pistol"))

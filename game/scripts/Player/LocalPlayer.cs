@@ -278,6 +278,9 @@ public partial class LocalPlayer : CharacterBody3D
     float _stepPhase, _sprintPose;
 
     /// <summary>Changes stance: the capsule shrinks for crouching and lying down; getting up needs head room.</summary>
+    /// <summary>Test hook: swing the third-person camera around the player (radians; 0 = behind).</summary>
+    public void DebugCameraYaw(float yaw) => _arm.Rotation = _arm.Rotation with { Y = yaw };
+
     public void SetPose(Stance pose)
     {
         if (pose == Pose) return;
@@ -330,18 +333,24 @@ public partial class LocalPlayer : CharacterBody3D
         var look = WeaponModels.For(_weaponId);
         if (look is null || !_viewModel.Visible)
         {
+            Humanoid.HandTargets.FistAmount = 1;
             // Fists up in a loose guard, swinging with the steps.
             var swingR = Mathf.Sin(_stepPhase) * 0.05f;
             var punch = Mathf.Sin(_swing * Mathf.Pi) * 0.22f;
             var r = toArms * new Vector3(0.2f, -0.24f + swingR * 0.4f, -0.36f - punch + swingR);
             var l = toArms * new Vector3(-0.21f, -0.25f - swingR * 0.4f, -0.34f - swingR);
-            return (r, l, toArms.Basis * new Vector3(0, 0.35f, -1).Normalized(), toArms.Basis * Vector3.Down, toArms.Basis * Vector3.Up, true);
+            // Same hand roll as the pistol grip: knuckle row upright, palms facing each other.
+            var fwd = new Vector3(0, 0.35f, -1).Normalized();
+            var rxF = Vector3.Right.Rotated(fwd, Mathf.DegToRad(GripRoll));
+            var lxF = Vector3.Right.Rotated(fwd, Mathf.DegToRad(SupportRoll));
+            return (r, l, toArms.Basis * fwd, toArms.Basis * rxF, toArms.Basis * lxF, true);
         }
+        Humanoid.HandTargets.FistAmount = 0;
         var gun = _viewModel.Transform * _viewMesh.Transform;
         var dir = (gun.Basis * Vector3.Right).Normalized();
         var up = (gun.Basis * Vector3.Up).Normalized();
         var side = up.Cross(dir).Normalized() * -1;   // to the gun's right
-        var grip = gun.Origin;
+        var grip = gun.Origin + dir * look.GripShift.X + up * look.GripShift.Y + side * look.GripShift.Z;
         var twoHands = !_melee;
         if (look.TwoHanded)
         {

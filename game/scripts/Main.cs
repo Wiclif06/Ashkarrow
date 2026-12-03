@@ -344,6 +344,101 @@ public partial class Main : Node
             Quit();
             return;
         }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "stance")
+        {
+            // Third-person side views of each stance, unarmed and with the pistol, at rest and aiming.
+            var cq = _client!;
+            cq.DebugTeleport(new Vector3(-300, 0, 900), 0.3f);
+            await Wait(2.5);
+            if (!cq.Me!.ThirdPerson) cq.Me.ToggleView();
+            await Wait(0.8);
+            Input.ParseInputEvent(new InputEventAction { Action = "holster", Pressed = true });
+            await Wait(1.2);
+            foreach (var weapon in new[] { "maos", "pistola" })
+            {
+                if (weapon == "pistola") { cq.DebugEquip("pistol_vk9"); await Wait(1.5); }
+                foreach (var pose in new[] { Ashkarrow.Player.LocalPlayer.Stance.Crouch, Ashkarrow.Player.LocalPlayer.Stance.Prone })
+                {
+                    cq.Me.SetPose(pose);
+                    await Wait(1.6);
+                    foreach (var (cam, tag) in new[] { (1.25f, "lado"), (0.35f, "tras") })
+                    {
+                        cq.Me.DebugCameraYaw(cam);
+                        foreach (var aim in weapon == "maos" ? new[] { false } : new[] { false, true })
+                        {
+                            cq.DebugForceAim = aim;
+                            await Wait(0.8);
+                            Shot($"st_{weapon}_{pose}_{tag}{(aim ? "_mira" : "")}.png".ToLowerInvariant());
+                        }
+                    }
+                    cq.DebugForceAim = false;
+                    cq.Me.DebugCameraYaw(0);
+                }
+                cq.Me.SetPose(Ashkarrow.Player.LocalPlayer.Stance.Stand);
+                await Wait(1.0);
+            }
+            Log("DONE");
+            Quit();
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "map")
+        {
+            // Map style, waypoints (temporary, pinned, deleted, persisted) and the light beams in the world.
+            var cq = _client!;
+            var map = cq.MapScreen;
+            if (cq.Me!.ThirdPerson) cq.Me.ToggleView();
+            foreach (var old in map.Pinned.ToArray()) { map.DebugRightClick(old, false); map.DebugMenu(2); }
+            for (var i = 0; i < 60 && !map.Ready; i++) await Wait(0.25);
+            Input.ParseInputEvent(new InputEventAction { Action = "map", Pressed = true });
+            await Wait(0.5);
+            map.DebugView(1);
+            await Wait(0.4);
+            Shot("mp_a_inteiro.png");
+            var me = cq.Me.GlobalPosition;
+            map.DebugView(5);
+            await Wait(0.3);
+            var temp = new Vector2(me.X + 60, me.Z - 90);
+            var pinAt = new Vector2(me.X - 120, me.Z - 60);
+            map.DebugRightClick(pinAt, false);
+            map.DebugRightClick(pinAt, true);
+            var del = new Vector2(me.X + 140, me.Z + 40);
+            map.DebugRightClick(del, false);
+            map.DebugRightClick(del, true);
+            map.DebugRightClick(temp, false);
+            Log($"map markers: temp={map.Marker} pinned={map.Pinned.Count}");
+            await Wait(0.4);
+            Shot("mp_b_zoom_marcadores.png");
+            map.DebugRightClick(del, false);
+            var menuOpen = map.DebugMenu(2);
+            var saved = new ConfigFile();
+            saved.Load("user://map_markers.cfg");
+            var savedCount = ((Godot.Collections.Array)saved.GetValue("markers", "pinned", new Godot.Collections.Array())).Count;
+            Log($"map delete: menuOpen={menuOpen} pinned={map.Pinned.Count} saved={savedCount}");
+            if (map.Pinned.Count != 1 || savedCount != 1 || map.Marker is null) { Log("FAIL markers"); }
+            map.DebugView(2.2f);
+            await Wait(0.3);
+            Shot("mp_c_cidade.png");
+            Input.ParseInputEvent(new InputEventAction { Action = "map", Pressed = true });
+            await Wait(0.6);
+            // Face the pinned waypoint, then the temporary one, from where we stand.
+            foreach (var (name, wp) in new[] { ("mp_d_feixe_fixo.png", pinAt), ("mp_e_feixe_temp.png", temp) })
+            {
+                var d = wp - new Vector2(me.X, me.Z);
+                cq.DebugTeleport(new Vector3(me.X, 0, me.Z), Mathf.Atan2(-d.X, -d.Y));
+                await Wait(1.5);
+                cq.Me.LookDown(0.05f);
+                await Wait(0.5);
+                Shot(name);
+            }
+            cq.DebugTeleport(new Vector3(me.X + 500, 0, me.Z + 500), Mathf.Atan2(500, 500) + Mathf.Pi);
+            await Wait(2.0);
+            cq.Me.LookDown(0.02f);
+            await Wait(0.5);
+            Shot("mp_f_feixe_longe.png");
+            Log("DONE");
+            Quit();
+            return;
+        }
         if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "fp")
         {
             // Quick check of the first-person hands only.
@@ -364,6 +459,22 @@ public partial class Main : Node
                 Shot($"fp_pistola_aim{gy}.png");
             }
             cq.DebugForceAim = false;
+            Log("inventory: " + cq.DebugInventoryList());
+            if (cq.DebugEquip("melee_knife") || cq.DebugEquip("melee_machete"))
+            {
+                await Wait(1.5);
+                cq.Me.LookDown(0);
+                await Wait(0.5);
+                Shot("fp_faca.png");
+                Input.ParseInputEvent(new InputEventAction { Action = "holster", Pressed = true });
+                await Wait(1.5);
+                cq.Me.LookDown(0);
+                await Wait(0.5);
+                Shot("fp_maos.png");
+                cq.DebugEquip("pistol_vk9");
+                await Wait(1.5);
+            }
+            else Log("no knife to test");
             Input.ActionPress("move_forward");
             Input.ActionPress("sprint");
             await Wait(1.2);

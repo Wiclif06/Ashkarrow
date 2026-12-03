@@ -127,6 +127,9 @@ public partial class ClientGame : Node3D
         // On a host the server simulation already provides collision in this same physics space.
         _world.Build(worldRoot, visuals: true, collision: !Multiplayer.IsServer());
         _map.Prepare(_world);
+        var beams = new MarkerBeams { Name = "MarkerBeams" };
+        beams.Attach(_map, _world);
+        AddChild(beams);
 
         foreach (var l in w.GetProperty("loot").EnumerateArray())
             AddLoot(l.GetProperty("c").GetString()!, Vec(l.GetProperty("p")), l.GetProperty("i").GetString()!, l.GetProperty("n").GetString()!);
@@ -314,7 +317,7 @@ public partial class ClientGame : Node3D
         _hud.SetRegion(region?.Name ?? "Floresta", region?.DangerTier ?? 1, _hour);
         _hud.SetCrosshair(!_inv.IsOpen && !_map.IsOpen && _alive);
         _hud.SetHeading(_me.Rotation.Y);
-        if (_map.Marker is { } mk)
+        if (_map.CompassTarget(_me.GlobalPosition) is { } mk)
         {
             var dx = mk.X - _me.GlobalPosition.X;
             var dz = mk.Y - _me.GlobalPosition.Z;
