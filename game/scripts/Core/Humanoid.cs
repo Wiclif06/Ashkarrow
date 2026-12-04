@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using Godot;
@@ -197,6 +198,17 @@ public partial class Humanoid : Node3D
 
     Node3D? _consumeProp;
 
+    /// <summary>0 = solid, towards 1 = see-through (admin invisibility: the player still sees a faint ghost of himself).</summary>
+    public void SetGhost(float transparency)
+    {
+        foreach (var n in FindChildren("*", "GeometryInstance3D", true, false))
+            if (n is GeometryInstance3D g)
+            {
+                g.Transparency = transparency;
+                g.CastShadow = transparency > 0 ? GeometryInstance3D.ShadowCastingSetting.Off : GeometryInstance3D.ShadowCastingSetting.On;
+            }
+    }
+
     /// <summary>While eating, drinking or applying a medical item: that item in the right hand instead of the weapon (null puts the weapon back).</summary>
     public void ShowConsumeProp(string? def)
     {
@@ -232,7 +244,7 @@ public partial class Humanoid : Node3D
         if (look is null && _pose is not null) { _pose.Look = null; _pose.Active = true; }
         if (look is null || !EnsureHand()) return;
         // Firearms are held with both arms (low ready / aimed); melee weapons follow the animation.
-        var firearm = ItemRules.Weapons.TryGetValue(weaponId, out var wd) && wd.Mode != FireMode.Melee;
+        var firearm = ItemRules.Weapons.TryGetValue(WeaponModels.Base(weaponId), out var wd) && wd.Mode != FireMode.Melee;
         if (firearm && _pose is null)
         {
             _pose = new ArmPose { Owner = this };
@@ -266,7 +278,17 @@ public partial class Humanoid : Node3D
         foreach (var n in _outfitNodes) if (IsInstanceValid(n)) n.QueueFree();
         _outfitNodes = new();
         if (_rig is null || _skeleton is null || defs == "") return;
-        _outfitNodes = Outfit.Dress(this, _rig, _skeleton, defs.Split(',', System.StringSplitOptions.RemoveEmptyEntries));
+        var all = defs.Split(',', System.StringSplitOptions.RemoveEmptyEntries);
+        var worn = all.Where(d => !d.StartsWith('@')).ToArray();
+        _outfitNodes = Outfit.Dress(this, _rig, _skeleton, worn);
+        // Weapons carried on the body: long gun across the back, pistol in the thigh holster, blade or tool on the belt.
+        var bag = worn.FirstOrDefault(d => ItemRules.BagRoom.ContainsKey(d) && d != "bag_waist");
+        foreach (var token in all.Where(d => d.StartsWith('@')))
+        {
+            var colon = token.IndexOf(':');
+            if (colon < 0) continue;
+            if (Outfit.Slung(this, _skeleton, token[1..colon], token[(colon + 1)..], bag) is { } node) _outfitNodes.Add(node);
+        }
     }
 
     void Play(string clip, float blend = 0.25f)
@@ -278,8 +300,19 @@ public partial class Humanoid : Node3D
 
     /// <summary>Lying on the ground (survivors).</summary>
     public bool Prone { get; set; }
+    /// <summary>Sitting at the controls of a vehicle: legs bent to the pedals (or footpegs), hands on the wheel
+    /// (or the handlebars, leaning over the tank on a bike).</summary>
+    public bool Seated { get; set; }
+    public bool SeatedBike { get; set; }
     /// <summary>Off the ground (jumping or falling): legs tuck up.</summary>
     public bool Airborne { get; set; }
+    /// <summary>Vaulting or climbing over a wall: hands planted on the top, the legs swing over beside them.</summary>
+    public bool Vaulting { get; set; }
+    float _vaultT, _vaultW;
+    /// <summary>Weight of the vault pose (0..1, smoothed).</summary>
+    public float VaultWeight => Mathf.SmoothStep(0, 1, _vaultW);
+    /// <summary>How far through the vault the body is (0 = hands just planted, 1 = over).</summary>
+    public float VaultPhase => _vaultT;
     StancePose? _stance;
     float _proneW, _crawl;
     /// <summary>0 = standing, 1 = fully lying down (smoothed).</summary>
@@ -298,6 +331,8 @@ public partial class Humanoid : Node3D
     void UpdateRig(float d)
     {
         _slashT = Mathf.MoveToward(_slashT, 0, d * 2.3f);
+        _vaultW = Mathf.MoveToward(_vaultW, Vaulting && !Dead ? 1f : 0f, d * (Vaulting ? 9f : 5f));
+        _vaultT = Vaulting ? Mathf.Min(1, _vaultT + d / 0.6f) : _vaultW < 0.01f ? 0 : _vaultT;
         if (_anim is null) return;
         var clips = _zombie ? ZombieClips : PlayerClips;
         string clip;
@@ -319,11 +354,13 @@ public partial class Humanoid : Node3D
         {
             var alive = !Dead;
             _stance.Crouch = Mathf.MoveToward(_stance.Crouch, alive && Crouching && !Prone && !crouchMoving ? 1f : 0f, d * 5f);
-            _stance.Air = Mathf.MoveToward(_stance.Air, alive && Airborne && !Prone ? 1f : 0f, d * (Airborne ? 7f : 10f));
+            _stance.Air = Mathf.MoveToward(_stance.Air, alive && Airborne && !Prone && !Vaulting && !Seated ? 1f : 0f, d * (Airborne ? 7f : 10f));
+            _stance.Seat = Mathf.MoveToward(_stance.Seat, alive && Seated ? 1f : 0f, d * 6f);
+            _stance.Bike = SeatedBike;
         }
         _proneW = Mathf.MoveToward(_proneW, Prone && !Dead && !_zombie ? 1f : 0f, d * 3f);
         var p = Mathf.SmoothStep(0, 1, _proneW);
-        if (_stance is not null) { _stance.Prone = p; _stance.Crawl = Prone ? _crawl : 0; _stance.Moving = Mathf.Clamp(Speed, 0, 1); }
+        if (_stance is not null) { _stance.Prone = p; _stance.Crawl = Prone ? _crawl : 0; _stance.Moving = Mathf.Clamp(Speed, 0, 1); _stance.Vault = VaultWeight; _stance.VaultPhase = _vaultT; }
         _crawl += d * Mathf.Clamp(Speed, 0, 2) * 6f;
         var wiggle = Prone ? Mathf.Sin(_crawl) * Mathf.Clamp(Speed, 0, 1) * 0.07f : 0f;
         if (_rig is not null)
@@ -346,8 +383,10 @@ public partial class Humanoid : Node3D
     public partial class StancePose : SkeletonModifier3D
     {
         public Humanoid Owner = null!;
-        public float Crouch, Air, Prone, Crawl, Moving;
+        public float Crouch, Air, Prone, Crawl, Moving, Vault, VaultPhase, Seat;
+        public bool Bike;
         int _hips = -1, _spine = -1, _neck = -1, _head = -1, _lu = -1, _ll = -1, _lf = -1, _ru = -1, _rl = -1, _rf = -1;
+        int _la = -1, _lfa = -1, _lh = -1, _ra = -1, _rfa = -1, _rh = -1;
 
         public void Bind(Skeleton3D sk)
         {
@@ -360,11 +399,13 @@ public partial class Humanoid : Node3D
             _hips = Find("Hips"); _spine = Find("Spine"); _neck = Find("Neck"); _head = Find("Head");
             _lu = Find("LeftUpLeg"); _ll = Find("LeftLeg"); _lf = Find("LeftFoot");
             _ru = Find("RightUpLeg"); _rl = Find("RightLeg"); _rf = Find("RightFoot");
+            _la = Find("LeftArm"); _lfa = Find("LeftForeArm"); _lh = Find("LeftHand");
+            _ra = Find("RightArm"); _rfa = Find("RightForeArm"); _rh = Find("RightHand");
         }
 
         public override void _ProcessModificationWithDelta(double delta)
         {
-            if (Crouch < 0.005f && Air < 0.005f && Prone < 0.005f) return;
+            if (Crouch < 0.005f && Air < 0.005f && Prone < 0.005f && Vault < 0.005f && Seat < 0.005f) return;
             var sk = GetSkeleton();
             if (sk is null || _hips < 0 || _lu < 0 || _ll < 0 || _lf < 0 || _ru < 0 || _rl < 0 || _rf < 0) return;
             var toSkel = sk.GlobalTransform.AffineInverse() * Owner.GlobalTransform;
@@ -378,6 +419,37 @@ public partial class Humanoid : Node3D
             var c = Mathf.SmoothStep(0, 1, Crouch);
             var a = Mathf.SmoothStep(0, 1, Air);
             var p = Prone;
+
+            if (Seat > 0.005f)
+            {
+                // Seated driver: thighs forward from the hips (car: knees up to the pedals; bike: knees gripping the
+                // tank, feet on the pegs below), torso upright (car) or leaning over the tank (bike), hands forward on
+                // the wheel or out to the grips. The owner's origin is placed so the hips sit on the seat.
+                var s = Mathf.SmoothStep(0, 1, Seat);
+                var lHip = sk.GetBoneGlobalPose(_lu).Origin;
+                var rHip = sk.GetBoneGlobalPose(_ru).Origin;
+                if (_spine >= 0) Bend(sk, _spine, right, (Bike ? -0.62f : 0.06f) * s);
+                if (_neck >= 0 && Bike) Bend(sk, _neck, right, 0.32f * s);   // eyes up the road
+                Vector3 Foot(Vector3 hip, float side) => Bike
+                    ? hip - fwd * legLen * 0.02f - up * legLen * 0.6f + right * side * legLen * 0.2f
+                    : hip + fwd * legLen * 0.78f - up * legLen * 0.5f + right * side * legLen * 0.03f;
+                Leg(sk, _lu, _ll, _lf, lFoot, lFoot.Origin.Lerp(Foot(lHip, -1), s), fwd + up * 0.6f, legLen);
+                Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin.Lerp(Foot(rHip, 1), s), fwd + up * 0.6f, legLen);
+                if (_la >= 0 && _lfa >= 0 && _lh >= 0 && _ra >= 0 && _rfa >= 0 && _rh >= 0)
+                {
+                    var hipMid = (lHip + rHip) / 2;
+                    foreach (var (arm, fore, hand, side) in new[] { (_la, _lfa, _lh, -1f), (_ra, _rfa, _rh, 1f) })
+                    {
+                        var sh = sk.GetBoneGlobalPose(arm).Origin;
+                        var grip = Bike
+                            ? hipMid + fwd * legLen * 0.72f + up * legLen * 0.16f + right * side * legLen * 0.32f
+                            : hipMid + fwd * legLen * 0.52f + up * legLen * 0.52f + right * side * legLen * 0.2f;
+                        var handNow = sk.GetBoneGlobalPose(hand).Origin;
+                        ArmPose.Solve(sk, arm, fore, hand, handNow.Lerp(grip, s), sh - up * legLen * 0.5f + right * side * legLen * 0.35f);
+                    }
+                }
+                return;
+            }
 
             if (p > 0.005f)
             {
@@ -401,15 +473,47 @@ public partial class Humanoid : Node3D
                 return;
             }
 
+            if (Vault > 0.005f)
+            {
+                // Speed vault: the torso pitches forward over the planted hands, both knees draw up and swing out to
+                // the right so the legs pass beside the hands, then reach ahead for the landing.
+                var v = Vault;
+                var swing = Mathf.Sin(Mathf.Clamp(VaultPhase, 0, 1) * Mathf.Pi);
+                Bend(sk, _spine, right, -0.55f * v);
+                Bend(sk, _neck, right, 0.3f * v);   // head up, eyes on the landing
+                var lift = up * legLen * (0.3f + 0.4f * swing) * v;
+                var side = right * legLen * 0.35f * swing * v;
+                var ahead = fwd * legLen * (0.1f + 0.3f * VaultPhase) * v;
+                Leg(sk, _lu, _ll, _lf, lFoot, lFoot.Origin + lift + side + ahead, fwd, legLen);
+                Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin + lift * 0.85f + side * 1.15f + ahead * 0.8f, fwd, legLen);
+                return;
+            }
+
             // Kneel (crouch at rest): hips drop to knee height, the left foot steps forward flat on the ground and
             // the right knee goes down with the shin along the ground behind; the torso leans a little forward.
             var hips = sk.GetBoneGlobalPose(_hips);
             hips.Origin += -up * legLen * 0.45f * c - fwd * legLen * 0.04f * c;
             sk.SetBoneGlobalPose(_hips, hips);
             if (_spine >= 0 && c > 0) Bend(sk, _spine, right, -0.22f * c);
-            // Feet: kneeling (crouch), pulled up under the body (air).
-            var tuck = up * legLen * 0.34f * a + fwd * legLen * 0.04f * a;
-            Leg(sk, _lu, _ll, _lf, lFoot, lFoot.Origin + tuck + fwd * legLen * 0.30f * c + right * legLen * 0.03f * c + (a > 0 ? -fwd * legLen * 0.08f * a : Vector3.Zero), fwd, legLen);
+            // In the air the body leans in a little and the legs split like a real stride-jump: the left knee
+            // drives up and forward, the right leg trails behind, only slightly bent (not both tucked like a frog).
+            if (_spine >= 0 && a > 0) Bend(sk, _spine, right, -0.1f * a);
+            if (c < 0.01f)
+            {
+                // Targets from the hips, not from the clip's feet: the run clip may already have a foot high up
+                // mid-stride, and adding the jump on top of it drove the knee into the belly.
+                var lHip = sk.GetBoneGlobalPose(_lu).Origin;
+                var rHip = sk.GetBoneGlobalPose(_ru).Origin;
+                var lAir = lHip - up * legLen * 0.8f + fwd * legLen * 0.16f;    // leading knee up, shin hanging
+                var rAir = rHip - up * legLen * 0.88f - fwd * legLen * 0.2f;    // trailing leg back, slightly bent
+                Leg(sk, _lu, _ll, _lf, lFoot, lFoot.Origin.Lerp(lAir, a), fwd, legLen);
+                Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin.Lerp(rAir, a), fwd, legLen);
+                return;
+            }
+            var tuck = up * legLen * 0.1f * a;
+            var lead = up * legLen * 0.2f * a + fwd * legLen * 0.2f * a;
+            var trail = -fwd * legLen * 0.2f * a + up * legLen * 0.05f * a;
+            Leg(sk, _lu, _ll, _lf, lFoot, lFoot.Origin + tuck + lead + fwd * legLen * 0.30f * c + right * legLen * 0.03f * c, fwd, legLen);
             if (c > 0.01f)
             {
                 var hip = sk.GetBoneGlobalPose(_ru).Origin;
@@ -419,7 +523,7 @@ public partial class Humanoid : Node3D
                 g.Basis = new Basis(new Quaternion(right, -1.1f * c)) * rFoot.Basis;   // toes tucked under
                 sk.SetBoneGlobalPose(_rf, g);
             }
-            else Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin + tuck + fwd * legLen * 0.06f * a, fwd, legLen);
+            else Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin + tuck + trail, fwd, legLen);
         }
 
         static void Bend(Skeleton3D sk, int bone, Vector3 axis, float angle)
@@ -449,7 +553,7 @@ public partial class Humanoid : Node3D
     /// view model gives (grip and handguard of the gun in the camera's space). Head and legs are folded away; nothing
     /// casts shadows.
     /// </summary>
-    public void MakeFirstPersonArms(System.Func<(Vector3 Right, Vector3 Left, Vector3 Dir, Vector3 RightX, Vector3 LeftX, bool LeftHand)?> targets)
+    public void MakeFirstPersonArms(System.Func<(Vector3 Right, Vector3 Left, Vector3 Dir, Vector3 RightX, Vector3 LeftX, bool LeftHand, Vector3 LeftDir)?> targets)
     {
         if (_skeleton is null || _rig is null) return;
         foreach (var n in _rig.FindChildren("*", "MeshInstance3D", true, false))
@@ -481,7 +585,7 @@ public partial class Humanoid : Node3D
     public partial class HandTargets : SkeletonModifier3D
     {
         public Humanoid Owner = null!;
-        public System.Func<(Vector3 Right, Vector3 Left, Vector3 Dir, Vector3 RightX, Vector3 LeftX, bool LeftHand)?>? Targets;
+        public System.Func<(Vector3 Right, Vector3 Left, Vector3 Dir, Vector3 RightX, Vector3 LeftX, bool LeftHand, Vector3 LeftDir)?>? Targets;
         int _ra = -1, _rf = -1, _rh = -1, _la = -1, _lf = -1, _lh = -1, _neck = -1, _lu = -1, _ru = -1;
         /// <summary>Finger joints and how far each bends (radians) to close the hands around a grip.</summary>
         readonly List<(int Bone, float Angle, float Fist)> _curl = new();
@@ -491,7 +595,7 @@ public partial class Humanoid : Node3D
         public static float CurlSign = 1f;
         /// <summary>Test hook: world positions of the hand bones after the last solve (modifier results are not readable outside).</summary>
         public static readonly System.Collections.Generic.Dictionary<string, Vector3> Solved = new();
-        static readonly string[] Watch = { "RightForeArm", "RightHand", "RightHandIndex1", "RightHandMiddle1", "RightHandPinky1", "RightHandMiddle3", "RightHandThumb2", "LeftHand", "LeftHandMiddle1", "LeftHandMiddle3", "LeftHandIndex1", "LeftHandPinky1", "LeftHandThumb2" };
+        static readonly string[] Watch = { "RightForeArm", "RightHand", "RightHandIndex1", "RightHandMiddle1", "RightHandPinky1", "RightHandMiddle3", "RightHandThumb2", "LeftArm", "LeftHand", "LeftHandMiddle1", "LeftHandMiddle3", "LeftHandIndex1", "LeftHandPinky1", "LeftHandThumb2" };
 
         public void Bind(Skeleton3D sk)
         {
@@ -547,7 +651,7 @@ public partial class Humanoid : Node3D
             if (t.LeftHand)
             {
                 ArmPose.Solve(sk, _la, _lf, _lh, toSkel * t.Left, toSkel * (ls - Vector3.Right * 0.3f - Vector3.Up * 0.45f + Vector3.Back * 0.05f));
-                Orient(sk, _lh, toSkel, t.Dir, t.LeftX);
+                Orient(sk, _lh, toSkel, t.LeftDir, t.LeftX);
             }
             foreach (var name in Watch)
                 for (var i = 0; i < sk.GetBoneCount(); i++)
@@ -688,6 +792,18 @@ public partial class Humanoid : Node3D
                 var mouth = chestC + new Vector3(0.02f, 0.2f, -0.17f);
                 var rest0 = rs + new Vector3(0.05f, -0.45f, -0.12f);
                 Solve(sk, _ra, _rf, _rh, toSkel * rest0.Lerp(mouth, k), toSkel * (rs + new Vector3(0.25f, -0.45f, -0.15f)));
+                return;
+            }
+            if (Owner.VaultWeight > 0.01f)
+            {
+                // Vaulting: both hands planted on the top of the wall ahead, sliding back under the body as it passes.
+                var vw = Owner.VaultWeight;
+                var vz = Mathf.Lerp(-0.45f, 0.05f, Owner.VaultPhase);
+                var vy = Mathf.Max(0.35f, Mathf.Min(rs.Y, ls.Y) - 0.6f);
+                var rH = new Vector3(rs.X + 0.03f, vy, vz);
+                var lH = new Vector3(ls.X - 0.03f, vy, vz);
+                Solve(sk, _ra, _rf, _rh, toSkel * rs.Lerp(rH, vw), toSkel * (rs + new Vector3(0.4f, 0.1f, 0.25f)));
+                Solve(sk, _la, _lf, _lh, toSkel * ls.Lerp(lH, vw), toSkel * (ls + new Vector3(-0.4f, 0.1f, 0.25f)));
                 return;
             }
             if (Look is null && Owner.SlashPhase > 0)

@@ -108,6 +108,8 @@ public static class GroundItems
             "cloth_parka" => new Color(0.3f, 0.34f, 0.24f),
             "cloth_hoodie" => new Color(0.32f, 0.33f, 0.35f),
             "cloth_tshirt" or "cloth_sneakers" => new Color(0.82f, 0.82f, 0.78f),
+            "bag_waist" => new Color(0.12f, 0.12f, 0.13f),
+            "bag_school" or "bag_hiking" or "bag_expedition" => Props.BagLook(defId).Body,
             _ => military ? new Color(0.3f, 0.32f, 0.22f) : new Color(0.45f, 0.4f, 0.33f),
         };
     }

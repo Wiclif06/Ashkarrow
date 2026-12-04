@@ -17,6 +17,7 @@ public partial class ClientGame : Node3D
     readonly GameNet _net;
     WorldGen? _world;
     Atmosphere _atmo = null!;
+    public Atmosphere DebugAtmo => _atmo;
     LocalPlayer? _me;
     CanvasLayer _ui = null!;
     Hud _hud = null!;
@@ -38,6 +39,10 @@ public partial class ClientGame : Node3D
 
     string _weapon = "fists";
     int _mag;
+    /// <summary>Test hook: own coughs heard.</summary>
+    public int DebugCoughsHeard;
+    bool _suppressed;
+    int _predictedShots;   // own shots already heard locally; the server's echo of them stays silent
     bool _alive = true;
     double _nextShot;
     string? _nearContainer;
@@ -80,6 +85,7 @@ public partial class ClientGame : Node3D
             OnPut = (c, i) => ToServer(GameNet.MethodName.PutItem, c, i),
             OnWear = (i, on) => ToServer(GameNet.MethodName.SetWorn, i, on),
             OnDrop = i => ToServer(GameNet.MethodName.DropItem, i),
+            OnMove = (i, comp) => ToServer(GameNet.MethodName.MoveToCompartment, i, comp),
             OnPickUp = (c, i, wear) => ToServer(GameNet.MethodName.PickUpItem, c, i, wear),
             OnNotice = text => _hud.Notice(text),
             Nearby = NearbyGround,
@@ -93,6 +99,7 @@ public partial class ClientGame : Node3D
             OnBuy = def => ToServer(GameNet.MethodName.TraderBuy, def),
         };
         root.AddChild(_trader);
+        SetupStaff(root);
         _death = new DeathScreen { OnRespawn = () => ToServer(GameNet.MethodName.RequestRespawn) };
         root.AddChild(_death);
         _pause = new PauseMenu
@@ -118,6 +125,7 @@ public partial class ClientGame : Node3D
                     text = FormattableString.Invariant($"/tp {near.X:0.0} {near.Y:0.0}");
                 }
             }
+            if (LocalCommand(text)) text = "";
             if (text != "") ToServer(GameNet.MethodName.Chat, text);
             _chat.Text = "";
             _chat.Visible = false;
@@ -239,6 +247,7 @@ public partial class ClientGame : Node3D
             o.Body.Crouching = (flags & 4) != 0;
             o.Body.Prone = (flags & 16) != 0;
             o.Body.Airborne = (flags & 32) != 0;
+            o.Body.Vaulting = (flags & 64) != 0;
             o.Body.AimPitch = data[i * 6 + 4];
             o.Body.AimTarget = (flags & 8) != 0 ? 1f : 0f;
             o.Tag.Text = _names.GetValueOrDefault(id, "?");
@@ -372,31 +381,50 @@ public partial class ClientGame : Node3D
             }
             if (_nearDoor >= 0) _nearContainer = null;
         }
-        _nearTrader = _world is not null && _nearDoor < 0 && _world.Traders.Any(t => t.Pos.DistanceTo(_me.GlobalPosition) < 3.8f);
+        var nearSpot = _world is null || _nearDoor >= 0 ? null : _world.Traders.FirstOrDefault(t => t.Pos.DistanceTo(_me.GlobalPosition) < 3.8f);
+        _nearTrader = nearSpot is not null;
         if (_nearTrader) _nearContainer = null;
         if (!_inv.IsOpen)
-            _hud.SetPrompt(!_alive || _trader.IsOpen ? "" : _nearTrader ? "[E] Negociar no mercado negro" : _nearDoor >= 0 ? (_world!.DoorNodes.TryGetValue(_nearDoor, out var dn) && dn.IsOpen ? "[E] Fechar porta" : "[E] Abrir porta")
+            _hud.SetPrompt(!_alive || _trader.IsOpen ? "" : _nearTrader ? (nearSpot!.Market == "legal" ? $"[E] Comprar — {nearSpot.Title.ToLowerInvariant()}" : "[E] Negociar no mercado negro") : _nearDoor >= 0 ? (_world!.DoorNodes.TryGetValue(_nearDoor, out var dn) && dn.IsOpen ? "[E] Fechar porta" : "[E] Abrir porta")
                 : _nearContainer is null ? "" : _corpses.ContainsKey(_nearContainer) ? "[E] Revistar corpo" : $"[E] Pegar {_loot[_nearContainer].Name}");
+
+        VehicleTick(delta);
 
         // Firing (automatic weapons fire while held).
         var w = ItemRules.Weapons.GetValueOrDefault(_weapon, ItemRules.Fists);
         var wantsFire = w.Mode == FireMode.Auto ? Input.IsActionPressed("fire") : Input.IsActionJustPressed("fire");
-        if (wantsFire && CanAct() && !_me.Consuming && Time.GetTicksMsec() / 1000.0 >= _nextShot)
+        if (wantsFire && CanAct() && !_me.Consuming && !_me.Mantling && Time.GetTicksMsec() / 1000.0 >= _nextShot)
         {
             _nextShot = Time.GetTicksMsec() / 1000.0 + w.SecondsPerShot;
             var aim = _me.AimPoint(w.Range);
             var dir = (aim - _me.Eye).Normalized();
             ToServer(GameNet.MethodName.Fire, _me.Eye, dir);
             if (w.Mode == FireMode.Melee) _me.Swing();
-            else if (_mag > 0) _me.Kick(w.Recoil);
+            else if (_mag > 0)
+            {
+                _me.Kick(w.Recoil);
+                // Heard the instant the trigger breaks, not a network round trip later.
+                Sfx.PlayGun(this, ItemRules.GunSounds[ItemRules.GunSoundIndex(_weapon)], _me.Eye, _me.Eye, _suppressed);
+                _predictedShots = Mathf.Min(_predictedShots + 1, 8);
+                _mag--;
+            }
         }
         var aiming = (Input.IsActionPressed("aim") && CanAct() || DebugForceAim) && w.Mode != FireMode.Melee && _weapon != "";
         _me.Aiming = aiming;
-        var fov = !aiming ? 75 : _weapon.StartsWith("sniper") ? 26 : _weapon.StartsWith("pistol") ? 62 : 54;
-        _me.Camera.Fov = Mathf.Lerp(_me.Camera.Fov, fov, (float)delta * 10);
+        // Magnified scopes: once the rifle is at the eye, the view goes through the scope (picture + real zoom).
+        var scoped = aiming && !_me.ThirdPerson && WeaponModels.Optic(_weapon) == "scope" && _me.AdsAmount > 0.85f;
+        _me.ScopeView = scoped;
+        _hud.SetScope(scoped);
+        _hud.SetCrosshair(!scoped);
+        if (scoped) _me.Camera.Fov = WeaponModels.ScopeFov(_weapon);
+        else
+        {
+            var fov = !aiming ? 75 : _weapon.StartsWith("sniper") ? 40 : _weapon.StartsWith("pistol") ? 62 : 54;
+            _me.Camera.Fov = Mathf.Lerp(Mathf.Max(_me.Camera.Fov, 40), fov, (float)delta * 10);
+        }
     }
 
-    bool CanAct() => _me is not null && _alive && !_inv.IsOpen && !_map.IsOpen && !_trader.IsOpen && !_pause.Visible && !_chat.Visible && Input.MouseMode == Input.MouseModeEnum.Captured;
+    bool CanAct() => _me is not null && _alive && !_inv.IsOpen && !_map.IsOpen && !_trader.IsOpen && !_staff.IsOpen && _driving is null && !_pause.Visible && !_chat.Visible && Input.MouseMode == Input.MouseModeEnum.Captured;
 
     public override void _UnhandledInput(InputEvent e)
     {
@@ -405,6 +433,7 @@ public partial class ClientGame : Node3D
         if (e.IsActionPressed("ui_cancel"))
         {
             if (_chat.Visible) { _chat.Visible = false; Input.MouseMode = Input.MouseModeEnum.Captured; }
+            else if (_staff.IsOpen) _staff.Close();
             else if (_inv.IsOpen) _inv.Close();
             else if (_map.IsOpen) _map.Close();
             else if (_alive)
@@ -415,7 +444,8 @@ public partial class ClientGame : Node3D
             GetViewport().SetInputAsHandled();
             return;
         }
-        if (_chat.Visible || _pause.Visible || !_alive) return;
+        if (_chat.Visible || _pause.Visible || !_alive || _staff.IsOpen) return;
+        if (e.IsActionPressed("vehicle")) { ToggleVehicle(); GetViewport().SetInputAsHandled(); return; }
         if (e.IsActionPressed("map"))
         {
             if (_inv.IsOpen) _inv.Close();
@@ -446,7 +476,7 @@ public partial class ClientGame : Node3D
             _chat.GrabFocus();
             GetViewport().SetInputAsHandled();
         }
-        else if (e is InputEventMouseButton { Pressed: true } && Input.MouseMode != Input.MouseModeEnum.Captured && !_inv.IsOpen && !_map.IsOpen)
+        else if (e is InputEventMouseButton { Pressed: true } && Input.MouseMode != Input.MouseModeEnum.Captured && !_inv.IsOpen && !_map.IsOpen && !_staff.IsOpen)
             Input.MouseMode = Input.MouseModeEnum.Captured;
     }
 
@@ -462,8 +492,11 @@ public partial class ClientGame : Node3D
         {
             _me.Stamina = s.GetProperty("stamina").GetSingle();
             _me.LegFracture = s.GetProperty("legFracture").GetBoolean();
-            _me.SetWeapon(_weapon, s.GetProperty("magSize").GetInt32() == 0);
+            var sup = s.TryGetProperty("suppressed", out var sp) && sp.GetBoolean();
+            _suppressed = sup;
+            _me.SetWeapon(_weapon + (sup ? WeaponModels.SuppressedSuffix : ""), s.GetProperty("magSize").GetInt32() == 0);
             _me.Noclip = s.TryGetProperty("noclip", out var nc) && nc.GetBoolean();
+            _me.Reloading = s.TryGetProperty("reloading", out var rl) && rl.GetBoolean();
         }
     }
 
@@ -605,6 +638,7 @@ public partial class ClientGame : Node3D
     }
 
     public void DebugRespawn() => ToServer(GameNet.MethodName.RequestRespawn);
+    public void DebugReload() => ToServer(GameNet.MethodName.Reload);
 
     public string DebugWeapon => $"{_weapon} mag={_mag}";
 
@@ -673,6 +707,14 @@ public partial class ClientGame : Node3D
                 return true;
             }
         return false;
+    }
+
+    public void DebugUnscrew(string def)
+    {
+        if (_lastInventory is not { } inv) return;
+        foreach (var it in inv.GetProperty("items").EnumerateArray())
+            if (it.GetProperty("definitionId").GetString() == def)
+                ToServer(GameNet.MethodName.UseItem, "detach:" + it.GetProperty("id").GetString()!);
     }
 
     public string DebugInventoryList() => _lastInventory is { } inv
@@ -784,6 +826,15 @@ public partial class ClientGame : Node3D
 
     public void OnEffect(int kind, Vector3 a, Vector3 b)
     {
+        if (kind >= 20 && kind < 20 + ItemRules.GunSounds.Length || kind >= 40 && kind < 40 + ItemRules.GunSounds.Length)
+        {
+            var quiet = kind >= 40;
+            if (_predictedShots > 0 && _me is not null && a.DistanceTo(_me.Eye) < 2.5f) _predictedShots--;
+            else Sfx.PlayGun(this, ItemRules.GunSounds[kind - (quiet ? 40 : 20)], a, GetViewport().GetCamera3D()?.GlobalPosition ?? a, quiet);
+            Tracer(a, b);
+            if (!quiet) Flash(a);   // a suppressor also hides most of the muzzle flash
+            return;
+        }
         switch (kind)
         {
             case 1: case 4: case 5:
@@ -800,6 +851,12 @@ public partial class ClientGame : Node3D
             case 2: Burst(a, new Color(0.35f, 0.02f, 0.02f), 14); Sfx.PlayAt(this, "hit", a, -8); break;
             case 3: Burst(a, new Color(0.45f, 0.42f, 0.38f), 8); break;
             case 7: Sfx.PlayAt(this, "reload", a, -6); break;
+            case 12: Sfx.Play2D(this, "reload", -10, 0.7f); break;   // screwing a suppressor on/off
+            case 13:
+                // Someone with a fever coughs (the local player: the view jerks with it).
+                Sfx.Cough(this, a, b.X);
+                if ((int)b.Y == Multiplayer.GetUniqueId() && _me is not null) { _me.Shake(0.5f); _me.Kick(1.2f); DebugCoughsHeard++; }
+                break;
             case 8: Sfx.Play2D(this, "eat", -6); break;
             case 9: Sfx.Play2D(this, "click", -4); _hud.Notice("Sem munição — R para recarregar", Ui.Muted); break;
             case 10: _hud.HitMarker(false); Sfx.Play2D(this, "hit", -10, 1.4f); break;
@@ -875,6 +932,12 @@ public partial class ClientGame : Node3D
 
     public void OnConsumeStart(string def, float seconds)
     {
+        if (def == "veh_repairkit")
+        {
+            _hud.Notice($"Reparando o motor… ({seconds:0} s)", Ui.Olive);
+            Sfx.Play2D(this, "click", -6, 0.5f);
+            return;
+        }
         _me?.StartConsume(def, seconds);
         Sfx.Play2D(this, def.StartsWith("drink_") ? "click" : "eat", -10, def.StartsWith("drink_") ? 0.6f : 1f);
     }
@@ -894,19 +957,23 @@ public partial class ClientGame : Node3D
     public void DebugCloseTrader() => _trader.Close();
     public void DebugTraderRequest() => ToServer(GameNet.MethodName.TraderOpen);
     public void DebugSell(string itemId, int qty) => ToServer(GameNet.MethodName.TraderSell, itemId, qty);
+    public void DebugTraderBuy(string def) => ToServer(GameNet.MethodName.TraderBuy, def);
 
     /// <summary>The traders behind the black-market counter (client-side figures; the server owns the trade).</summary>
     void SpawnTraders()
     {
         if (_world is null || _traderNpcs.Count > 0) return;
-        foreach (var (pos, yaw) in _world.Traders)
+        string[] faces = ["m_brian", "m_drake", "m_josh", "m_remy"];
+        var n = 0;
+        foreach (var t in _world.Traders)
         {
-            var npc = Humanoid.Create(HumanoidStyle.Survivor, "m_leonard");
+            var legal = t.Market == "legal";
+            var npc = Humanoid.Create(HumanoidStyle.Survivor, legal ? faces[n++ % faces.Length] : "m_leonard");
             AddChild(npc);
-            npc.GlobalPosition = pos;
-            npc.Rotation = new Vector3(0, yaw, 0);
-            npc.SetOutfit("cloth_jacket_leather,cloth_cargo,cloth_beanie");
-            npc.AddChild(new Label3D { Text = "Mercador", Position = new Vector3(0, 2.1f, 0), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, FontSize = 30, Modulate = new Color(1f, 0.75f, 0.55f) });
+            npc.GlobalPosition = t.Pos;
+            npc.Rotation = new Vector3(0, t.Yaw, 0);
+            npc.SetOutfit(legal ? "cloth_flannel,cloth_jeans,cloth_cap" : "cloth_jacket_leather,cloth_cargo,cloth_beanie");
+            npc.AddChild(new Label3D { Text = legal ? "Comerciante" : "Mercador", Position = new Vector3(0, 2.1f, 0), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, FontSize = 30, Modulate = new Color(1f, 0.75f, 0.55f) });
             _traderNpcs.Add(npc);
         }
     }

@@ -19,11 +19,13 @@ uniform sampler2D road_mask : filter_linear_mipmap, repeat_disable;
 uniform float world_size = 2048.0;
 uniform float tile = 0.22;          // texture repeats per metre
 uniform float water_level = 1.5;
+uniform float coast_r = 3064.0;
 
 varying vec3 wpos;
 varying vec3 wnorm;
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// Sine-free hash: stays precise at the map's large coordinates (sin() of huge arguments turned into blocky squares).
+float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float vnoise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
@@ -37,12 +39,33 @@ float fbm(vec2 p) {
 	return v;
 }
 
-// Two scales, blended by noise, to break visible repetition.
-vec3 tex2(sampler2D t, vec2 uv, float m) { return mix(texture(t, uv).rgb, texture(t, uv * 0.27 + 0.37).rgb, m); }
+varying float cam_dist;
+
+// No visible tiling (after Inigo Quilez's "texture repetition", technique 3): a slow noise picks one of eight random
+// offsets for the texture and blends between neighbouring picks, so the same patch never lines up into rows.
+vec3 notile(sampler2D t, vec2 uv) {
+	vec2 dx = dFdx(uv);
+	vec2 dy = dFdy(uv);
+	float l = vnoise(uv * 0.11) * 8.0;
+	float ia = floor(l);
+	float f = fract(l);
+	vec2 offa = fract(vec2(0.7548, 0.5698) * (ia + 1.0)) * 7.0;
+	vec2 offb = fract(vec2(0.7548, 0.5698) * (ia + 2.0)) * 7.0;
+	vec3 a = textureGrad(t, uv + offa, dx, dy).rgb;
+	vec3 b = textureGrad(t, uv + offb, dx, dy).rgb;
+	return mix(a, b, smoothstep(0.2, 0.8, f - 0.1 * dot(a - b, vec3(1.0))));
+}
+// Two scales: the fine one up close, the large one taking over with distance (and in noise patches), so far fields
+// show broad variation instead of a fine repeating weave.
+vec3 tex2(sampler2D t, vec2 uv, float m) {
+	float far = smoothstep(25.0, 140.0, cam_dist);
+	return mix(notile(t, uv), notile(t, uv * 0.23 + 0.37), clamp(m * 0.6 + far * 0.75, 0.0, 1.0));
+}
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnorm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	cam_dist = length((MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
 }
 
 void fragment() {
@@ -50,8 +73,8 @@ void fragment() {
 	float m = smoothstep(0.35, 0.65, fbm(wpos.xz * 0.04));
 
 	float slope = 1.0 - clamp(wnorm.y, 0.0, 1.0);
-	float forest = smoothstep(0.48, 0.62, fbm(wpos.xz * 0.018 + 4.0));
-	float mud = smoothstep(0.62, 0.74, fbm(wpos.xz * 0.05 + 11.0));
+	float forest = smoothstep(0.42, 0.68, fbm(wpos.xz * 0.018 + 4.0));
+	float mud = smoothstep(0.6, 0.8, fbm(wpos.xz * 0.05 + 11.0)) * 0.8;
 	float rock = smoothstep(0.20, 0.38, slope + (fbm(wpos.xz * 0.2) - 0.5) * 0.12);
 	float shore = 1.0 - smoothstep(water_level - 0.2, water_level + 1.0, wpos.y);
 	mud = max(mud, shore);
@@ -72,6 +95,22 @@ void fragment() {
 	alb = mix(alb, tex2(rock_albedo, uv * 0.6, m), rock);
 	nrm = mix(nrm, tex2(rock_normal, uv * 0.6, m), rock);
 	rgh = mix(rgh, tex2(rock_rough, uv * 0.6, m).r, rock);
+
+	// Beach and seabed: fine pale sand with wind ripples, darker and glossy where the waves wet it.
+	float ax = wpos.x * wpos.x;
+	float az = wpos.z * wpos.z;
+	float e = pow(ax * ax + az * az, 0.25);
+	float sand = smoothstep(coast_r - 330.0, coast_r - 190.0, e + (fbm(wpos.xz * 0.02) - 0.5) * 80.0);
+	if (sand > 0.001) {
+		float ripple = 0.5 + 0.5 * sin(dot(wpos.xz, vec2(0.9, 0.5)) * 3.0 + fbm(wpos.xz * 0.3) * 6.0);
+		vec3 sandc = vec3(0.40, 0.335, 0.235) * (0.82 + 0.26 * fbm(wpos.xz * 0.7)) * (0.9 + 0.2 * fbm(wpos.xz * 0.03 + 7.0)) * (0.95 + 0.05 * ripple);
+		float wet = 1.0 - smoothstep(water_level - 0.2, water_level + 0.9, wpos.y);
+		sandc = mix(sandc, sandc * vec3(0.55, 0.53, 0.5), wet);
+		alb = mix(alb, sandc, sand);
+		nrm = mix(nrm, mix(vec3(0.5, 0.5, 1.0), tex2(mud_normal, uv * 2.0, m), 0.25), sand);
+		rgh = mix(rgh, mix(0.85, 0.3, wet), sand);
+		rock *= 1.0 - sand;
+	}
 
 	// Roads: asphalt where the mask says so, with a dusty worn edge.
 	float road = texture(road_mask, (wpos.xz + world_size * 0.5) / world_size).r;

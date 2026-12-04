@@ -9,12 +9,12 @@ namespace Ashkarrow.Tests;
 public class VehicleAndEconomyTests
 {
     [Fact]
-    public async Task All_eight_vehicle_types_are_configured_with_distinct_stats()
+    public async Task All_ten_vehicle_types_are_configured_with_distinct_stats()
     {
         using var host = new TestHost();
         var types = await Get<List<VehicleTypeConfig>>(host.GameServer(), "/server/vehicle-types");
-        Assert.Equal(8, types.Count);
-        Assert.Equal(8, types.Select(t => (t.MaxSpeedKmh, t.Seats, t.TrunkCapacityKg)).Distinct().Count());
+        Assert.Equal(10, types.Count);
+        Assert.Equal(10, types.Select(t => (t.MaxSpeedKmh, t.Seats, t.TrunkCapacityKg)).Distinct().Count());
     }
 
     [Fact]
@@ -102,6 +102,37 @@ public class VehicleAndEconomyTests
         Assert.Equal(600, (await Get<BalanceDto>(server, $"/server/economy/balance/{p.AccountId}")).Wallet);
         var inv = await Get<ContainerDto>(host.As(p.Token), "/me/inventory");
         Assert.Equal(2, inv.Items.Count(i => i.DefinitionId == "pistol_vk9")); // starter pistol + exactly one purchased
+    }
+
+    [Fact]
+    public async Task Legal_merchants_charge_half_again_the_black_market_price()
+    {
+        using var host = new TestHost();
+        var (p, c) = await host.PlayerAsync("legal_buyer");
+        var admin = host.As((await host.StaffAsync("bank_admin2", RoleNames.Admin)).Token);
+        await Put<BalanceDto>(admin, $"/admin/players/{p.AccountId}/money", new { wallet = 2000L });
+        var server = host.GameServer();
+        var black = await Post<TradeResult>(server, "/server/economy/buy", new { operationId = Op(), characterId = c.Id, definitionId = "pistol_vk9", quantity = 1 });
+        var legal = await Post<TradeResult>(server, "/server/economy/buy", new { operationId = Op(), characterId = c.Id, definitionId = "pistol_vk9", quantity = 1, market = "legal" });
+        Assert.Equal(400, black.Price);
+        Assert.Equal(600, legal.Price);
+        Assert.Equal(1000, (await Get<BalanceDto>(server, $"/server/economy/balance/{p.AccountId}")).Wallet);
+    }
+
+    [Fact]
+    public async Task Game_server_sets_inventory_capacity_from_the_worn_bag()
+    {
+        using var host = new TestHost();
+        var (p, c) = await host.PlayerAsync("packer");
+        var server = host.GameServer();
+        Assert.Equal(20, (await Get<ContainerDto>(host.As(p.Token), "/me/inventory")).MaxWeight);   // pockets only
+        await Expect(await server.PutAsJsonAsync($"/server/characters/{c.Id}/capacity", new { maxWeight = 52.0, maxSlots = 32 }), HttpStatusCode.OK);
+        var inv = await Get<ContainerDto>(host.As(p.Token), "/me/inventory");
+        Assert.Equal(52, inv.MaxWeight);
+        Assert.Equal(32, inv.MaxSlots);
+        await Expect(await server.PutAsJsonAsync($"/server/characters/{c.Id}/capacity", new { maxWeight = 9000.0, maxSlots = 32 }), HttpStatusCode.BadRequest);
+        // Players cannot change their own capacity.
+        Assert.NotEqual(HttpStatusCode.OK, (await host.As(p.Token).PutAsJsonAsync($"/server/characters/{c.Id}/capacity", new { maxWeight = 500.0, maxSlots = 200 })).StatusCode);
     }
 
     [Fact]

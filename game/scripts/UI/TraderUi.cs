@@ -16,7 +16,8 @@ public partial class TraderUi : Control
     public Action? OnClosed;
     public bool IsOpen => Visible;
 
-    Label _wallet = null!;
+    Label _wallet = null!, _title = null!, _blurb = null!;
+    Control _sellPanel = null!;
     VBoxContainer _sellList = null!, _buyList = null!;
 
     public override void _Ready()
@@ -33,17 +34,20 @@ public partial class TraderUi : Control
         AddChild(frame);
 
         var head = new HBoxContainer();
-        head.AddChild(Ui.Label("MERCADO NEGRO", 26, new Color(0.85f, 0.25f, 0.2f)));
+        _title = Ui.Label("MERCADO NEGRO", 26, new Color(0.85f, 0.25f, 0.2f));
+        head.AddChild(_title);
         head.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
         _wallet = Ui.Label("Carteira: —", 20, Ui.Accent);
         head.AddChild(_wallet);
         frame.AddChild(head);
-        frame.AddChild(Ui.Label("Vende o que você achou, compra o que precisa. Sem perguntas.", 14, Ui.Muted));
+        _blurb = Ui.Label("Vende o que você achou, compra o que precisa. Sem perguntas.", 14, Ui.Muted);
+        frame.AddChild(_blurb);
 
         var cols = new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         cols.AddThemeConstantOverride("separation", 14);
         frame.AddChild(cols);
         _sellList = Column(cols, "VENDER  (sua mochila)");
+        _sellPanel = (Control)_sellList.GetParent().GetParent().GetParent();
         _buyList = Column(cols, "COMPRAR");
 
         var foot = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
@@ -86,6 +90,13 @@ public partial class TraderUi : Control
     {
         var s = JsonDocument.Parse(json).RootElement;
         _wallet.Text = $"Carteira: $ {s.GetProperty("wallet").GetInt64():N0}";
+        var legal = s.TryGetProperty("market", out var m) && m.GetString() == "legal";
+        _title.Text = s.TryGetProperty("title", out var t) ? t.GetString() : "MERCADO NEGRO";
+        _title.AddThemeColorOverride("font_color", legal ? new Color(0.45f, 0.85f, 0.5f) : new Color(0.85f, 0.25f, 0.2f));
+        _blurb.Text = legal
+            ? "Comerciante licenciado da zona segura: mercadoria garantida, preço 50% acima do mercado negro. Não compra itens."
+            : "Vende o que você achou, compra o que precisa. Sem perguntas.";
+        _sellPanel.Visible = !legal;
         foreach (var c in _sellList.GetChildren()) c.QueueFree();
         foreach (var c in _buyList.GetChildren()) c.QueueFree();
         var sells = 0;

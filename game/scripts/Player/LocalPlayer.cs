@@ -11,7 +11,7 @@ namespace Ashkarrow.Player;
 public partial class LocalPlayer : CharacterBody3D
 {
     public const uint Layer = 2;
-    const float Gravity = 18f, JumpVelocity = 5.4f, WalkSpeed = 3.3f, SprintSpeed = 6.4f, CrouchSpeed = 1.7f, ProneSpeed = 0.75f, FracturedSpeed = 1.8f;
+    const float Gravity = 15.5f, JumpVelocity = 4.4f, WalkSpeed = 3.3f, SprintSpeed = 6.4f, CrouchSpeed = 1.7f, ProneSpeed = 0.75f, FracturedSpeed = 1.8f;
     const float EyeHeight = 1.6f, CrouchEye = 1.05f, ProneEye = 0.38f;
     /// <summary>Holding the crouch key this long lies down instead of crouching.</summary>
     const float ProneHold = 0.35f;
@@ -47,6 +47,7 @@ public partial class LocalPlayer : CharacterBody3D
             CollisionMask = value ? 0u : 1u;
             Velocity = Vector3.Zero;
             if (value) SetPose(Stance.Stand);
+            _body.SetGhost(value ? 0.75f : 0f);
         }
     }
     public bool Sprinting { get; private set; }
@@ -105,10 +106,28 @@ public partial class LocalPlayer : CharacterBody3D
     float _ads;   // 0 = hip, 1 = aiming down the sights
     MeshInstance3D _viewMesh = null!;
 
+    /// <summary>How far the weapon is raised to the eye (0 = hip, 1 = fully aimed).</summary>
+    public float AdsAmount => _ads;
+
+    bool _scopeView;
+    /// <summary>Looking through a magnified scope: the scope picture replaces the gun and arms on screen.</summary>
+    public bool ScopeView
+    {
+        get => _scopeView;
+        set
+        {
+            if (value == _scopeView) return;
+            _scopeView = value;
+            _viewMesh.Visible = !value;
+            if (_arms is not null) _arms.Visible = !value && !ThirdPerson && _seat is null;
+        }
+    }
+
     /// <summary>Right mouse button held with a firearm (set by the client every frame).</summary>
     public bool Aiming { get; set; }
     bool _canAds;
     string _weaponId = "";
+    public string DebugWeaponId => _weaponId;
     bool _melee;
     float _swing;
 
@@ -237,6 +256,24 @@ public partial class LocalPlayer : CharacterBody3D
         ApplyView();
     }
 
+    /// <summary>
+    /// The over-the-shoulder offset, pulled in when a wall is closer than that: otherwise, standing with a shoulder
+    /// against a wall, the camera's arm started on the far side of it and the view showed the room behind.
+    /// </summary>
+    Vector3 ShoulderOffset(Vector3 want)
+    {
+        var from = _head.GlobalPosition;
+        var to = _head.ToGlobal(want);
+        var len = from.DistanceTo(to);
+        if (len < 0.01f) return want;
+        const float clearance = 0.3f;
+        var q = PhysicsRayQueryParameters3D.Create(from, to + (to - from) / len * clearance, 1, [GetRid()]);
+        var hit = GetWorld3D().DirectSpaceState.IntersectRay(q);
+        if (hit.Count == 0) return want;
+        var free = from.DistanceTo((Vector3)hit["position"]) - clearance;
+        return want * Mathf.Clamp(free / len, 0, 1);
+    }
+
     public void ApplyView()
     {
         if (Perspective == "FirstPersonOnly") ThirdPerson = false;
@@ -248,11 +285,43 @@ public partial class LocalPlayer : CharacterBody3D
         if (_arms is not null) _arms.Visible = !ThirdPerson;
     }
 
+    /// <summary>
+    /// Firing recoil: a sharp camera punch that springs back, part of it left on the aim (the muzzle climbs and the
+    /// player has to pull it down on long bursts), a random sideways twitch, and the gun kicking back into the hands.
+    /// Aiming down the sights and going prone tame it.
+    /// </summary>
     public void Kick(float recoil)
     {
-        _recoil += recoil * 0.012f;
+        var steady = (1 - 0.35f * Mathf.SmoothStep(0, 1, _ads)) * (Prone ? 0.55f : Crouching ? 0.8f : 1f);
+        _recoil += recoil * 0.022f * steady;
+        _pitch = Mathf.Clamp(_pitch + recoil * 0.0075f * steady, -1.45f, 1.45f);
+        RotateY((float)GD.RandRange(-1, 1) * recoil * 0.0045f * steady);
+        _gunKick = Mathf.Min(1.4f, _gunKick + 0.6f + recoil * 0.12f);
         _muzzleT = 0.05f;
     }
+
+    public float DebugPitch => _pitch;
+    public float DebugReloadT => _reloadT;
+    float _gunKick;
+    float _reloadT = 1, _reloadDur = 2;
+    bool _reloading;
+    /// <summary>Set from the server state: starts the reload animation on the rising edge.</summary>
+    public bool Reloading
+    {
+        get => _reloading;
+        set
+        {
+            if (value && !_reloading)
+            {
+                _reloadT = 0;
+                _reloadDur = ItemRules.Weapons.TryGetValue(_weaponId.Replace(WeaponModels.SuppressedSuffix, ""), out var ws) ? ws.ReloadSeconds : 2f;
+            }
+            _reloading = value;
+        }
+    }
+    /// <summary>0 outside a reload; otherwise how far the gun is turned over for the magazine change.</summary>
+    float ReloadPose => _reloadT >= 1 ? 0 : Mathf.SmoothStep(0, 1, Mathf.Clamp(_reloadT / 0.15f, 0, 1)) * (1 - Mathf.SmoothStep(0, 1, Mathf.Clamp((_reloadT - 0.84f) / 0.16f, 0, 1)));
+    static float Pulse(float t, float at, float width) => Mathf.Max(0, 1 - Mathf.Abs(t - at) / width);
 
     public void Shake(float amount) => _shake = Mathf.Max(_shake, amount);
 
@@ -260,6 +329,89 @@ public partial class LocalPlayer : CharacterBody3D
     {
         var dt = (float)delta;
         if (_noclip) { Fly(dt); return; }
+        if (Seat is not null) { Ride(dt); return; }
+        if (_mantleT >= 0) MantleStep(dt);
+        else Walk(dt);
+        Landing(dt);
+
+        // Camera: pitch + recoil recovery + crouch height + shake.
+        _recoil = Mathf.Lerp(_recoil, 0, 1 - Mathf.Exp(-dt * 7f));
+        _gunKick = Mathf.Lerp(_gunKick, 0, 1 - Mathf.Exp(-dt * 14f));
+        if (_reloadT < 1) _reloadT = Mathf.Min(1, _reloadT + dt / Mathf.Max(0.3f, _reloadDur));
+        _shake = Mathf.MoveToward(_shake, 0, dt * 2f);
+        var shake = new Vector3((float)GD.RandRange(-1, 1), (float)GD.RandRange(-1, 1), 0) * _shake * 0.02f;
+        _head.Rotation = new Vector3(_pitch + _recoil - _mantleTilt, 0, 0) + shake;
+        _landDip = Mathf.MoveToward(_landDip, 0, dt * 0.6f);
+        var eye = (Pose switch { Stance.Prone => ProneEye, Stance.Crouch => CrouchEye, _ => EyeHeight }) - _landDip - (Mantling ? 0.08f + _mantleDrop : 0);
+        _head.Position = _head.Position with { Y = Mathf.Lerp(_head.Position.Y, eye, dt * (Pose == Stance.Prone || _head.Position.Y < CrouchEye - 0.05f ? 4.5f : 10f)) };
+        var horizontal = new Vector2(Velocity.X, Velocity.Z).Length();
+        _body.Speed = horizontal;
+        _body.Crouching = Crouching;
+        _body.Prone = Prone;
+        _body.Airborne = !IsOnFloor() && Velocity.Y > -12 || Mantling;
+        _body.Vaulting = Mantling;
+        _mantleHands = Mathf.MoveToward(_mantleHands, Mantling ? 1f : 0f, dt * (Mantling ? 10f : 4f));
+        _stepPhase += dt * (horizontal < 0.2f ? 0 : Sprinting ? 13.5f : Prone ? 5f : 9.5f);
+        var moveK = Mathf.Clamp(horizontal / (Sprinting ? 6f : 3.3f), 0, 1);
+        var bob = IsOnFloor() ? Mathf.Abs(Mathf.Sin(_stepPhase)) * moveK * (Sprinting ? 0.03f : 0.016f) : 0;
+        var sway = IsOnFloor() ? Mathf.Sin(_stepPhase) * moveK * (Sprinting ? 0.028f : 0.012f) : 0;
+        // Running with a weapon: it swings down and across the chest; back up when the run ends or to aim.
+        _sprintPose = Mathf.MoveToward(_sprintPose, Sprinting && !Aiming && moveK > 0.5f ? 1f : 0f, dt * 5f);
+        var sp = Mathf.SmoothStep(0, 1, _sprintPose);
+        _swing = Mathf.MoveToward(_swing, 0, dt * (_melee ? 2.3f : 4.5f));
+        UpdateConsume(dt);
+        _draw = Mathf.MoveToward(_draw, 0, dt * 2.8f);
+        var s = Mathf.Sin(_swing * Mathf.Pi);   // 0 → 1 → 0 over the swing
+        var d = _draw * _draw;                   // draw: comes up from below the screen, tilted, and settles
+        // Aim down the sights: the gun slides to the screen centre, sway and bob shrink.
+        _ads = Mathf.MoveToward(_ads, Aiming && _canAds && Alive ? 1f : 0f, dt * 6f);
+        var a = Mathf.SmoothStep(0, 1, _ads);
+        var basePos = _hip.Lerp(_adsPos, a);
+        bob *= 1 - 0.85f * a;
+        sway *= 1 - 0.85f * a;
+        var (slashPos, slashRot) = _melee && _swing > 0 ? SlashPose(1 - _swing) : (new Vector3(-0.18f * s, 0.06f * s, -0.12f * s), new Vector3(-0.6f * s, 0.5f * s, 0.9f * s));
+        var lowered = Mathf.Max(_body.Consume, _mantleHands);   // weapon dips out of view while eating / drinking
+        // Reload: the gun rolls over and dips so the magazine well faces the support hand; it jolts as the old
+        // magazine drops, again as the new one is slapped home, then the action is worked and it comes back up.
+        var rl = ReloadPose;
+        var jolt = -0.02f * Pulse(_reloadT, 0.3f, 0.05f) + 0.03f * Pulse(_reloadT, 0.64f, 0.04f) - 0.025f * Pulse(_reloadT, 0.8f, 0.05f);
+        var kick = _gunKick;
+        _viewModel.Position = basePos + slashPos + new Vector3(0.05f * d + sway - 0.07f * sp - 0.05f * rl, -bob - 0.28f * d - 0.04f * sp - 0.45f * lowered - 0.07f * rl + jolt + 0.006f * kick, _recoil * (0.6f - 0.35f * a) + 0.05f * d + 0.05f * sp + 0.04f * kick - 0.04f * rl);
+        _viewModel.Rotation = slashRot + new Vector3(_recoil * (2f - 1.2f * a) - 0.9f * d - 0.45f * sp - 0.6f * lowered + 0.07f * kick + 0.12f * rl + jolt * 3f, 0.85f * sp + sway * 2f + 0.18f * rl, 0.5f * d + 0.35f * sp + 0.5f * rl);
+        // Third person: over-the-shoulder close-up while aiming.
+        if (ThirdPerson)
+        {
+            _arm.SpringLength = Mathf.Lerp(2.6f, 1.25f, a);
+            _arm.Position = ShoulderOffset(new Vector3(Mathf.Lerp(0.55f, 0.62f, a), Mathf.Lerp(0.2f, 0.1f, a), 0));
+        }
+        _body.Aiming = a;
+        _body.AimPitch = _pitch + _recoil;
+        _muzzleT -= dt;
+        _muzzle.LightEnergy = _muzzleT > 0 ? 3.5f : 0;
+
+        // Footsteps.
+        if (IsOnFloor())
+        {
+            _stepDist += GlobalPosition.DistanceTo(_lastStepPos);
+            if (_stepDist > (Sprinting ? 2.4f : 1.7f))
+            {
+                _stepDist = 0;
+                Sfx.PlayAt(GetParent(), "step", GlobalPosition, Prone ? -30 : Crouching ? -27 : Sprinting ? -17 : -22, (float)GD.RandRange(0.85, 1.15), 25);
+            }
+        }
+        _lastStepPos = GlobalPosition;
+
+        // Report to server at 20 Hz.
+        _sendTimer -= dt;
+        if (_sendTimer <= 0 && Alive)
+        {
+            _sendTimer = 0.05f;
+            SendMove?.Invoke(GlobalPosition, Rotation.Y, _pitch, (Sprinting ? 1 : 0) | (Crouching ? 2 : 0) | (_ads > 0.5f ? 4 : 0) | (Prone ? 8 : 0) | (IsOnFloor() && !Mantling ? 0 : 16) | (Mantling ? 32 : 0));
+        }
+    }
+
+    void Walk(float dt)
+    {
         var v = Velocity;
         if (!IsOnFloor()) v.Y -= Gravity * dt;
 
@@ -270,10 +422,20 @@ public partial class LocalPlayer : CharacterBody3D
             input = Input.GetVector("move_left", "move_right", "move_forward", "move_back");
             if (Input.IsActionJustPressed("jump") && IsOnFloor())
             {
-                // Space gets up first; jumping only from standing.
+                // Space gets up first; in front of a low wall it climbs/vaults; otherwise a short, heavy jump
+                // (about 60 cm, no bunny-hopping: a moment to recover after every landing).
                 if (Pose != Stance.Stand) SetPose(Stance.Stand);
-                else if (!LegFracture) v.Y = JumpVelocity;
+                else if (!LegFracture && TryMantle()) { Velocity = Vector3.Zero; return; }
+                else if (!LegFracture && _jumpCd <= 0 && Stamina > 6)
+                {
+                    v.Y = JumpVelocity;
+                    _jumpCd = 0.45f;
+                    Sfx.PlayAt(GetParent(), "step", GlobalPosition, -20, 0.8f, 20);
+                }
             }
+            // Jump against a wall and keep Space held: grab the ledge on the way up.
+            else if (Input.IsActionPressed("jump") && !IsOnFloor() && _airTime < 0.5f && Pose == Stance.Stand && !LegFracture && TryMantle())
+            { Velocity = Vector3.Zero; return; }
             // Crouch key: tap = crouch / stand up, hold = lie down (or get up from prone).
             if (Input.IsActionJustPressed("crouch")) { _crouchHeld = 0; _holdUsed = false; }
             if (_crouchHeld >= 0 && Input.IsActionPressed("crouch"))
@@ -295,76 +457,194 @@ public partial class LocalPlayer : CharacterBody3D
         Sprinting = canMove && Input.IsActionPressed("sprint") && input.Y < 0 && Stamina > 5 && !LegFracture && Pose == Stance.Stand;
         var speed = Pose == Stance.Prone ? ProneSpeed : LegFracture ? FracturedSpeed : Crouching ? CrouchSpeed : Sprinting ? SprintSpeed : WalkSpeed;
         var dir = (Transform.Basis * new Vector3(input.X, 0, input.Y)).Normalized();
-        var accel = IsOnFloor() ? 12f : 3f;
+        var accel = IsOnFloor() ? 12f : 1.2f;   // little air control: you commit to a jump
         v.X = Mathf.MoveToward(v.X, dir.X * speed, accel * speed * dt);
         v.Z = Mathf.MoveToward(v.Z, dir.Z * speed, accel * speed * dt);
         Velocity = v;
+        var wasOnFloor = IsOnFloor();
         MoveAndSlide();
+        if (wasOnFloor && dir != Vector3.Zero) StepUp(dir, dt);
+    }
 
-        // Camera: pitch + recoil recovery + crouch height + shake.
-        _recoil = Mathf.MoveToward(_recoil, 0, dt * 0.35f);
-        _shake = Mathf.MoveToward(_shake, 0, dt * 2f);
-        var shake = new Vector3((float)GD.RandRange(-1, 1), (float)GD.RandRange(-1, 1), 0) * _shake * 0.02f;
-        _head.Rotation = new Vector3(_pitch + _recoil, 0, 0) + shake;
-        var eye = Pose switch { Stance.Prone => ProneEye, Stance.Crouch => CrouchEye, _ => EyeHeight };
-        _head.Position = _head.Position with { Y = Mathf.Lerp(_head.Position.Y, eye, dt * (Pose == Stance.Prone || _head.Position.Y < CrouchEye - 0.05f ? 4.5f : 10f)) };
-        var horizontal = new Vector2(Velocity.X, Velocity.Z).Length();
-        _body.Speed = horizontal;
-        _body.Crouching = Crouching;
-        _body.Prone = Prone;
-        _body.Airborne = !IsOnFloor() && Velocity.Y > -12;
-        _stepPhase += dt * (horizontal < 0.2f ? 0 : Sprinting ? 13.5f : Prone ? 5f : 9.5f);
-        var moveK = Mathf.Clamp(horizontal / (Sprinting ? 6f : 3.3f), 0, 1);
-        var bob = IsOnFloor() ? Mathf.Abs(Mathf.Sin(_stepPhase)) * moveK * (Sprinting ? 0.03f : 0.016f) : 0;
-        var sway = IsOnFloor() ? Mathf.Sin(_stepPhase) * moveK * (Sprinting ? 0.028f : 0.012f) : 0;
-        // Running with a weapon: it swings down and across the chest; back up when the run ends or to aim.
-        _sprintPose = Mathf.MoveToward(_sprintPose, Sprinting && !Aiming && moveK > 0.5f ? 1f : 0f, dt * 5f);
-        var sp = Mathf.SmoothStep(0, 1, _sprintPose);
-        _swing = Mathf.MoveToward(_swing, 0, dt * (_melee ? 2.3f : 4.5f));
-        UpdateConsume(dt);
-        _draw = Mathf.MoveToward(_draw, 0, dt * 2.8f);
-        var s = Mathf.Sin(_swing * Mathf.Pi);   // 0 → 1 → 0 over the swing
-        var d = _draw * _draw;                   // draw: comes up from below the screen, tilted, and settles
-        // Aim down the sights: the gun slides to the screen centre, sway and bob shrink.
-        _ads = Mathf.MoveToward(_ads, Aiming && _canAds && Alive ? 1f : 0f, dt * 6f);
-        var a = Mathf.SmoothStep(0, 1, _ads);
-        var basePos = _hip.Lerp(_adsPos, a);
-        bob *= 1 - 0.85f * a;
-        sway *= 1 - 0.85f * a;
-        var (slashPos, slashRot) = _melee && _swing > 0 ? SlashPose(1 - _swing) : (new Vector3(-0.18f * s, 0.06f * s, -0.12f * s), new Vector3(-0.6f * s, 0.5f * s, 0.9f * s));
-        var lowered = _body.Consume;   // weapon dips out of view while eating / drinking
-        _viewModel.Position = basePos + slashPos + new Vector3(0.05f * d + sway - 0.07f * sp, -bob - 0.28f * d - 0.04f * sp - 0.45f * lowered, _recoil * (0.6f - 0.35f * a) + 0.05f * d + 0.05f * sp);
-        _viewModel.Rotation = slashRot + new Vector3(_recoil * (2f - 1.2f * a) - 0.9f * d - 0.45f * sp - 0.6f * lowered, 0.85f * sp + sway * 2f, 0.5f * d + 0.35f * sp);
-        // Third person: over-the-shoulder close-up while aiming.
-        if (ThirdPerson)
+    /// <summary>
+    /// Walks up curbs, door sills and gate thresholds (up to 45 cm) without jumping: when the body is stopped by
+    /// something low, it tries the same move lifted by the step height and settles back down on top of it.
+    /// </summary>
+    void StepUp(Vector3 dir, float dt)
+    {
+        const float MaxStep = 0.45f;
+        var blocked = false;
+        for (var i = 0; i < GetSlideCollisionCount(); i++)
         {
-            _arm.SpringLength = Mathf.Lerp(2.6f, 1.25f, a);
-            _arm.Position = new Vector3(Mathf.Lerp(0.55f, 0.62f, a), Mathf.Lerp(0.2f, 0.1f, a), 0);
+            // Not walkable and facing against the move: a wall, or the capsule's round bottom on a step's edge.
+            var n = GetSlideCollision(i).GetNormal();
+            if (n.Y < 0.7f && n.Y > -0.3f && new Vector3(n.X, 0, n.Z).Dot(dir) < -0.1f) { blocked = true; break; }
         }
-        _body.Aiming = a;
-        _body.AimPitch = _pitch + _recoil;
-        _muzzleT -= dt;
-        _muzzle.LightEnergy = _muzzleT > 0 ? 3.5f : 0;
+        if (!blocked) return;
+        var flat = new Vector3(dir.X, 0, dir.Z).Normalized();
+        var reach = flat * Mathf.Max(0.12f, new Vector2(Velocity.X, Velocity.Z).Length() * dt + 0.1f);
+        var t = GlobalTransform;
+        if (TestMove(t, Vector3.Up * MaxStep)) return;                       // no head room
+        var up = t.Translated(Vector3.Up * MaxStep);
+        if (TestMove(up, reach)) return;                                      // still blocked: it is a wall, not a step
+        var over = up.Translated(reach);
+        var hit = new KinematicCollision3D();
+        if (!TestMove(over, Vector3.Down * (MaxStep + 0.05f), hit)) return;   // nothing to stand on
+        if (hit.GetNormal().Y < 0.7f) return;
+        var landed = over.Origin + hit.GetTravel();
+        var rise = landed.Y - t.Origin.Y;
+        if (rise < 0.04f || rise > MaxStep) return;
+        GlobalPosition = landed;
+        _head.Position -= Vector3.Up * rise;   // the camera follows smoothly instead of popping up
+    }
 
-        // Footsteps.
-        if (IsOnFloor())
+    // ------------------------------------------------------------------ jumping, climbing and vaulting
+
+    float _mantleHands;
+    float _mantleT = -1, _mantleDur, _mantleSplit, _airTime, _jumpCd, _landDip, _fallSpeed, _mantleTilt;
+    Vector3 _mA, _mB, _mTop, _mC, _mLedge;
+    float _mantleDrop;
+    bool _vault;
+    public bool Mantling => _mantleT >= 0;
+    /// <summary>Last climb attempt (tests): "climb 1.40", "vault 1.00", or why it was refused.</summary>
+    public string DebugMantleInfo { get; private set; } = "";
+
+    /// <summary>
+    /// Looks for a ledge in front: a vertical face within arm's reach whose walkable top is 0.45–1.9 m above the feet,
+    /// with room to stand on it (climb) or — for a thin wall up to ~1.35 m — free ground on the other side (vault).
+    /// </summary>
+    bool TryMantle()
+    {
+        var space = GetWorld3D().DirectSpaceState;
+        var fwd = new Vector3(-GlobalBasis.Z.X, 0, -GlobalBasis.Z.Z).Normalized();
+        var feet = GlobalPosition;
+        var exclude = new Godot.Collections.Array<Rid> { GetRid() };
+        Godot.Collections.Dictionary Ray(Vector3 from, Vector3 to) =>
+            space.IntersectRay(new PhysicsRayQueryParameters3D { From = from, To = to, CollisionMask = 1, Exclude = exclude });
+        Godot.Collections.Dictionary face = [];
+        foreach (var y in new[] { 0.35f, 0.8f, 1.3f })
+            if ((face = Ray(feet + Vector3.Up * y, feet + Vector3.Up * y + fwd * 0.9f)).Count > 0) break;
+        if (face.Count == 0) { DebugMantleInfo = "no wall"; return false; }
+        var n = (Vector3)face["normal"];
+        if (Mathf.Abs(n.Y) > 0.5f) { DebugMantleInfo = "slope"; return false; }
+        var hit = (Vector3)face["position"];
+        var probe = hit + fwd * 0.06f;   // just inside the face: works for 12 cm garden walls too
+        var top = Ray(new Vector3(probe.X, feet.Y + 2.4f, probe.Z), new Vector3(probe.X, feet.Y + 0.3f, probe.Z));
+        if (top.Count == 0 || ((Vector3)top["normal"]).Y < 0.7f) { DebugMantleInfo = "no top"; return false; }
+        var topY = ((Vector3)top["position"]).Y;
+        var h = topY - feet.Y;
+        if (h < 0.45f || h > 1.9f) { DebugMantleInfo = $"height {h:0.00}"; return false; }
+        var faceAt = new Vector3(hit.X, topY, hit.Z);
+        _mLedge = faceAt;
+
+        bool Clear(Vector3 at, float height)
         {
-            _stepDist += GlobalPosition.DistanceTo(_lastStepPos);
-            if (_stepDist > (Sprinting ? 2.4f : 1.7f))
+            var q = new PhysicsShapeQueryParameters3D
             {
-                _stepDist = 0;
-                Sfx.PlayAt(GetParent(), "step", GlobalPosition, Prone ? -20 : Crouching ? -16 : Sprinting ? -4 : -9, (float)GD.RandRange(0.85, 1.15), 25);
+                Shape = new CapsuleShape3D { Radius = 0.3f, Height = height }, CollisionMask = 1, Exclude = exclude,
+                Transform = new Transform3D(Basis.Identity, at + Vector3.Up * (height / 2 + 0.06f)),
+            };
+            return space.IntersectShape(q, 1).Count == 0;
+        }
+
+        // Thin wall: the top ends within ~60 cm and the far side drops away.
+        var beyond = faceAt + fwd * 0.75f;
+        var back = Ray(beyond + Vector3.Up * 0.3f, beyond + Vector3.Down * 3.5f);
+        var thin = back.Count == 0 || ((Vector3)back["position"]).Y < topY - 0.35f;
+        if (thin && h <= 1.35f)
+        {
+            var land = faceAt + fwd * 1.25f;
+            var ground = Ray(land + Vector3.Up * 0.4f, new Vector3(land.X, feet.Y - 2.5f, land.Z));
+            if (ground.Count > 0)
+            {
+                var c = (Vector3)ground["position"];
+                if (Clear(c, 1.7f) && Clear(faceAt + fwd * 0.15f + Vector3.Up * 0.05f, 0.9f))
+                {
+                    // Hands on the top, the body passes low over it with the legs swung to the side: the feet
+                    // (the capsule's origin) never rise much above the hips' height, so it reads as a vault, not a hop.
+                    var low = Mathf.Max(feet.Y + 0.05f, topY - 0.55f);
+                    var b = faceAt - fwd * 0.3f; b.Y = low;
+                    var over = faceAt + fwd * 0.25f; over.Y = Mathf.Max(low, topY - 0.3f);
+                    StartMantle(feet, b, over, c, vault: true, h);
+                    return true;
+                }
             }
         }
-        _lastStepPos = GlobalPosition;
+        // Climb up and stand on top.
+        var stand = faceAt + fwd * 0.45f + Vector3.Up * 0.02f;
+        if (!Clear(stand, 1.7f)) { DebugMantleInfo = "no room on top"; return false; }
+        StartMantle(feet, faceAt - fwd * 0.34f + Vector3.Up * 0.06f, faceAt + fwd * 0.1f + Vector3.Up * 0.1f, stand, vault: false, h);
+        return true;
+    }
 
-        // Report to server at 20 Hz.
-        _sendTimer -= dt;
-        if (_sendTimer <= 0 && Alive)
+    void StartMantle(Vector3 a, Vector3 b, Vector3 top, Vector3 c, bool vault, float h)
+    {
+        _mA = a; _mB = b; _mTop = top; _mC = c; _vault = vault;
+        _mantleT = 0;
+        // Higher = slower: a waist-high wall takes about half a second, a 1.9 m wall a full second of pulling up.
+        _mantleDur = vault ? 0.5f + h * 0.18f : 0.32f + h * 0.38f;
+        _mantleSplit = vault ? 0.42f : 0.6f;
+        DebugMantleInfo = (vault ? "vault " : "climb ") + h.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+        _shape.Disabled = true;   // the body follows the scripted path; collision returns when it lands
+        Sfx.PlayAt(GetParent(), "step", GlobalPosition, -16, 0.7f, 20);
+    }
+
+    void MantleStep(float dt)
+    {
+        _mantleT += dt / _mantleDur;
+        var t = Mathf.Min(_mantleT, 1f);
+        Vector3 p;
+        if (t < _mantleSplit)
         {
-            _sendTimer = 0.05f;
-            SendMove?.Invoke(GlobalPosition, Rotation.Y, _pitch, (Sprinting ? 1 : 0) | (Crouching ? 2 : 0) | (_ads > 0.5f ? 4 : 0) | (Prone ? 8 : 0) | (IsOnFloor() ? 0 : 16));
+            // Pull up: mostly vertical, ease-out like hands pressing on the ledge.
+            var k = t / _mantleSplit;
+            var up = 1 - (1 - k) * (1 - k);
+            p = new Vector3(Mathf.Lerp(_mA.X, _mB.X, k), Mathf.Lerp(_mA.Y, _mB.Y, up), Mathf.Lerp(_mA.Z, _mB.Z, k));
         }
+        else
+        {
+            // Over the top: an arc across the ledge, down to the far side for a vault.
+            var k = (t - _mantleSplit) / (1 - _mantleSplit);
+            var e = k * k * (3 - 2 * k);
+            p = _mB.Lerp(_mTop, e).Lerp(_mTop.Lerp(_mC, e), e);
+        }
+        GlobalPosition = p;
+        Velocity = Vector3.Zero;
+        _mantleTilt = Mathf.Sin(t * Mathf.Pi) * (_vault ? 0.2f : 0.2f);
+        _mantleDrop = _vault ? Mathf.Sin(t * Mathf.Pi) * 0.25f : 0;
+        if (_mantleT >= 1)
+        {
+            _mantleT = -1;
+            _mantleTilt = 0;
+            _mantleDrop = 0;
+            _shape.Disabled = false;
+            var fwd = new Vector3(_mC.X - _mA.X, 0, _mC.Z - _mA.Z).Normalized();
+            Velocity = fwd * (_vault ? 2.2f : 0.4f);
+            _jumpCd = 0.3f;
+            if (_vault) _landDip = 0.07f;
+            Sfx.PlayAt(GetParent(), "step", GlobalPosition, -17, 0.9f, 20);
+        }
+    }
+
+    /// <summary>Airtime, the knee-bend when landing (deeper after a long fall) and the short recovery before the next jump.</summary>
+    void Landing(float dt)
+    {
+        _jumpCd = Mathf.Max(0, _jumpCd - (IsOnFloor() ? dt : 0));
+        if (Mantling) { _airTime = 0; return; }
+        if (!IsOnFloor())
+        {
+            _airTime += dt;
+            _fallSpeed = Mathf.Max(_fallSpeed, -Velocity.Y);
+            return;
+        }
+        if (_airTime > 0.2f)
+        {
+            _landDip = Mathf.Clamp(_fallSpeed * 0.018f, 0.04f, 0.22f);
+            _jumpCd = Mathf.Max(_jumpCd, 0.25f);
+            Sfx.PlayAt(GetParent(), "step", GlobalPosition, Mathf.Clamp(-22 + _fallSpeed * 1.2f, -20, -6), 0.75f, 25);
+        }
+        _airTime = 0;
+        _fallSpeed = 0;
     }
 
     float _stepPhase, _sprintPose;
@@ -382,7 +662,7 @@ public partial class LocalPlayer : CharacterBody3D
         _capsule.Height = height;
         _capsule.Radius = pose == Stance.Prone ? 0.36f : 0.33f;
         _shape.Position = new Vector3(0, height / 2, 0);
-        Sfx.PlayAt(GetParent(), "step", GlobalPosition, -14, 0.7f, 15);
+        Sfx.PlayAt(GetParent(), "step", GlobalPosition, -24, 0.7f, 15);
     }
 
     /// <summary>Messages for the HUD.</summary>
@@ -400,6 +680,7 @@ public partial class LocalPlayer : CharacterBody3D
     // ------------------------------------------------------------------ first-person arms
 
     Humanoid? _arms;
+    float _armsFwd;
     float _armsEye = 1.62f;
 
     void BuildArms()
@@ -416,13 +697,15 @@ public partial class LocalPlayer : CharacterBody3D
     /// Where the first-person hands go, in the arms' own space: on the view-model gun (right hand on the grip, left on
     /// the handguard or wrapped around the pistol grip), a raised guard for fists, one hand for blades.
     /// </summary>
-    (Vector3 Right, Vector3 Left, Vector3 Dir, Vector3 RightX, Vector3 LeftX, bool LeftHand)? ArmTargets()
+    (Vector3 Right, Vector3 Left, Vector3 Dir, Vector3 RightX, Vector3 LeftX, bool LeftHand, Vector3 LeftDir)? ArmTargets()
     {
         if (_arms is null) return null;
         // The arms' origin (feet) sits under the eye, a little forward so the hands reach the gun.
-        _arms.Position = new Vector3(0, -_armsEye, -0.1f);
-        var toArms = _arms.Transform.AffineInverse();
         var look = WeaponModels.For(_weaponId);
+        // Long guns: the shoulders come forward (the body leans into the gun), so the support arm reaches the handguard.
+        _armsFwd = Mathf.MoveToward(_armsFwd, look is { TwoHanded: true } && _viewModel.Visible && _consumeProp is null ? 1 : 0, 0.05f);
+        _arms.Position = new Vector3(0.02f * _armsFwd, -_armsEye, -0.1f - 0.09f * _armsFwd);
+        var toArms = _arms.Transform.AffineInverse();
         if (_consumeProp is not null && _body.Consume > 0.01f)
         {
             // Right hand holds the item (wrist just below and behind it); the left hand drops out of view.
@@ -433,7 +716,26 @@ public partial class LocalPlayer : CharacterBody3D
             var rxC = Vector3.Right.Rotated(fwdC, Mathf.DegToRad(GripRoll));
             var lxC = Vector3.Right.Rotated(fwdC, Mathf.DegToRad(SupportRoll));
             var lPos = new Vector3(-0.22f, -0.55f, -0.3f);
-            return (toArms * hold, toArms * lPos, toArms.Basis * fwdC, toArms.Basis * rxC, toArms.Basis * lxC, true);
+            return (toArms * hold, toArms * lPos, toArms.Basis * fwdC, toArms.Basis * rxC, toArms.Basis * lxC, true, toArms.Basis * fwdC);
+        }
+        if (Mantling)
+        {
+            // Climbing / vaulting: both palms flat on the top of the wall, fingers forward; the hands stay planted
+            // in the world while the body moves over them, and drop out of view as it lands.
+            Humanoid.HandTargets.FistAmount = 0.1f;
+            var toCam = Camera.GlobalTransform.AffineInverse();
+            var fwdW = new Vector3(_mC.X - _mA.X, 0, _mC.Z - _mA.Z).Normalized();
+            var rightW = fwdW.Cross(Vector3.Up).Normalized();
+            // Kept in the lower part of the view (the real ledge is under the chin, out of the camera's sight):
+            // the palms land ahead, slide back under the body as it goes over, then drop away for the landing.
+            var ph = Mathf.Clamp(_mantleT, 0, 1);
+            var drop = Mathf.SmoothStep(0, 1, Mathf.Clamp((ph - 0.72f) / 0.28f, 0, 1));
+            var land = Mathf.SmoothStep(0, 1, Mathf.Clamp(ph / 0.15f, 0, 1));
+            var rW = new Vector3(0.2f, -0.3f - 0.14f * ph - 0.4f * drop + 0.08f * (1 - land), -0.52f + 0.2f * ph);
+            var lW = rW with { X = -0.2f };
+            var dirC = toCam.Basis * (fwdW + Vector3.Down * 0.35f).Normalized();
+            var rxM = toCam.Basis * -rightW;
+            return (toArms * rW, toArms * lW, toArms.Basis * dirC, toArms.Basis * rxM, toArms.Basis * rxM, true, toArms.Basis * dirC);
         }
         if (look is null || !_viewModel.Visible)
         {
@@ -447,7 +749,7 @@ public partial class LocalPlayer : CharacterBody3D
             var fwd = new Vector3(0, 0.35f, -1).Normalized();
             var rxF = Vector3.Right.Rotated(fwd, Mathf.DegToRad(GripRoll));
             var lxF = Vector3.Right.Rotated(fwd, Mathf.DegToRad(SupportRoll));
-            return (r, l, toArms.Basis * fwd, toArms.Basis * rxF, toArms.Basis * lxF, true);
+            return (r, l, toArms.Basis * fwd, toArms.Basis * rxF, toArms.Basis * lxF, true, toArms.Basis * fwd);
         }
         Humanoid.HandTargets.FistAmount = 0;
         var gun = _viewModel.Transform * _viewMesh.Transform;
@@ -456,12 +758,32 @@ public partial class LocalPlayer : CharacterBody3D
         var side = up.Cross(dir).Normalized() * -1;   // to the gun's right
         var grip = gun.Origin + dir * look.GripShift.X + up * look.GripShift.Y + side * look.GripShift.Z;
         var twoHands = !_melee;
+        // Reload: the support hand leaves the gun, pulls the empty magazine from the well, goes down to the vest
+        // for a fresh one and seats it, then returns to its place.
+        Vector3 ReloadHand(Vector3 rest, Vector3 well)
+        {
+            if (_reloadT >= 1) return rest;
+            var pouch = new Vector3(-0.2f, -0.62f, -0.28f);
+            var t = _reloadT;
+            static float Seg(float t, float a, float b) => Mathf.SmoothStep(0, 1, Mathf.Clamp((t - a) / (b - a), 0, 1));
+            var p = rest.Lerp(well, Seg(t, 0.1f, 0.26f));
+            p = p.Lerp(pouch, Seg(t, 0.3f, 0.44f));
+            p = p.Lerp(well - up * 0.05f, Seg(t, 0.48f, 0.6f));
+            p = p.Lerp(well, Seg(t, 0.6f, 0.66f));
+            return p.Lerp(rest, Seg(t, 0.7f, 0.86f));
+        }
         if (look.TwoHanded)
         {
             // Rifles: wrist behind the pistol grip, the other hand under the handguard.
             var w = grip - dir * 0.075f - up * 0.035f + side * 0.01f;
-            var s = grip + dir * Mathf.Min(0.32f, look.Length * 0.36f) - up * 0.06f - side * 0.02f;
-            return (toArms * w, toArms * s, toArms.Basis * dir, toArms.Basis * -up, toArms.Basis * up, twoHands);
+            // Support hand: the wrist under the left edge of the handguard, fingers across under it towards the right
+            // and slightly forward, palm up, so they curl up round its far side (thumb along the near side).
+            var s = gun * new Vector3(look.Support.X, look.Support.Y, 0) - side * SupportSide - up * SupportDrop;
+            s = ReloadHand(s, grip + dir * 0.11f - up * 0.13f);
+            var across = (side * SupportAcross + dir * (1 - SupportAcross) + up * 0.15f).Normalized();
+            var lxR = up.Cross(across).Normalized() * SupportSign;
+            if (_reloadT < 1) { across = dir; lxR = up; }
+            return (toArms * w, toArms * s, toArms.Basis * dir, toArms.Basis * -up, toArms.Basis * lxR, twoHands, toArms.Basis * across);
         }
         // Pistols and blades: the hand stands up along the grip (wrist under and behind it, knuckles forward and up),
         // palm on the grip's right side, fingers closing round its front. The other hand cups it from below-left.
@@ -471,9 +793,10 @@ public partial class LocalPlayer : CharacterBody3D
         // Measured on the service pistol: the grip runs about f -0.045..0, u -0.06..0.045 from the gun origin.
         var wrist = grip + dir * GripOffset.X + up * GripOffset.Y + side * GripOffset.Z;
         var support = grip + dir * SupportOffset.X + up * SupportOffset.Y + side * SupportOffset.Z;
+        support = ReloadHand(support, grip - up * 0.13f - dir * 0.02f);
         var rx = side.Rotated(along, Mathf.DegToRad(GripRoll));
         var lx = side.Rotated(along, Mathf.DegToRad(SupportRoll));
-        return (toArms * wrist, toArms * support, toArms.Basis * along, toArms.Basis * rx, toArms.Basis * lx, twoHands);
+        return (toArms * wrist, toArms * support, toArms.Basis * along, toArms.Basis * rx, toArms.Basis * lx, twoHands, toArms.Basis * along);
     }
 
     /// <summary>Test hook: where the gun's grip is (centre of the lower-back vertices), in the gun frame (forward, up, right) from its origin.</summary>
@@ -500,6 +823,20 @@ public partial class LocalPlayer : CharacterBody3D
         return $"aabb={aabb} fwd=[{minF:0.000},{maxF:0.000}] up=[{minU:0.000},{maxU:0.000}] gripCentre(f,u,s)={c} gripFwd=[{gMinF:0.000},{gMaxF:0.000}] n={low.Count}";
     }
 
+    /// <summary>Test hook: how far the solved left hand ended from its target (m), and the left shoulder's distance to it.</summary>
+    public string DebugSupportReach()
+    {
+        if (_arms is null || ArmTargets() is not { } t) return "no arms";
+        var toCam = Camera.GlobalTransform.AffineInverse();
+        var target = _arms.Transform * t.Left;
+        var hand = Humanoid.HandTargets.Solved.TryGetValue("LeftHand", out var w) ? toCam * w : Vector3.Zero;
+        var sh = Humanoid.HandTargets.Solved.TryGetValue("LeftArm", out var s) ? toCam * s : Vector3.Zero;
+        var gun = _viewModel.Transform * _viewMesh.Transform;
+        var aabb = _viewMesh.Mesh?.GetAabb() ?? default;
+        var centre = gun * aabb.GetCenter();
+        return $"miss={hand.DistanceTo(target):0.000} shoulderToTarget={sh.DistanceTo(target):0.000} target={target} hand={hand} gunOrigin={gun.Origin} meshCentre={centre} aabb={aabb} vm={_viewModel.Position} scale={_viewMesh.Scale}";
+    }
+
     /// <summary>Test hook: hand bones relative to the gun origin, in the gun frame (forward, up, right).</summary>
     public string DebugHandInfo()
     {
@@ -521,6 +858,9 @@ public partial class LocalPlayer : CharacterBody3D
     /// <summary>One-handed grip: how far the hand leans up from the barrel line (degrees) and where the grip's middle is
     /// relative to the gun origin (forward, up, right).</summary>
     public static float GripTilt = 10f, GripRoll = 270f, SupportRoll = 90f;
+    /// <summary>Long-gun support hand: sign of its palm axis, how far the fingers turn across the gun (0 = along it,
+    /// 1 = straight across), and the wrist's offset left of and below the measured point.</summary>
+    public static float SupportSign = 1f, SupportAcross = 0.7f, SupportSide = 0.05f, SupportDrop = 0.01f;
     public static Vector3 GripOffset = new(-0.085f, -0.015f, 0.03f), SupportOffset = new(-0.085f, -0.055f, -0.045f);
 
     /// <summary>Where the crosshair points: ray from the camera into the world.</summary>
@@ -561,10 +901,42 @@ public partial class LocalPlayer : CharacterBody3D
         }
     }
 
+    Node3D? _seat;
+    /// <summary>Driver's seat of the car being driven (null on foot): the player rides along, hidden, and cannot act.</summary>
+    public Node3D? Seat
+    {
+        get => _seat;
+        set
+        {
+            _seat = value;
+            _shape.Disabled = value is not null;
+            if (value is not null) { _body.Visible = false; _viewModel.Visible = false; if (_arms is not null) _arms.Visible = false; }
+            else { ApplyView(); Camera.MakeCurrent(); }
+        }
+    }
+
+    void Ride(float dt)
+    {
+        if (_seat is null || !IsInstanceValid(_seat)) { Seat = null; return; }
+        GlobalPosition = _seat.GlobalPosition;
+        Velocity = Vector3.Zero;
+        _body.Speed = 0;
+        _sendTimer -= dt;
+        if (_sendTimer <= 0)
+        {
+            _sendTimer = 0.05f;
+            SendMove?.Invoke(GlobalPosition, _seat.GlobalRotation.Y, 0, 2);
+        }
+    }
+
     public void Teleport(Vector3 pos)
     {
+        if (Mantling) { _mantleT = -1; _mantleTilt = 0; _shape.Disabled = false; }
         GlobalPosition = pos;
         Velocity = Vector3.Zero;
         _lastStepPos = pos;
     }
+
+    /// <summary>Test hook: face the given yaw and try to climb what is in front.</summary>
+    public bool DebugMantle() => TryMantle();
 }

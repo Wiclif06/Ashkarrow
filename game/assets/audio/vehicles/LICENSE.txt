@@ -1,0 +1,4 @@
+Vehicle sounds, all CC0 1.0 (public domain), from OpenGameArt.org:
+- engine_loop_*.wav: "Racing car engine sound loops" (opengameart.org/content/racing-car-engine-sound-loops)
+- engine_start.wav: "Car engine start" (opengameart.org/content/car-engine-start-01)
+- helicopter.mp3: "Helicopter sounds" (opengameart.org/content/helicopter-sounds)

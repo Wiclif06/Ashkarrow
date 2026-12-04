@@ -161,6 +161,50 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
             return new ConsumeResult(item.Id, quantity, Math.Max(item.Quantity, 0), item.DefinitionId);
         }, ct);
 
+    /// <summary>Weapons that take a muzzle suppressor (shotguns and the .50 do not).</summary>
+    public static bool AcceptsSuppressor(string weaponId) =>
+        weaponId.StartsWith("pistol_") || weaponId.StartsWith("smg_") || weaponId.StartsWith("rifle_") || weaponId == "sniper_harrow";
+
+    /// <summary>
+    /// Screws an accessory (suppressor) onto a weapon in the same container: the accessory item is used up and the
+    /// weapon's metadata records it, so it stays on the gun when it is dropped, traded or looted from a corpse.
+    /// </summary>
+    public Task<ItemDto> AttachAsync(string operationId, Guid weaponId, Guid accessoryId, Guid? actorCharacterId, CancellationToken ct) =>
+        idempotency.RunAsync(operationId, "item.attach", async () =>
+        {
+            var gun = await db.Items.FirstOrDefaultAsync(i => i.Id == weaponId, ct) ?? throw GameException.NotFound("Item");
+            var acc = await db.Items.FirstOrDefaultAsync(i => i.Id == accessoryId, ct) ?? throw GameException.NotFound("Accessory");
+            if (acc.DefinitionId != "att_suppressor") throw GameException.Invalid("not_accessory", "Item is not a weapon accessory.");
+            if (!AcceptsSuppressor(gun.DefinitionId)) throw GameException.Invalid("incompatible", "This weapon does not take a suppressor.");
+            if (gun.ContainerId != acc.ContainerId) throw GameException.Invalid("not_together", "Weapon and accessory must be in the same inventory.");
+            if (gun.Metadata?.Contains("suppressor") == true) throw GameException.Conflict("already_attached", "Weapon already has a suppressor.");
+            var from = await db.Containers.FirstAsync(c => c.Id == gun.ContainerId, ct);
+            if (actorCharacterId is { } actor) await EnsureAccessAsync(actor, from, ct);
+            Take(acc, 1);
+            gun.Metadata = string.IsNullOrEmpty(gun.Metadata) ? "suppressor" : gun.Metadata + ",suppressor";
+            gun.Version++;
+            await db.SaveChangesAsync(ct);
+            var def = await db.ItemDefinitions.FirstAsync(d => d.Id == gun.DefinitionId, ct);
+            return ToDto(gun, def);
+        }, ct);
+
+    /// <summary>Unscrews the suppressor: it goes back into the weapon's container as a separate item.</summary>
+    public Task<ItemDto> DetachAsync(string operationId, Guid weaponId, Guid? actorCharacterId, CancellationToken ct) =>
+        idempotency.RunAsync(operationId, "item.detach", async () =>
+        {
+            var gun = await db.Items.FirstOrDefaultAsync(i => i.Id == weaponId, ct) ?? throw GameException.NotFound("Item");
+            if (gun.Metadata?.Contains("suppressor") != true) throw GameException.Invalid("no_accessory", "Weapon has no suppressor.");
+            var from = await db.Containers.FirstAsync(c => c.Id == gun.ContainerId, ct);
+            if (actorCharacterId is { } actor) await EnsureAccessAsync(actor, from, ct);
+            await CreateItemsAsync("att_suppressor", 1, gun.ContainerId, "detach", ct);
+            var parts = gun.Metadata.Split(',', StringSplitOptions.RemoveEmptyEntries).Where(p => p != "suppressor");
+            gun.Metadata = string.Join(',', parts) is { Length: > 0 } rest ? rest : null;
+            gun.Version++;
+            await db.SaveChangesAsync(ct);
+            var def = await db.ItemDefinitions.FirstAsync(d => d.Id == gun.DefinitionId, ct);
+            return ToDto(gun, def);
+        }, ct);
+
     /// <summary>Applies wear to a weapon/tool/clothing item. Durability 0 = broken but kept.</summary>
     public async Task<ItemDto> SetDurabilityAsync(Guid itemId, double durability, CancellationToken ct)
     {
@@ -357,7 +401,11 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
         var present = pool.Select(d => d.Category).Distinct().ToList();
         if (present.Count > 1)
         {
-            var category = present[random.Next(present.Count)];
+            // Guns and their ammo turn up more often than an even share (players asked to find more weapons lying around).
+            static double Share(ItemCategory c) => c switch { ItemCategory.Weapon => 2.4, ItemCategory.Ammo => 1.6, _ => 1.0 };
+            var pick = random.NextDouble() * present.Sum(Share);
+            var category = present[^1];
+            foreach (var c in present) { pick -= Share(c); if (pick <= 0) { category = c; break; } }
             pool = pool.Where(d => d.Category == category).ToList();
         }
 

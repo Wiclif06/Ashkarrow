@@ -318,7 +318,7 @@ public class RaidAlert
 // Vehicles
 // ---------------------------------------------------------------------------
 
-public enum VehicleType { Hatchback, Sedan, Pickup4x4, Suv, Motorcycle, CargoTruck, MilitaryJeep, ArmoredCarrier }
+public enum VehicleType { Hatchback, Sedan, Pickup4x4, Suv, Motorcycle, CargoTruck, MilitaryJeep, ArmoredCarrier, DirtBike, Helicopter }
 
 public class VehicleTypeConfig
 {

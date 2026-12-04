@@ -81,7 +81,12 @@ public class EconomyService(GameDb db, TimeProvider clock, Idempotency idempoten
             return new BalanceDto(a.Id, a.Wallet, a.Bank);
         }, ct);
 
-    public Task<TradeResult> BuyAsync(string operationId, Guid characterId, string definitionId, int quantity, CancellationToken ct) =>
+    /// <summary>Safe-zone merchants charge this much more than the black market for the same item.</summary>
+    public const double LegalMarkup = 1.5;
+
+    public static long LegalPrice(int blackMarketPrice) => (long)Math.Ceiling(blackMarketPrice * LegalMarkup);
+
+    public Task<TradeResult> BuyAsync(string operationId, Guid characterId, string definitionId, int quantity, CancellationToken ct, string? market = null) =>
         idempotency.RunAsync(operationId, "trader.buy", async () =>
         {
             if (quantity is <= 0 or > 1000) throw GameException.Invalid("invalid_quantity", "Invalid quantity.");
@@ -90,7 +95,7 @@ public class EconomyService(GameDb db, TimeProvider clock, Idempotency idempoten
                         ?? throw GameException.NotFound("Trader offer");
             // A zero buy price means the trader only buys the item, never sells it.
             if (price.BuyPrice <= 0) throw GameException.Conflict("not_selling", "Traders do not sell this item.");
-            var total = (long)price.BuyPrice * quantity;
+            var total = (market == "legal" ? LegalPrice(price.BuyPrice) : price.BuyPrice) * (long)quantity;
             var a = await AccountAsync(c.AccountId, ct);
             Apply(a, "wallet", -total, "trader_buy", $"{quantity}x {definitionId}");
             var items = await inventory.CreateItemsAsync(definitionId, quantity, c.InventoryContainerId, "trader", ct);

@@ -24,7 +24,7 @@ const models = [
   "propane_tank", "cardboard_box_01", "metal_trash_can", "fire_hydrant", "portable_generator", "flood_lights", "modular_chainlink_fence",
   "rollershutter_door", "rollershutter_window_01",
   // first-person weapons
-  "service_pistol", "fish_knife",
+  "service_pistol", "fish_knife", "bolt_action_rifle_7_62", "machete", "hatchet",
   // city buildings
   "modular_urban_apartments_facade", "modular_factory_facade", "rollershutter_window_02",
   // furniture (house interiors)
@@ -33,7 +33,7 @@ const models = [
   "drawer_cabinet", "painted_wooden_cabinet", "vintage_cabinet_01", "modern_wooden_cabinet", "ClassicNightstand_01", "side_table_01",
   "steel_frame_shelves_01", "metal_office_desk", "potted_plant_01", "hanging_picture_frame_01",
 ];
-const rawModels = ["fir_tree_01", "fir_sapling"];   // reduced to game LODs by tools/build-trees.mjs
+const rawModels = ["fir_tree_01", "fir_sapling", "island_tree_02"];   // reduced to game LODs by tools/build-trees.mjs
 const textures = [
   "aerial_grass_rock", "forrest_ground_01", "brown_mud_leaves_01", "rocky_terrain_02",
   "asphalt_02", "brushed_concrete", "brick_4", "plastered_wall", "rusty_metal_02", "wood_planks_dirt", "bark_brown_02",

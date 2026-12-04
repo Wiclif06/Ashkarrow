@@ -17,15 +17,30 @@ public partial class Atmosphere : Node3D
     {
         foreach (var p in positions)
         {
-            var l = new OmniLight3D { LightColor = new Color(1f, 0.78f, 0.5f), LightEnergy = 0, OmniRange = 14, ShadowEnabled = false, DistanceFadeEnabled = true, DistanceFadeBegin = 120, DistanceFadeLength = 30 };
+            var l = new OmniLight3D { LightColor = new Color(1f, 0.78f, 0.5f), LightEnergy = 0, OmniRange = 19, ShadowEnabled = false, DistanceFadeEnabled = true, DistanceFadeBegin = 120, DistanceFadeLength = 30 };
             AddChild(l);
             l.GlobalPosition = p;
             _lamps.Add(l);
         }
     }
     GpuParticles3D _rain = null!;
+    ParticleProcessMaterial _rainMat = null!;
     float _rainTarget;
     float _rainAmount;
+    float _storm, _fog;
+    // Lightning: a cold directional light that flickers for a fraction of a second; thunder follows at the speed of sound.
+    DirectionalLight3D _bolt = null!;
+    float _boltT = 99, _nextBolt = 8;
+    float[] _boltPattern = [];
+    // Weather audio: rain bed + storm bed on a bus whose low-pass closes when there is a roof over the listener.
+    AudioStreamPlayer _rainSound = null!, _stormSound = null!;
+    AudioEffectLowPassFilter _muffle = null!;
+    float _sheltered, _shelterCheck;
+    const string WeatherBus = "Weather";
+
+    /// <summary>Lightning strikes seen so far (debug / tests).</summary>
+    public int Strikes { get; private set; }
+    public bool Sheltered => _sheltered > 0.5f;
 
     /// <summary>0..24.</summary>
     public float Hour { get; set; } = 9f;
@@ -88,12 +103,135 @@ public partial class Atmosphere : Node3D
                 },
             },
         };
+        _rainMat = (ParticleProcessMaterial)_rain.ProcessMaterial;
+        // Drops stop on roofs and awnings: a height field of the world around the camera hides particles on contact.
+        _rainMat.CollisionMode = ParticleProcessMaterial.CollisionModeEnum.HideOnContact;
         AddChild(_rain);
+        AddChild(new GpuParticlesCollisionHeightField3D
+        {
+            Size = new Vector3(64, 60, 64), Resolution = GpuParticlesCollisionHeightField3D.ResolutionEnum.Resolution256,
+            UpdateMode = GpuParticlesCollisionHeightField3D.UpdateModeEnum.Always, FollowCameraEnabled = true,
+        });
+
+        _bolt = new DirectionalLight3D { ShadowEnabled = false, LightEnergy = 0, LightColor = new Color(0.78f, 0.84f, 1f), Visible = false };
+        AddChild(_bolt);
+
+        if (AudioServer.GetBusIndex(WeatherBus) < 0)
+        {
+            var idx = AudioServer.BusCount;
+            AudioServer.AddBus();
+            AudioServer.SetBusName(idx, WeatherBus);
+            AudioServer.SetBusSend(idx, "Master");
+            AudioServer.AddBusEffect(idx, new AudioEffectLowPassFilter { CutoffHz = 20000 });
+        }
+        _muffle = (AudioEffectLowPassFilter)AudioServer.GetBusEffect(AudioServer.GetBusIndex(WeatherBus), 0);
+        _rainSound = Loop("res://assets/audio/weather/rain_loop.ogg");
+        _stormSound = Loop("res://assets/audio/weather/storm_loop.ogg");
+
         Core.Graphics.Changed += ApplyQuality;
         ApplyQuality();
     }
 
     public override void _ExitTree() => Core.Graphics.Changed -= ApplyQuality;
+
+    AudioStreamPlayer Loop(string path)
+    {
+        var p = new AudioStreamPlayer { Bus = WeatherBus, VolumeDb = -80 };
+        if (ResourceLoader.Exists(path) && GD.Load<AudioStream>(path) is { } s)
+        {
+            if (s is AudioStreamOggVorbis ogg) ogg.Loop = true;
+            p.Stream = s;
+        }
+        AddChild(p);
+        return p;
+    }
+
+    static float Db(float linear) => linear < 0.001f ? -80f : Mathf.LinearToDb(linear);
+
+    /// <summary>Jumps the slow weather fades to their targets (tests).</summary>
+    public void DebugSnap()
+    {
+        _rainAmount = RainAt(Weather, Hour);
+        _storm = Weather == "Storm" ? 1 : 0;
+        _fog = Weather == "Fog" ? 1 : 0;
+    }
+
+    public string DebugState() =>
+        $"rain={_rainAmount:0.00} storm={_storm:0.00} fog={_fog:0.00} sheltered={_sheltered:0.00} rainAudio={(_rainSound.Playing ? _rainSound.VolumeDb.ToString("0") + "dB" : "off")} stormAudio={(_stormSound.Playing ? _stormSound.VolumeDb.ToString("0") + "dB" : "off")} cutoff={_muffle.CutoffHz:0}";
+
+    /// <summary>Forces a lightning strike now (tests).</summary>
+    public void Strike() => _nextBolt = 0;
+
+    void Lightning(float delta)
+    {
+        if (_storm > 0.6f)
+        {
+            _nextBolt -= delta;
+            if (_nextBolt <= 0)
+            {
+                _nextBolt = (float)GD.RandRange(6.0, 20.0);
+                _boltT = 0;
+                Strikes++;
+                // 2-4 flickers in ~0.4 s, like a real return stroke.
+                var n = GD.RandRange(2, 4);
+                _boltPattern = new float[n * 2];
+                var t = 0f;
+                for (var i = 0; i < n; i++) { _boltPattern[i * 2] = t; _boltPattern[i * 2 + 1] = (float)GD.RandRange(0.35, 1.0) * (i == 0 ? 1f : 0.8f); t += (float)GD.RandRange(0.05, 0.16); }
+                _bolt.LookAtFromPosition(Vector3.Zero, new Vector3((float)GD.RandRange(-1.0, 1.0), -1f, (float)GD.RandRange(-1.0, 1.0)).Normalized(), Vector3.Forward);
+                var distance = (float)GD.RandRange(250.0, 4500.0);
+                var near = distance < 1100;
+                var thunder = new AudioStreamPlayer
+                {
+                    Stream = Core.Sfx.Get(near ? (GD.Randf() < 0.5f ? "thunder_near" : "thunder_near2") : (GD.Randf() < 0.5f ? "thunder_far" : "thunder_far2")),
+                    Bus = WeatherBus, VolumeDb = near ? Mathf.Lerp(4f, -4f, distance / 1100f) : Mathf.Lerp(-3f, -14f, (distance - 1100) / 3400f),
+                    PitchScale = (float)GD.RandRange(0.85, 1.1),
+                };
+                AddChild(thunder);
+                thunder.Finished += thunder.QueueFree;
+                GetTree().CreateTimer(distance / 343f).Timeout += () => { if (IsInstanceValid(thunder)) thunder.Play(); };
+            }
+        }
+        _boltT += delta;
+        var flash = 0f;
+        for (var i = 0; i + 1 < _boltPattern.Length; i += 2)
+        {
+            var dt = _boltT - _boltPattern[i];
+            if (dt >= 0 && dt < 0.25f) flash = Mathf.Max(flash, _boltPattern[i + 1] * Mathf.Exp(-dt * 22f));
+        }
+        _bolt.Visible = flash > 0.01f;
+        _bolt.LightEnergy = flash * 7f;
+        _env.AdjustmentBrightness = 1f + flash * 1.1f;
+        if (_pano is not null) _pano.EnergyMultiplier += flash * 2.5f;
+        _env.AmbientLightEnergy += flash * 1.5f;
+    }
+
+    void WeatherAudio(float delta)
+    {
+        // Roof check a few times a second: rain on a roof is a muffled drumming, not a downpour.
+        _shelterCheck -= delta;
+        if (_shelterCheck <= 0 && Follow is not null && IsInsideTree())
+        {
+            _shelterCheck = 0.25f;
+            var from = Follow.GlobalPosition + Vector3.Up * 1.7f;
+            var hit = GetWorld3D().DirectSpaceState.IntersectRay(PhysicsRayQueryParameters3D.Create(from, from + Vector3.Up * 25, WorldGen.LayerWorld));
+            _shelterTarget = hit.Count > 0 ? 1f : 0f;
+        }
+        _sheltered = Mathf.MoveToward(_sheltered, _shelterTarget, delta * 2.5f);
+        _muffle.CutoffHz = Mathf.Lerp(20000f, 700f, _sheltered);
+        var shelterDb = -7f * _sheltered;
+        var rainLevel = _rainAmount * (1f - _storm * 0.35f);
+        SetLoop(_rainSound, Db(rainLevel * 0.9f) + shelterDb);
+        SetLoop(_stormSound, Db(_storm * _rainAmount * 0.9f) + shelterDb);
+    }
+    float _shelterTarget;
+
+    static void SetLoop(AudioStreamPlayer p, float db)
+    {
+        if (p.Stream is null) return;
+        p.VolumeDb = db;
+        if (db > -60 && !p.Playing) p.Play((float)GD.RandRange(0.0, 20.0));
+        else if (db <= -60 && p.Playing) p.Stop();
+    }
 
     /// <summary>Post-processing and shadows per graphics preset.</summary>
     void ApplyQuality()
@@ -123,35 +261,44 @@ public partial class Atmosphere : Node3D
 
         var day = Mathf.SmoothStep(-0.12f, 0.25f, elevation);
         var dusk = Mathf.Clamp(1f - Mathf.Abs(elevation) * 4f, 0f, 1f);
-        _sun.LightEnergy = (_pano is null ? 1.5f : 1.25f) * day * (1f - _rainAmount * 0.55f);
+        _sun.LightEnergy = (_pano is null ? 1.5f : 1.25f) * day * (1f - _rainAmount * 0.55f - _storm * 0.3f) * (1f - _fog * 0.35f);
         _sun.Visible = day > 0.01f;
         _sun.LightColor = new Color(1f, 0.93f, 0.82f).Lerp(new Color(1f, 0.55f, 0.3f), dusk);
         _moon.Visible = day < 0.6f;
 
         var nightTop = new Color(0.015f, 0.02f, 0.035f);
         var nightHorizon = new Color(0.04f, 0.05f, 0.07f);
-        var dayTop = new Color(0.22f, 0.29f, 0.36f).Lerp(new Color(0.30f, 0.32f, 0.34f), _rainAmount);
-        var dayHorizon = new Color(0.56f, 0.57f, 0.55f).Lerp(new Color(0.45f, 0.46f, 0.46f), _rainAmount);
+        var dayTop = new Color(0.22f, 0.29f, 0.36f).Lerp(new Color(0.30f, 0.32f, 0.34f), _rainAmount).Lerp(new Color(0.13f, 0.14f, 0.16f), _storm);
+        var dayHorizon = new Color(0.56f, 0.57f, 0.55f).Lerp(new Color(0.45f, 0.46f, 0.46f), _rainAmount).Lerp(new Color(0.26f, 0.27f, 0.29f), _storm);
         _sky.SkyTopColor = nightTop.Lerp(dayTop, day);
         _sky.SkyHorizonColor = nightHorizon.Lerp(dayHorizon, day).Lerp(new Color(0.75f, 0.45f, 0.28f), dusk * 0.5f * day);
         _sky.GroundHorizonColor = _sky.SkyHorizonColor * 0.7f;
-        _env.AmbientLightEnergy = Mathf.Lerp(0.08f, _pano is null ? 0.75f : 0.45f, day);
+        _env.AmbientLightEnergy = Mathf.Lerp(0.08f, _pano is null ? 0.75f : 0.45f, day) * (1f - _storm * 0.35f);
         if (_pano is not null)
         {
-            _pano.EnergyMultiplier = Mathf.Lerp(0.012f, 1.0f, day) * (1f - _rainAmount * 0.35f);
-            _env.FogLightColor = new Color(0.62f, 0.64f, 0.66f) * Mathf.Lerp(0.05f, 1f, day);
+            _pano.EnergyMultiplier = Mathf.Lerp(0.012f, 1.0f, day) * (1f - _rainAmount * 0.35f - _storm * 0.35f);
+            _env.FogLightColor = new Color(0.62f, 0.64f, 0.66f) * Mathf.Lerp(0.05f, 1f, day) * (1f - _storm * 0.4f);
         }
-        var lampEnergy = day < 0.35f ? Mathf.Lerp(2.2f, 0f, day / 0.35f) : 0f;
+        var lampEnergy = day < 0.35f ? Mathf.Lerp(3.0f, 0f, day / 0.35f) : 0f;
         foreach (var l in _lamps) l.LightEnergy = lampEnergy;
         if (_pano is null) _env.FogLightColor = _sky.SkyHorizonColor;
-        _env.FogDensity = Mathf.Lerp(0.0016f, 0.008f, _rainAmount) + (Weather == "Fog" ? 0.02f : 0f);
-        _env.VolumetricFogDensity = Mathf.Lerp(0.004f, 0.02f, _rainAmount) + (Weather == "Fog" ? 0.04f : 0f);
+        _env.FogDensity = Mathf.Lerp(0.0016f, 0.008f, _rainAmount) + _storm * 0.004f + _fog * 0.02f;
+        _env.VolumetricFogDensity = Mathf.Lerp(0.004f, 0.02f, _rainAmount) + _fog * 0.04f;
 
-        // Weather: Dynamic cycles rain using the world clock; fixed modes force it.
+        // Weather comes from the server (it rolls clear / rain / storm / fog spells); changes fade in over ~20 s.
+        var dt = (float)delta;
         _rainTarget = RainAt(Weather, Hour);
-        _rainAmount = Mathf.MoveToward(_rainAmount, _rainTarget, (float)delta * 0.05f);
+        _rainAmount = Mathf.MoveToward(_rainAmount, _rainTarget, dt * 0.05f);
+        _storm = Mathf.MoveToward(_storm, Weather == "Storm" ? 1f : 0f, dt * 0.05f);
+        _fog = Mathf.MoveToward(_fog, Weather == "Fog" ? 1f : 0f, dt * 0.04f);
         _rain.Emitting = _rainAmount > 0.05f;
         _rain.AmountRatio = _rainAmount;
+        // Storm wind: drops slant and fall harder.
+        _rainMat.Direction = new Vector3(0.1f + _storm * 0.45f, -1, 0.05f + _storm * 0.2f);
+        _rainMat.InitialVelocityMin = 22 + _storm * 6;
+        _rainMat.InitialVelocityMax = 26 + _storm * 8;
+        Lightning(dt);
+        WeatherAudio(dt);
         if (Follow is not null) _rain.GlobalPosition = Follow.GlobalPosition + Vector3.Up * 18;
     }
 
@@ -159,7 +306,7 @@ public partial class Atmosphere : Node3D
     public static float RainAt(string weather, float hour) => weather switch
     {
         "Rain" => 1f, "Storm" => 1f, "Clear" => 0f, "Fog" => 0f,
-        // Short showers around ~02h and ~14h; mostly dry otherwise.
-        _ => Mathf.Clamp(Mathf.Sin(hour * 0.5f + 0.6f) * 3f - 2.4f, 0f, 1f),
+        // The server resolves "Dynamic" into one of the above; an old server may still send it.
+        _ => 0f,
     };
 }

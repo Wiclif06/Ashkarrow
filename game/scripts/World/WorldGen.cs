@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
@@ -14,9 +15,12 @@ public record Region(string Name, Vector3 Center, float Radius, int DangerTier);
 /// Deterministic 4 × 4 km world: the same seed produces the same terrain, roads, six cities, sites, vegetation and loot
 /// points on the server and on every client, so the map never travels over the network. Visuals use Poly Haven CC0 assets.
 /// </summary>
+/// <summary>A trader's spot: "legal" merchants sell only the listed categories (at a markup); "black" buys and sells everything.</summary>
+public record TraderSpot(Vector3 Pos, float Yaw, string Market, string Title, string[] Categories);
+
 public class WorldGen
 {
-    public const int Size = 5120;          // metres per side
+    public const int Size = 7168;          // metres per side (≈ 2× the area of the 5 km map)
     public const int Res = Size + 1;       // height samples per side (1 m grid)
     public const float WaterLevel = 1.5f;
     public const uint LayerWorld = 1;
@@ -25,9 +29,21 @@ public class WorldGen
     const float Half = Size / 2f;
     /// <summary>Area relative to the original 4 km map: scatter counts grow with it so densities stay the same.</summary>
     const float AreaScale = Size / 4096f * (Size / 4096f);
+    /// <summary>Mean distance (rounded-square norm) from the centre to the shoreline: the last ~500 m are sea.</summary>
+    public const float CoastR = Half - 520;
+    /// <summary>Rounded-square distance from the map centre (|x|⁴+|z|⁴)^¼: the coast follows its contours.</summary>
+    public static float EdgeNorm(float x, float z) { var ax = x * x; var az = z * z; return Mathf.Pow(ax * ax + az * az, 0.25f); }
+    /// <summary>Where the shoreline lies along this direction (wanders ±45 m).</summary>
+    float CoastAt(float x, float z) => CoastR + _hills.GetNoise2D(x * 0.35f + 9000, z * 0.35f - 7000) * 45f;
+    /// <summary>0 inland, 1 on the beach and at sea.</summary>
+    public float CoastFactor(float x, float z) { var c = CoastAt(x, z); return Mathf.SmoothStep(c - 300, c - 140, EdgeNorm(x, z)); }
 
     public int Seed { get; }
     public List<LootPoint> LootPoints { get; } = [];
+    /// <summary>Points along the favela's alleys (zombies roam there).</summary>
+    public List<Vector3> FavelaAlleys { get; } = [];
+    /// <summary>Notable places for the photo tests: kind, ground position, the way the front faces.</summary>
+    public List<(string Kind, Vector3 Pos, Vector3 Facing)> Sights { get; } = [];
     public List<Region> Regions { get; } = [];
     public List<Vector3> PlayerSpawns { get; } = [];
     public List<Vector3> LampPositions { get; } = [];
@@ -44,9 +60,11 @@ public class WorldGen
     readonly List<(Vector2 C, float R, float H)> _flats = [];
     readonly List<(Vector2 C, float R, float Depth)> _lakes = [];
     readonly List<(Vector2 A, Vector2 B, float Width)> _roads = [];
+    public IReadOnlyList<(Vector2 A, Vector2 B, float Width)> Roads => _roads;
     readonly List<(Vector2 C, Vector2 Half, float Yaw)> _blockers = [];
     readonly List<(Vector3 C, float HalfW, float HalfD, float Yaw)> _footprints = [];   // buildings, for the map
     readonly List<(Vector2 A, Vector2 B, float Width)> _streets = [];   // town streets, for the map
+    readonly List<(Vector2 C, float Half)> _parks = [];                   // town squares (praças), green on the map
     readonly Dictionary<(int, int), List<int>> _blockerGrid = new();   // 64 m cells → blockers touching them
     const float BlockerCell = 64;
     float[]? _heights;
@@ -59,7 +77,7 @@ public class WorldGen
     readonly Dictionary<(int, int), StaticBody3D> _chunkBodies = new();
     readonly Dictionary<(int, int, Mesh, int), (List<Transform3D> T, float Begin, float End, int Shadow, int ChunkSize)> _instances = new();
     // Instanced vegetation/props with their nominal draw ranges, rescaled by the graphics preset (and live when it changes).
-    readonly List<(MultiMeshInstance3D Node, float Begin, float End, bool ShadowProxy)> _ranged = new();
+    readonly List<(GeometryInstance3D Node, float Begin, float End, bool ShadowProxy)> _ranged = new();
 
     // Heights are expensive (4.2 M samples); the server and the host's client share them.
     static readonly Dictionary<int, float[]> HeightCache = new();
@@ -93,6 +111,8 @@ public class WorldGen
         _lakes.Add((new Vector2(-1500, -700), 100, 6f));
         _lakes.Add((new Vector2(1350, 1900), 130, 7f));
         _lakes.Add((new Vector2(-400, -1900), 90, 6f));
+        _lakes.Add((new Vector2(1200, 2600), 110, 6f));
+        _lakes.Add((new Vector2(-2600, 1100), 120, 7f));
 
         // Road network: Posto Rota 9 is the crossroads in the middle of the map.
         Road(-100, 150, -950, 650);      // → Vila Cinza
@@ -133,6 +153,21 @@ public class WorldGen
         Road(600, -1900, 1250, -1200);   // Boa Vista → Base Militar
         Road(SafeZoneSpec.X, SafeZoneSpec.Z, -600, -750);   // Zona Segura → Posto Norte
         Road(SafeZoneSpec.X, SafeZoneSpec.Z, -100, 150);    // Zona Segura → Posto Rota 9
+        // Coastal towns of the 7 km map, each tied into the nearest two places of the old ring.
+        Road(2300, -2300, 1850, -700);   // São Jorge → Morro Alto
+        Road(2300, -2300, 600, -1900);   // São Jorge → Boa Vista
+        Road(2600, 250, 1900, 400);      // Porto das Pedras → Fazenda Vale Verde
+        Road(2600, 250, 1850, -700);     // Porto das Pedras → Morro Alto
+        Road(2300, 2350, 1800, 1750);    // Barra Nova → Rio Claro
+        Road(250, 2620, -150, 1250);     // Praia Mansa → Santa Luzia
+        Road(250, 2620, 1800, 1750);     // Praia Mansa → Rio Claro
+        Road(-2350, 2300, -1700, 1700);  // Lagoa Seca → Posto Serra
+        Road(-2350, 2300, -1100, 1900);  // Lagoa Seca → Campo Alegre
+        Road(-2620, -600, -1950, 350);   // Monte Sião → Serra Verde
+        Road(-2620, -600, -1900, -1700); // Monte Sião → Pedra Branca
+        Road(-2300, -2400, -1900, -1700);// Vale do Ouro → Pedra Branca
+        Road(-2300, -2400, -500, -2620); // Vale do Ouro → Cachoeira
+        Road(-500, -2620, 600, -1900);   // Cachoeira → Boa Vista
 
         foreach (var r in Regions)
             if (r.Name != "Zona Contaminada" && r.Name != FavelaSpec.Name)
@@ -162,6 +197,15 @@ public class WorldGen
         new("Morro Alto", 1850, -700, 230, 3, true),
         new("Serra Verde", -1950, 350, 190, 2, false),
         new("Boa Vista", 600, -1900, 200, 2, false),
+        // The coastal ring added with the 7 km map.
+        new("São Jorge", 2300, -2300, 210, 3, true),
+        new("Porto das Pedras", 2600, 250, 210, 3, true),
+        new("Barra Nova", 2300, 2350, 195, 2, false),
+        new("Praia Mansa", 250, 2620, 190, 2, false),
+        new("Lagoa Seca", -2350, 2300, 190, 2, false),
+        new("Monte Sião", -2620, -600, 215, 3, true),
+        new("Vale do Ouro", -2300, -2400, 205, 3, true),
+        new("Cachoeira", -500, -2620, 195, 2, false),
     ];
 
     /// <summary>The favela on the hillside next to Morro Alto: dozens of self-built houses packed along alleys.</summary>
@@ -172,7 +216,11 @@ public class WorldGen
     public Vector3 SafeZoneCenter => new(SafeZoneSpec.X, Height(SafeZoneSpec.X, SafeZoneSpec.Z), SafeZoneSpec.Z);
     public bool InSafeZone(Vector3 p) => new Vector2(p.X - SafeZoneSpec.X, p.Z - SafeZoneSpec.Z).Length() < SafeZoneSpec.R;
     /// <summary>Black-market traders: where they stand and the way they face.</summary>
-    public List<(Vector3 Pos, float Yaw)> Traders { get; } = [];
+    /// <summary>Where traders stand: the licensed merchants in the safe zone (legal, sell-only, dearer, each with
+    /// its own goods) and the black market (buys and sells everything).</summary>
+    public List<TraderSpot> Traders { get; } = [];
+    /// <summary>Farmhouses / roadside homes between the towns (position, facing).</summary>
+    public List<(Vector3 Pos, float Yaw)> RuralHomes { get; } = [];
 
     void AddRegion(string name, float x, float z, float r, int tier) => Regions.Add(new Region(name, new Vector3(x, 0, z), r, tier));
     void Road(float ax, float az, float bx, float bz, float width = 8)
@@ -191,8 +239,20 @@ public class WorldGen
     float RawHeight(float x, float z)
     {
         var h = 8f + _hills.GetNoise2D(x, z) * 26f + (_ridges.GetNoise2D(x, z) + 0.3f) * 14f + _detail.GetNoise2D(x, z) * 1.2f;
-        var edge = Mathf.Max(Mathf.Abs(x), Mathf.Abs(z)) / Half;
-        h += Mathf.SmoothStep(0.86f, 1f, edge) * 60f;          // mountains enclose the map
+        // The morro: the favela climbs the flank of a steep hill whose top lies just north-east of it.
+        var mx = x - (FavelaSpec.X + 55);
+        var mz = z - (FavelaSpec.Z - 45);
+        h += 34f * Mathf.Exp(-(mx * mx + mz * mz) / (2 * 95f * 95f));
+        // The sea closes the map: the land runs down to a ~90 m sand beach (3 % slope), the seabed shelves gently to
+        // ~5 m within 160 m of the waterline, then drops away to ~28 m at the map's edge.
+        var e = EdgeNorm(x, z);
+        var coast = CoastAt(x, z);
+        if (e > coast - 330)
+        {
+            var beach = e < coast + 160 ? WaterLevel + (coast - e) * 0.03f : WaterLevel - 4.8f - (e - coast - 160) * 0.07f;
+            beach = Mathf.Max(beach, -28f) + _detail.GetNoise2D(x * 0.5f, z * 0.5f) * 0.25f;
+            h = Mathf.Lerp(h, beach, Mathf.SmoothStep(coast - 330, coast - 90, e));
+        }
         return h;
     }
 
@@ -352,6 +412,20 @@ public class WorldGen
                 }
         }
 
+        // Town squares: green lawns.
+        var park = new Color(0.66f, 0.78f, 0.55f);
+        foreach (var (pc, ph) in _parks)
+        {
+            int x0 = (int)((pc.X - ph + Half) / s), x1 = (int)((pc.X + ph + Half) / s);
+            int y0 = (int)((pc.Y - ph + Half) / s), y1 = (int)((pc.Y + ph + Half) / s);
+            for (var yy = Math.Max(y0, 0); yy <= Math.Min(y1, n - 1); yy++)
+                for (var xx = Math.Max(x0, 0); xx <= Math.Min(x1, n - 1); xx++)
+                {
+                    var o = (yy * n + xx) * 3;
+                    px[o] = (byte)(park.R * 255); px[o + 1] = (byte)(park.G * 255); px[o + 2] = (byte)(park.B * 255);
+                }
+        }
+
         // Roads: grey casing first, then the surface on top: amber highways, white town streets.
         var roadCount = _roads.Count;
         foreach (var pass in new[] { 0, 1 })
@@ -405,11 +479,12 @@ public class WorldGen
 
     public Vector3 Ground(float x, float z) => new(x, Height(x, z), z);
 
-    public float ForestDensity(float x, float z) => Mathf.Clamp(_forest.GetNoise2D(x, z) * 3f, 0f, 1f);
+    public float ForestDensity(float x, float z) => Mathf.Clamp(_forest.GetNoise2D(x, z) * 3f, 0f, 1f) * (1 - CoastFactor(x, z));
 
     public bool GroundFree(float x, float z)
     {
         if (Height(x, z) < WaterLevel + 0.3f) return false;
+        if (EdgeNorm(x, z) > CoastR - 260 && CoastFactor(x, z) > 0.5f) return false;   // bare sand on the beach
         if (RoadDistance(x, z) < 6) return false;
         var p = new Vector2(x, z);
         if (_blockerGrid.TryGetValue(((int)Mathf.Floor(x / BlockerCell), (int)Mathf.Floor(z / BlockerCell)), out var near))
@@ -426,6 +501,9 @@ public class WorldGen
 
     bool NearSite(float x, float z, float margin)
     {
+        // The favela took the whole hillside: no woods within ~40 m of its last houses (a lone tree now and then).
+        var fd = new Vector2(x - FavelaSpec.X, z - FavelaSpec.Z).Length();
+        if (fd < FavelaSpec.R + 40 + margin && Mathf.PosMod(x * 12.9898f + z * 78.233f, 1f) > 0.04f) return true;
         foreach (var r in Regions)
             if (new Vector2(x - r.Center.X, z - r.Center.Z).Length() < r.Radius + margin) return true;
         return false;
@@ -445,6 +523,7 @@ public class WorldGen
         _staticBody = new StaticBody3D { Name = "WorldStatic", CollisionLayer = LayerWorld, CollisionMask = 0 };
         root.AddChild(_staticBody);
         BuildTerrain();
+        BuildSeaWall();
         BuildSites();
         BuildDressing();
         BuildForest();
@@ -475,6 +554,26 @@ public class WorldGen
             PlayerSpawns.Add(Ground(p.X, p.Y) + Vector3.Up * 1.2f);
         }
     }
+
+    readonly Dictionary<(int Kind, int A, int B, int C), Shape3D> _shapeCache = new();
+    /// <summary>Shared collision shapes for the thousands of trees and rocks, sizes rounded to 5 cm: every new shape
+    /// takes a physics-server slot, and one per tree ran out of them (the world then failed to load).</summary>
+    Shape3D SharedShape(int kind, Vector3 size)
+    {
+        var key = (kind, Mathf.RoundToInt(size.X * 20), Mathf.RoundToInt(size.Y * 20), Mathf.RoundToInt(size.Z * 20));
+        if (_shapeCache.TryGetValue(key, out var s)) return s;
+        var x = key.Item2 / 20f; var y = key.Item3 / 20f; var z = key.Item4 / 20f;
+        s = kind switch
+        {
+            0 => new CylinderShape3D { Radius = x, Height = y },
+            1 => new SphereShape3D { Radius = x },
+            _ => new BoxShape3D { Size = new Vector3(x, y, z) },
+        };
+        return _shapeCache[key] = s;
+    }
+    Shape3D SharedCylinder(float radius, float height) => SharedShape(0, new Vector3(radius, height, 0));
+    Shape3D SharedSphere(float radius) => SharedShape(1, new Vector3(radius, 0, 0));
+    Shape3D SharedBox(Vector3 size) => SharedShape(2, size);
 
     void Collider(Shape3D shape, Transform3D t)
     {
@@ -552,6 +651,7 @@ public class WorldGen
         Set("road_normal", T + "asphalt_02/asphalt_02_nor.jpg");
         mat.SetShaderParameter("road_mask", RoadMask());
         mat.SetShaderParameter("world_size", (float)Size);
+        mat.SetShaderParameter("coast_r", CoastR);
 
         // Far: 128 m tiles on a 4 m grid for the whole map. Near: 1 m tiles streamed around the camera (16.8 M vertices
         // for the full map would not fit in memory); a far tile hides once its four near tiles are in. Skirts hide seams.
@@ -563,6 +663,8 @@ public class WorldGen
             var far = new MeshInstance3D
             {
                 Mesh = TerrainChunk(cx, cz, FarTile, 4), MaterialOverride = mat, Position = TileCenter(cx, cz, FarTile), Name = $"TerrainFar_{cx}_{cz}",
+                // The ground never casts shadows (near or far): its self-shadowing showed up as blocky dark squares
+                // (shadow-map texels at a low sun) and as hill shadows ending in straight lines at the streamed tiles.
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             };
             _root.AddChild(far);
@@ -659,21 +761,47 @@ public class WorldGen
 
     float H(int gx, int gz) => _heights![Math.Clamp(gz, 0, Res - 1) * Res + Math.Clamp(gx, 0, Res - 1)];
 
+    /// <summary>
+    /// Invisible barrier in the sea where the water reaches about waist height (it follows the real shoreline): you can
+    /// wade in, but the open ocean beyond is scenery. A ring of tall thin boxes.
+    /// </summary>
+    void BuildSeaWall()
+    {
+        if (!_collision) return;
+        const int n = 1400;
+        var pts = new Vector2[n];
+        for (var i = 0; i < n; i++)
+        {
+            var a = i * Mathf.Tau / n;
+            var c = Mathf.Cos(a); var s = Mathf.Sin(a);
+            var dir = new Vector2(c, s) / Mathf.Pow(c * c * c * c + s * s * s * s, 0.25f);   // unit rounded-square norm
+            var r = CoastR - 200;
+            while (r < CoastR + 260 && Height(dir.X * r, dir.Y * r) > WaterLevel - 1.0f) r += 2;
+            pts[i] = dir * r;
+        }
+        for (var i = 0; i < n; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % n];
+            var mid = (a + b) / 2;
+            var len = a.DistanceTo(b) + 1.5f;
+            var yaw = Mathf.Atan2(b.X - a.X, b.Y - a.Y);
+            Collider(SharedBox(new Vector3(1, 80, len)), new Transform3D(new Basis(Vector3.Up, yaw), new Vector3(mid.X, 10, mid.Y)));
+        }
+    }
+
     void BuildWater()
     {
-        var water = new StandardMaterial3D
+        // One ocean plane for the sea around the island and every lake (they share the water level): rolling swell
+        // and breaking foam at sea, calm water inland, colour by depth.
+        var ocean = new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/ocean.gdshader") };
+        ocean.SetShaderParameter("coast_r", CoastR);
+        _root.AddChild(new MeshInstance3D
         {
-            AlbedoColor = new Color(0.05f, 0.08f, 0.07f, 0.88f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            Roughness = 0.03f, Metallic = 0.15f, MetallicSpecular = 0.9f,
-            NormalEnabled = true, NormalTexture = AssetLib.Texture("res://assets/ph/textures/brushed_concrete/brushed_concrete_nor.jpg"),
-            NormalScale = 0.15f, Uv1Scale = new Vector3(160, 160, 1),
-        };
-        foreach (var (c, r, _) in _lakes)
-            _root.AddChild(new MeshInstance3D
-            {
-                Name = "Lake", Mesh = new PlaneMesh { Size = new Vector2(r * 2.1f, r * 2.1f) }, MaterialOverride = water,
-                Position = new Vector3(c.X, WaterLevel, c.Y),
-            });
+            Name = "Ocean", Mesh = new PlaneMesh { Size = new Vector2(Size + 9000, Size + 9000) }, MaterialOverride = ocean,
+            Position = new Vector3(0, WaterLevel, 0), CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            ExtraCullMargin = 2000,
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -741,13 +869,13 @@ public class WorldGen
     void Box(Vector3 center, Vector3 size, float yaw, Material? mat, bool collide = true)
     {
         var basis = new Basis(Vector3.Up, yaw);
-        if (collide) Collider(new BoxShape3D { Size = size }, new Transform3D(basis, center));
+        if (collide && _collision) Collider(new BoxShape3D { Size = size }, new Transform3D(basis, center));
         if (_visuals && mat is not null) _batch.Box(mat, new Transform3D(basis, center), size);
     }
 
     void BoxT(Transform3D xf, Vector3 size, Material? mat, bool collide = true)
     {
-        if (collide) Collider(new BoxShape3D { Size = size }, xf);
+        if (collide && _collision) Collider(new BoxShape3D { Size = size }, xf);
         if (_visuals && mat is not null) _batch.Box(mat, xf, size);
     }
 
@@ -838,6 +966,45 @@ public class WorldGen
         }
     }
 
+    /// <summary>
+    /// Masonry foundation from under the plinth down into the ground, so a building set on sloping ground never
+    /// floats over the low side; and concrete steps up to the door when the doorstep ends up high above the ground.
+    /// </summary>
+    void Foundation(Vector3 pos, Basis basis, float w, float d, float plinthBottom, float doorZ, float doorW, float floorTop)
+    {
+        var lo = pos.Y;
+        for (var i = -2; i <= 2; i++)
+        for (var j = -2; j <= 2; j++)
+        {
+            var p = pos + basis * new Vector3(i * w / 4, 0, j * d / 4);
+            lo = Mathf.Min(lo, Height(p.X, p.Z));
+        }
+        var top = pos.Y + plinthBottom + 0.02f;
+        if (top - lo > 0.05f)
+        {
+            var bottom = lo - 0.4f;
+            BoxT(new Transform3D(basis, pos + basis * new Vector3(0, (top + bottom) / 2 - pos.Y, 0)), new Vector3(w, top - bottom, d), Plinth, collide: false);
+        }
+        // Steps from the ground in front of the door up to the floor.
+        var front = pos + basis * new Vector3(0, 0, doorZ + 0.6f);
+        var ground = Height(front.X, front.Z);
+        var rise = pos.Y + floorTop - ground;
+        if (rise < 0.32f) return;
+        var steps = Mathf.CeilToInt(rise / 0.2f);
+        var stepH = rise / steps;
+        for (var s = 0; s < steps; s++)
+        {
+            // Step s is (s + 1) risers high and reaches out (steps - s) treads from the wall.
+            var depth = (steps - s) * 0.3f;
+            var y1 = ground + (s + 1) * stepH;
+            var y0 = ground - 0.3f;
+            var xf = new Transform3D(basis, pos + basis * new Vector3(0, (y0 + y1) / 2 - pos.Y, doorZ + depth / 2));
+            var size = new Vector3(doorW + 0.8f, y1 - y0, depth);
+            BoxT(xf, size, Plinth, collide: false);
+            Collider(SharedBox(size), xf);   // shared shapes: thousands of buildings
+        }
+    }
+
     void AddLoot(Vector3 p, int tier, string categories, string region) =>
         LootPoints.Add(new LootPoint(DeterministicGuid($"loot4k:{Seed}:{_lootIndex++}"), p, tier, categories, region));
 
@@ -853,7 +1020,40 @@ public class WorldGen
     };
     Material? _glass;
     /// <summary>Large buildings: reflective glass (their upper floors are not furnished).</summary>
-    Material GlassMirror => _glassMirror ??= new StandardMaterial3D { AlbedoColor = new Color(0.17f, 0.2f, 0.22f), Roughness = 0.07f, Metallic = 0.85f, MetallicSpecular = 0.8f };
+    Material GlassMirror => _glassMirror ??= new StandardMaterial3D { AlbedoColor = new Color(0.32f, 0.36f, 0.4f), Roughness = 0.1f, Metallic = 0.7f, MetallicSpecular = 0.8f };
+
+    static readonly Color[] GrillePaint = [new(0.1f, 0.1f, 0.1f), new(0.92f, 0.92f, 0.9f), new(0.18f, 0.3f, 0.2f), new(0.35f, 0.12f, 0.1f), new(0.2f, 0.22f, 0.3f)];
+    static readonly Color[] BarradoTints = [new(0.45f, 0.42f, 0.38f), new(0.55f, 0.3f, 0.22f), new(0.3f, 0.38f, 0.32f), new(0.62f, 0.55f, 0.42f), new(0.35f, 0.38f, 0.46f)];
+    static readonly Color[] CurtainTints = [new(0.92f, 0.9f, 0.84f), new(0.85f, 0.78f, 0.62f), new(0.55f, 0.18f, 0.16f), new(0.3f, 0.42f, 0.6f), new(0.88f, 0.86f, 0.8f), new(0.4f, 0.5f, 0.32f)];
+    readonly Dictionary<Color, Material> _fabric = new();
+    Material Cloth(Color c) => _fabric.TryGetValue(c, out var m) ? m : _fabric[c] = new StandardMaterial3D { AlbedoColor = c, Roughness = 0.95f };
+
+    /// <summary>
+    /// Glazing on an unfurnished upper floor, flush with the facade (local +Z = outside): a proud frame and mullion and,
+    /// chosen from the position, open curtains, a half-drawn blind, closed curtains or nothing, so a facade of flats
+    /// looks lived in instead of a grid of dark panes.
+    /// </summary>
+    void FlatWindow(Transform3D at, float w, float h)
+    {
+        if (!_visuals) return;
+        Transform3D L(float x, float y, float z) => new(at.Basis, at * new Vector3(x, y, z));
+        BoxT(at, new Vector3(w, h, 0.03f), GlassMirror, collide: false);
+        BoxT(L(0, h / 2 + 0.04f, 0.03f), new Vector3(w + 0.14f, 0.08f, 0.08f), Trim, collide: false);
+        BoxT(L(-w / 2 - 0.03f, 0, 0.03f), new Vector3(0.07f, h, 0.08f), Trim, collide: false);
+        BoxT(L(w / 2 + 0.03f, 0, 0.03f), new Vector3(0.07f, h, 0.08f), Trim, collide: false);
+        BoxT(L(0, 0, 0.025f), new Vector3(0.05f, h, 0.04f), Trim, collide: false);
+        var o = at.Origin;
+        var hash = Mathf.PosMod(Mathf.FloorToInt(o.X * 3.7f + o.Y * 5.3f + o.Z * 2.9f), 20);
+        var cloth = Cloth(CurtainTints[hash % CurtainTints.Length]);
+        if (hash < 7)
+        {
+            BoxT(L(-w / 2 + w * 0.15f, -0.02f, 0.018f), new Vector3(w * 0.28f, h - 0.06f, 0.01f), cloth, collide: false);
+            BoxT(L(w / 2 - w * 0.15f, -0.02f, 0.018f), new Vector3(w * 0.28f, h - 0.06f, 0.01f), cloth, collide: false);
+        }
+        else if (hash < 10) BoxT(L(0, h * 0.2f, 0.018f), new Vector3(w - 0.04f, h * 0.58f, 0.01f), Cloth(new Color(0.8f, 0.79f, 0.75f)), collide: false);
+        else if (hash < 12) BoxT(L(0, -0.02f, 0.018f), new Vector3(w - 0.04f, h - 0.06f, 0.01f), cloth, collide: false);
+        else if (hash == 19) BoxT(L(0, 0, 0.04f), new Vector3(w * 0.9f, 0.08f, 0.01f), Planks, collide: false);   // a boarded-up one
+    }
     Material? _glassMirror;
     Material Trim => Tex("plastered_wall", 1.5f, new Color(0.78f, 0.76f, 0.72f));
 
@@ -892,15 +1092,13 @@ public class WorldGen
     [
         new(0.90f, 0.88f, 0.83f), new(0.92f, 0.86f, 0.70f), new(0.76f, 0.84f, 0.86f), new(0.80f, 0.85f, 0.74f), new(0.90f, 0.80f, 0.76f), new(0.86f, 0.84f, 0.80f),
     ];
-    static readonly string[] Graffiti = ["PAZ", "FÉ", "RESISTE", "MORRO", "LIBERDADE", "SAUDADE", "NÓIS", "VIDA", "ZONA NORTE", "AMOR", "2026", "LUTA"];
-    static readonly Color[] SprayPaint = [new(0.95f, 0.25f, 0.2f), new(0.2f, 0.45f, 0.95f), new(0.1f, 0.1f, 0.1f), new(0.98f, 0.85f, 0.2f), new(0.2f, 0.75f, 0.35f), new(0.95f, 0.95f, 0.95f), new(0.85f, 0.3f, 0.85f)];
     Mesh? _dishMesh, _trashBag, _potPlant;
 
     /// <summary>
     /// Lived-in details for a favela house (visual only): air conditioners on the side walls, a satellite dish on
     /// the roof, a spray-painted tag on the ground floor facing the alley, rubbish bags by the door, plants on the slab.
     /// </summary>
-    void FavelaDecor(Vector3 pos, Basis basis, float w, float d, int floors, float storey, float top, bool onAlley)
+    void FavelaDecor(Vector3 pos, Basis basis, float w, float d, int floors, float storey, float top, bool onAlley, float doorX)
     {
         var vr = VisualRng(pos);
         Transform3D X(float lx, float ly, float lz) => new(basis, pos + basis * new Vector3(lx, ly, lz));
@@ -921,17 +1119,6 @@ public class WorldGen
             BoxT(X(dx, top + 0.35f, dz), new Vector3(0.05f, 0.7f, 0.05f), Metal, collide: false);
             var aim = basis * new Basis(Vector3.Up, vr.RandfRange(0, Mathf.Tau)) * new Basis(Vector3.Right, 1.1f);
             Instance(_dishMesh, new Transform3D(aim, pos + basis * new Vector3(dx, top + 0.78f, dz)), 160, chunkSize: Chunk);
-        }
-        if (onAlley && vr.Randf() < 0.4f)
-        {
-            var tag = Graffiti[vr.RandiRange(0, Graffiti.Length - 1)];
-            var at = X(vr.RandfRange(-w / 4, w / 4), vr.RandfRange(1.1f, 1.7f), d / 2 + 0.12f) * new Transform3D(new Basis(Vector3.Back, vr.RandfRange(-0.12f, 0.12f)), Vector3.Zero);
-            _root.AddChild(new Label3D
-            {
-                Text = tag, FontSize = 150, PixelSize = 0.006f, Modulate = SprayPaint[vr.RandiRange(0, SprayPaint.Length - 1)] with { A = 0.85f },
-                OutlineSize = 10, OutlineModulate = SprayPaint[vr.RandiRange(0, SprayPaint.Length - 1)] with { A = 0.7f },
-                Transform = at, VisibilityRangeEnd = 70, Shaded = true, DoubleSided = false,
-            });
         }
         if (onAlley && vr.Randf() < 0.35f)
         {
@@ -977,6 +1164,21 @@ public class WorldGen
         var curtainMat = Fabric[vr.RandiRange(0, Fabric.Length - 1)];
         var hasCurtains = !ruined && vr.Randf() < 0.75f;
         var innerTint = InnerPaint[vr.RandiRange(0, InnerPaint.Length - 1)];
+        // Brazilian street details: iron grilles on the windows, a painted band along the base of the walls, the
+        // split-AC box, the gas bottle out the back, the meter box by the door, a satellite dish.
+        var hasGrilles = !ruined && vr.Randf() < 0.55f;
+        var grillePaint = GrillePaint[vr.RandiRange(0, GrillePaint.Length - 1)];
+        var grilleStyle = vr.RandiRange(0, 1);
+        var hasBarrado = vr.Randf() < 0.5f;
+        var barradoMat = Tex("plastered_wall", 1.6f, BarradoTints[vr.RandiRange(0, BarradoTints.Length - 1)]);
+        var hasAc = !ruined && vr.Randf() < 0.4f;
+        var hasGas = vr.Randf() < 0.5f;
+        var gasPaint = vr.Randf() < 0.7f ? new Color(0.62f, 0.12f, 0.1f) : new Color(0.55f, 0.57f, 0.6f);
+        var hasMeter = vr.Randf() < 0.6f;
+        var hasDish = !ruined && vr.Randf() < 0.3f;
+        static Basis Face(bool alongX, float outward) => alongX
+            ? (outward > 0 ? Basis.Identity : new Basis(Vector3.Up, Mathf.Pi))
+            : new Basis(Vector3.Up, outward > 0 ? Mathf.Pi / 2 : -Mathf.Pi / 2);
         var wallMat = Tex(ruined ? "broken_wall" : WallTextures[rng.RandiRange(0, WallTextures.Length - 1)], 2.6f);
         var roofMat = Tex(RoofTextures[rng.RandiRange(0, RoofTextures.Length - 1)], 2.2f);
         var h = twoStorey ? 5.6f : 2.9f;
@@ -986,6 +1188,48 @@ public class WorldGen
 
         // Plinth + floor.
         BoxT(X(0, 0.15f, 0), new Vector3(w + 0.3f, 0.5f, d + 0.3f), Plinth);
+        // Front veranda (alpendre) on most houses: a tiled slab at floor level across the front, a low plastered
+        // wall with a gap at the door, posts and a lean-to tiled roof. Decided from the position, so the server and
+        // every client agree on the solid parts.
+        var pr = VisualRng(pos + new Vector3(3.3f, 0, 7.7f));
+        var hasPorch = !ruined && pr.Randf() < 0.6f;
+        const float pd = 2.3f;
+        Foundation(pos, basis, w + 0.3f, d + 0.3f, -0.1f, hasPorch ? d / 2 + pd : d / 2 + 0.15f, door, 0.4f);
+        if (hasPorch)
+        {
+            var pw = w - 0.4f;
+            var tile = Tex("brushed_concrete", 1.2f, new Color(0.62f, 0.38f, 0.3f));   // red cement floor (vermelhão)
+            BoxT(X(0, -0.305f, d / 2 + 0.15f + (pd - 0.15f) / 2), new Vector3(pw, 1.4f, pd - 0.15f), tile);   // starts where the plinth ends, a hair lower (no coplanar faces)
+            foreach (var px in new[] { -pw / 2 + 0.15f, -pw / 4, pw / 4, pw / 2 - 0.15f })
+            {
+                var size = new Vector3(0.18f, 2.55f, 0.18f);
+                var at = X(px, 0.4f + size.Y / 2, d / 2 + pd - 0.15f);
+                if (_visuals) BoxT(at, size, Trim, collide: false);
+                Collider(SharedBox(size), at);
+            }
+            // Low wall (mureta) either side of the steps.
+            var muretaPaint = new[] { new Color(0.93f, 0.9f, 0.82f), new Color(0.95f, 0.86f, 0.7f), new Color(0.86f, 0.9f, 0.84f), new Color(0.96f, 0.93f, 0.9f) };
+            var muretaMat = Tex("plastered_wall", 2f, muretaPaint[pr.RandiRange(0, muretaPaint.Length - 1)]);
+            foreach (var sx in new[] { -1f, 1f })
+            {
+                var len = pw / 2 - 0.8f;
+                var size = new Vector3(len, 0.85f, 0.14f);
+                var at = X(sx * (0.8f + len / 2), 0.4f + 0.425f, d / 2 + pd - 0.1f);
+                if (_visuals) BoxT(at, size, muretaMat, collide: false);
+                Collider(SharedBox(size), at);
+                if (_visuals) BoxT(X(sx * (0.8f + len / 2), 0.4f + 0.88f, d / 2 + pd - 0.1f), new Vector3(len + 0.06f, 0.06f, 0.22f), Trim, collide: false);
+            }
+            // Lean-to roof from under the main eave down to the posts.
+            var hi = 0.4f + 2.95f;
+            var lo = 0.4f + 2.6f;
+            var run = pd + 0.4f;
+            var tilt = Mathf.Atan2(hi - lo, run);
+            if (_visuals)
+            {
+                BoxT(new Transform3D(basis * new Basis(Vector3.Right, tilt), W(0, (hi + lo) / 2 + 0.08f, d / 2 + run / 2)), new Vector3(pw + 0.3f, 0.1f, run / Mathf.Cos(tilt)), roofMat, collide: false);
+                BoxT(X(0, lo - 0.05f, d / 2 + pd - 0.15f), new Vector3(pw, 0.18f, 0.14f), Trim, collide: false);   // beam on the posts
+            }
+        }
         BoxT(X(0, 0.42f, 0), new Vector3(w - 2 * t, 0.06f, d - 2 * t), Planks, collide: false);
         var floor = 0.4f;
         // Walls with real openings: the door in the front wall and framed, glazed windows on every side (some boarded up).
@@ -1027,6 +1271,11 @@ public class WorldGen
                 {
                     var rp = L(along, ly + winH / 2 + 0.28f, fixedCoord - outward * (t / 2 + 0.03f));
                     BoxT(X(rp.X, rp.Y, rp.Z), S(winW + 0.5f, 0.03f, 0.03f), Metal, collide: false);
+                }
+                if (hasGrilles)
+                {
+                    var gp = L(along, ly, fixedCoord + outward * (t / 2 + 0.07f));
+                    Instance(Fixtures.WindowGrille(winW + 0.08f, winH + 0.06f, grillePaint, grilleStyle), new Transform3D(basis * Face(alongX, outward), W(gp.X, gp.Y, gp.Z)), 90);
                 }
             }
             if (ruined || rng.Randf() < 0.25f)
@@ -1110,6 +1359,25 @@ public class WorldGen
             }
         }
         BoxT(X(0, top + rise + 0.08f, 0), new Vector3(w + 2 * overSide, 0.16f, 0.32f), roofMat, collide: false); // ridge cap
+        if (_visuals)
+        {
+            const float band = 0.62f, skin = 0.012f;
+            if (hasBarrado)
+            {
+                // Painted band ("barrado") from the plinth to about knee height, all round (split by the front door).
+                var by = floor + band / 2;
+                var side = (w / 2 - door / 2 - 0.1f);
+                BoxT(X(-w / 2 + side / 2, by, d / 2 + skin / 2), new Vector3(side, band, skin), barradoMat, collide: false);
+                BoxT(X(w / 2 - side / 2, by, d / 2 + skin / 2), new Vector3(side, band, skin), barradoMat, collide: false);
+                BoxT(X(0, by, -d / 2 - skin / 2), new Vector3(w, band, skin), barradoMat, collide: false);
+                BoxT(X(-w / 2 - skin / 2, by, 0), new Vector3(skin, band, d), barradoMat, collide: false);
+                BoxT(X(w / 2 + skin / 2, by, 0), new Vector3(skin, band, d), barradoMat, collide: false);
+            }
+            if (hasAc) Instance(Fixtures.AcUnit(), new Transform3D(basis * Face(false, 1), W(w / 2, floor + 1.95f, -d / 2 + 3.0f)), 110);
+            if (hasMeter) Instance(Fixtures.MeterBox(), new Transform3D(basis, W(-door / 2 - 0.95f, floor + 1.15f, d / 2)), 80);
+            if (hasGas) Instance(Fixtures.GasCylinder(gasPaint), new Transform3D(basis * new Basis(Vector3.Up, vr.Randf() * 6f), W(w * 0.28f, 0.02f, -d / 2 - 0.42f)), 70);
+            if (hasDish) Instance(Fixtures.SatelliteDish(), new Transform3D(basis * Face(false, -1), W(-w / 2, top - 0.45f, d / 2 - 0.9f)), 140);
+        }
         if (_visuals)
             foreach (var sx in new[] { -w / 2, w / 2 })
                 _batch.Triangle(wallMat, W(sx, top, -d / 2), W(sx, top, d / 2), W(sx, top + rise, 0));
@@ -1260,7 +1528,7 @@ public class WorldGen
         if (Keep()) Furn(cabinet, xr - Ext(cabinet, 0).X / 2 - 0.05f, zb + Ext(cabinet, 0).Y / 2 + 0.05f, 0);
 
         // Loot lies on the floor: one spot in the living room by the door, one in the bedroom in front of the doorway.
-        var spots = new[] { new Vector2(-0.9f, zf - 1.1f), new Vector2(gx, (zb + zp) / 2) };
+        var spots = new[] { new Vector2(-0.9f, zf - 1.1f), new Vector2(gx, (zb + zp) / 2), new Vector2(w / 4, zf - 1.4f), new Vector2(bedX + 0.9f, zb + 2.3f) };
         for (var i = 0; i < loot && i < spots.Length; i++)
             AddLoot(W(spots[i].X, floor + 0.05f, spots[i].Y), tier, categories, region);
     }
@@ -1311,6 +1579,7 @@ public class WorldGen
         Block(pos, w + 1.5f, d + 1.5f, yaw);
         _footprints.Add((pos, w / 2, d / 2, yaw));
         BoxT(X(0, 0.1f, 0), new Vector3(w + 0.4f, 0.5f, d + 0.4f), Plinth);
+        Foundation(pos, basis, w + 0.4f, d + 0.4f, -0.15f, d / 2 + 0.2f, door, 0.35f);
         var f = 0.35f;
 
         // Openings: the entrance and the ground-floor windows go through the wall (glass you can see the rooms
@@ -1358,7 +1627,7 @@ public class WorldGen
                     }
                     else
                     {
-                        BoxT(X(lx, y, d / 2 + 0.01f), new Vector3(winW, winH, 0.03f), GlassMirror, collide: false);
+                        FlatWindow(new Transform3D(basis, W(lx, y, d / 2 + 0.01f)), winW, winH);
                         BoxT(X(lx, y - winH / 2 - 0.04f, d / 2 + 0.06f), new Vector3(winW + 0.2f, 0.08f, 0.14f), Trim, collide: false);
                     }
                 }
@@ -1369,7 +1638,7 @@ public class WorldGen
                 }
                 else
                 {
-                    BoxT(X(lx, y, -d / 2 - 0.01f), new Vector3(winW, winH, 0.03f), GlassMirror, collide: false);
+                    FlatWindow(new Transform3D(basis * new Basis(Vector3.Up, Mathf.Pi), W(lx, y, -d / 2 - 0.01f)), winW, winH);
                     BoxT(X(lx, y - winH / 2 - 0.04f, -d / 2 - 0.06f), new Vector3(winW + 0.2f, 0.08f, 0.14f), Trim, collide: false);
                 }
             }
@@ -1384,12 +1653,12 @@ public class WorldGen
                 }
                 else
                 {
-                    BoxT(X(-w / 2 - 0.01f, y, lz), new Vector3(0.03f, winH, winW), GlassMirror, collide: false);
-                    BoxT(X(w / 2 + 0.01f, y, lz), new Vector3(0.03f, winH, winW), GlassMirror, collide: false);
+                    FlatWindow(new Transform3D(basis * new Basis(Vector3.Up, -Mathf.Pi / 2), W(-w / 2 - 0.01f, y, lz)), winW, winH);
+                    FlatWindow(new Transform3D(basis * new Basis(Vector3.Up, Mathf.Pi / 2), W(w / 2 + 0.01f, y, lz)), winW, winH);
                 }
             }
         }
-        var displayW = Mathf.Min(4.2f, (w - door) / 2 - 1.1f);
+        var displayW = Mathf.Min(theme == "MERCADO" ? 13f : 4.2f, (w - door) / 2 - 1.1f);   // supermarkets: glass most of the way across
         if (storefront && displayW > 1.2f)
             foreach (var sx in new[] { -1f, 1f })
             {
@@ -1406,12 +1675,45 @@ public class WorldGen
         if (sign is not null)
         {
             // Below the first-floor window sills and standing proud of them, board sized to the lettering.
-            Sign(X(0, f + doorH + 0.62f, d / 2 + 0.34f), sign, signColor ?? new Color(0.2f, 0.2f, 0.2f), Mathf.Min(w - 1, sign.Length * 0.62f + 1.6f));
+            Sign(X(0, f + doorH + (theme is "POLÍCIA" or "MERCADO" or "HOSPITAL" or "PREFEITURA" ? 1.05f : 0.62f), d / 2 + 0.34f), sign, signColor ?? new Color(0.2f, 0.2f, 0.2f), Mathf.Min(w - 1, sign.Length * 0.62f + 1.6f));
             if (sign == "HOSPITAL")
             {
                 var red = new StandardMaterial3D { AlbedoColor = new Color(0.8f, 0.06f, 0.06f), Roughness = 0.5f };
                 BoxT(X(w / 2 - 3.5f, f + h - 1.8f, d / 2 + 0.1f), new Vector3(2.4f, 0.75f, 0.1f), red, collide: false);
                 BoxT(X(w / 2 - 3.5f, f + h - 1.8f, d / 2 + 0.1f), new Vector3(0.75f, 2.4f, 0.1f), red, collide: false);
+            }
+        }
+        // Facade articulation, so buildings read as architecture and not boxes: corner pilasters, a band at every
+        // floor, a moulded cornice on the parapet, pilasters between the window bays on the upper floors, and a
+        // canopy over the entrance of supermarkets and public buildings.
+        if (_visuals)
+        {
+            var band = Trim;
+            foreach (var (cx, cz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+                BoxT(X(cx * (w / 2 - 0.2f), f + (h + 0.9f) / 2, cz * (d / 2 - 0.2f)), new Vector3(0.62f, h + 0.9f, 0.62f), band, collide: false);
+            BoxT(X(0, f + h + 0.95f, 0), new Vector3(w + 0.5f, 0.22f, d + 0.5f), band, collide: false);
+            BoxT(X(0, f + h + 0.05f, d / 2 + 0.06f), new Vector3(w, 0.25f, 0.12f), band, collide: false);
+            for (var y = f + storey - 0.05f; y < f + h - 1.0f; y += storey)
+            {
+                BoxT(X(0, y, d / 2 + 0.05f), new Vector3(w, 0.18f, 0.1f), band, collide: false);
+                BoxT(X(0, y, -d / 2 - 0.05f), new Vector3(w, 0.18f, 0.1f), band, collide: false);
+                BoxT(X(w / 2 + 0.05f, y, 0), new Vector3(0.1f, 0.18f, d), band, collide: false);
+                BoxT(X(-w / 2 - 0.05f, y, 0), new Vector3(0.1f, 0.18f, d), band, collide: false);
+            }
+            if (h > storey + 1)
+            {
+                var bay = 0;
+                for (var lx = -w / 2 + 1.6f + windowEvery / 2; lx < w / 2 - 1.6f; lx += windowEvery, bay++)
+                    if (bay % 2 == 1)
+                        foreach (var zf in new[] { d / 2 + 0.05f, -d / 2 - 0.05f })
+                            BoxT(X(lx, f + storey + (h - storey) / 2, zf), new Vector3(0.35f, h - storey, 0.1f), band, collide: false);
+            }
+            if (theme is "HOSPITAL" or "PREFEITURA")
+            {
+                var cw = 7f;
+                BoxT(X(0, f + 3.0f, d / 2 + 1.6f), new Vector3(cw, 0.22f, 3.2f), Tex("plastered_wall", 2f, new Color(0.9f, 0.9f, 0.88f)), collide: false);
+                foreach (var sx in new[] { -1f, 1f })
+                    BoxT(X(sx * (cw / 2 - 0.4f), f + 1.45f, d / 2 + 2.9f), new Vector3(0.3f, 3.0f, 0.3f), Metal);
             }
         }
         // Parapet.
@@ -1428,6 +1730,7 @@ public class WorldGen
         if (h > 4.2f) BoxT(X(0, f + 3.05f, 0), new Vector3(w - 2 * t, 0.12f, d - 2 * t), Tex("plastered_wall", 2.4f, new Color(0.88f, 0.86f, 0.82f)));
 
         var kind = theme switch { "HOSPITAL" => 1, _ => 0 };
+        _liningHoles = (backHoles, leftHoles, rightHoles);
         Fitout(theme, basis, pos, f, w, d, t, h, door, displayW, signColor ?? new Color(0.3f, 0.3f, 0.3f));
         for (var i = 0; i < loot; i++)
         {
@@ -1438,17 +1741,117 @@ public class WorldGen
         }
     }
 
+    /// <summary>
+    /// Inside finish for a ground floor: painted plaster on the side and back walls with a darker dado (wainscot)
+    /// up to 1.1 m, so the room no longer shows the facade material. Thin visual panels just inside the walls.
+    /// </summary>
+    void InteriorLining(Basis basis, Vector3 pos, float f, float xl, float xr, float zb, float zf, float h, Material paint, Material dado)
+    {
+        if (!_visuals) return;
+        var top = h - 0.02f;
+        // The same openings as the walls, so windows stay windows from the inside.
+        var (back, left, right) = _liningHoles;
+        foreach (var (along, fixedC, from, to, holes) in new[] { (true, zb + 0.012f, xl, xr, back), (false, xl + 0.012f, zb, zf, left), (false, xr - 0.012f, zb, zf, right) })
+        {
+            OpenWall(basis, pos, along, fixedC, from, to, f, 1.1f, 0.02f, holes, dado, collide: false);
+            OpenWall(basis, pos, along, fixedC, from, to, f + 1.1f, top - 1.1f, 0.02f, holes, paint, collide: false);
+        }
+    }
+    (List<Hole> Back, List<Hole> Left, List<Hole> Right) _liningHoles = ([], [], []);
+
+    /// <summary>
+    /// Street front of a police station: a paved forecourt with parking bays (no grass inside the fence), an
+    /// entrance canopy on two columns with a step up to the doors, grilles on the ground-floor windows, granite
+    /// skirting, AC units and lamps on the upper floor, cameras at the corners and the sliding gate pushed open.
+    /// </summary>
+    void PoliceFront(Basis basis, Vector3 pos, float f, float w, float d, float door, float front, Color railPaint)
+    {
+        Transform3D P(float lx, float ly, float lz) => new(basis, pos + basis * new Vector3(lx, f + ly, lz));
+        var yardD = front - d / 2;
+        Block(pos + basis * new Vector3(0, 0, d / 2 + yardD / 2), w + 2f, yardD, basis.GetEuler().Y);
+        var paving = Tex("brushed_concrete", 3f, new Color(0.62f, 0.62f, 0.6f));
+        BoxT(P(0, -0.35f - 0.3f + 0.06f, d / 2 + yardD / 2), new Vector3(w + 2f, 0.6f, yardD), paving);   // 6 cm proud of the ground (flush, it flickered against the terrain)
+        var white = Tex("plastered_wall", 2f, new Color(0.92f, 0.92f, 0.9f));
+        // Canopy (marquise) over the entrance on two round-cornered columns, with a step up under it.
+        BoxT(P(0, 2.78f, d / 2 + 1.3f), new Vector3(door + 4.6f, 0.22f, 2.6f), white, collide: false);
+        foreach (var sx in new[] { -1f, 1f })
+            BoxT(P(sx * (door / 2 + 1.95f), 1.16f, d / 2 + 2.3f), new Vector3(0.32f, 3.02f, 0.32f), white);
+        BoxT(P(0, -0.26f, d / 2 + 0.95f), new Vector3(door + 3.2f, 0.18f, 1.5f), Tex("brushed_concrete", 2f, new Color(0.5f, 0.5f, 0.5f)));
+        if (!_visuals) return;
+        var blue = Flat(new Color(0.08f, 0.18f, 0.45f), 0.4f);
+        var granite = Flat(new Color(0.18f, 0.18f, 0.19f), 0.35f);
+        BoxT(P(0, 2.78f, d / 2 + 2.61f), new Vector3(door + 4.6f, 0.26f, 0.04f), blue, collide: false);
+        foreach (var sx in new[] { -1f, 1f })
+            BoxT(P(sx * (door / 2 + 1.95f), 0.4f, d / 2 + 2.3f), new Vector3(0.36f, 0.8f, 0.36f), granite, collide: false);
+        // Parking bays in the yard.
+        var lines = Flat(new Color(0.9f, 0.9f, 0.86f), 0.7f);
+        for (var i = 0; i <= 3; i++)
+            BoxT(P(-w / 2 + 2f + i * 3.0f, -0.285f, d / 2 + 5.2f), new Vector3(0.1f, 0.012f, 4.6f), lines, collide: false);
+        // Grey granite skirting along the front, under the blue band.
+        BoxT(P(0, -0.05f, d / 2 + 0.035f), new Vector3(w, 0.3f, 0.05f), granite, collide: false);
+        // Ground-floor windows behind bars, AC units and wall lamps upstairs.
+        const float winW = 1.3f;
+        var k = 0;
+        for (var lx = -w / 2 + 1.6f; lx < w / 2 - 1.2f; lx += 3.2f, k++)
+        {
+            if (Mathf.Abs(lx) > door / 2 + winW / 2 + 0.3f)
+                Instance(Fixtures.WindowGrille(winW + 0.16f, 1.56f, railPaint, 0), P(lx, 1.6f, d / 2 + 0.09f), 120);
+            if (k % 3 == 1 && Mathf.Abs(lx) > 3.5f) Instance(Fixtures.AcUnit(), P(lx + 1.15f, 4.2f, d / 2), 140);
+        }
+        foreach (var sx in new[] { -1f, 1f })
+        {
+            // Security cameras on the corners.
+            BoxT(P(sx * (w / 2 - 0.4f), 3.0f, d / 2 + 0.25f), new Vector3(0.12f, 0.12f, 0.32f), Flat(new Color(0.85f, 0.85f, 0.85f), 0.4f), collide: false);
+            BoxT(P(sx * (w / 2 - 0.4f), 3.1f, d / 2 + 0.1f), new Vector3(0.04f, 0.14f, 0.2f), granite, collide: false);
+        }
+        // The sliding gate stands open, pushed along behind the fence.
+        Instance(Fixtures.IronGate(4.0f, 1.9f, railPaint), P(2.3f, -0.35f, front - 0.25f), 200);
+    }
+
+    /// <summary>
+    /// Street front of a barbershop: dark wood pilasters framing the shopfront, a black and white striped awning
+    /// over each window, a lit blade sign sticking out from the wall and lamps over the door.
+    /// </summary>
+    void BarberFront(Basis basis, Vector3 pos, float f, float w, float d, float door, float displayW)
+    {
+        if (!_visuals) return;
+        Transform3D P(float lx, float ly, float lz) => new(basis, pos + basis * new Vector3(lx, f + ly, lz));
+        var woodDark = Tex("brown_planks_05", 1.4f, new Color(0.32f, 0.2f, 0.13f));
+        foreach (var sx in new[] { -1f, 1f })
+            BoxT(P(sx * (w / 2 - 0.35f), 1.45f, d / 2 + 0.05f), new Vector3(0.7f, 3.2f, 0.1f), woodDark, collide: false);
+        BoxT(P(0, -0.08f, d / 2 + 0.05f), new Vector3(w, 0.3f, 0.1f), Flat(new Color(0.08f, 0.08f, 0.08f), 0.4f), collide: false);
+        if (displayW > 1.2f)
+            foreach (var sx in new[] { -1f, 1f })
+                Instance(Fixtures.Awning(displayW + 0.4f, new Color(0.08f, 0.08f, 0.09f), new Color(0.92f, 0.9f, 0.84f)),
+                    P(sx * (door / 2 + 0.55f + displayW / 2), 2.95f, d / 2 + 0.05f), 160);
+        // Blade sign: a board standing out from the wall, lettered both sides.
+        var bx = w / 2 - 0.35f;
+        BoxT(P(bx, 3.35f, d / 2 + 0.75f), new Vector3(0.08f, 0.7f, 1.2f), Flat(new Color(0.1f, 0.1f, 0.1f), 0.5f), collide: false);
+        BoxT(P(bx, 3.35f, d / 2 + 0.12f), new Vector3(0.05f, 0.05f, 0.25f), Flat(new Color(0.3f, 0.3f, 0.3f), 0.4f, 0.6f), collide: false);
+        foreach (var side in new[] { -1f, 1f })
+            _root.AddChild(new Label3D
+            {
+                Text = "BARBEARIA", FontSize = 64, PixelSize = 0.0024f, Modulate = new Color(0.95f, 0.88f, 0.6f), OutlineSize = 0,
+                Shaded = false, DoubleSided = false, VisibilityRangeEnd = 80,
+                Transform = new Transform3D(basis * new Basis(Vector3.Up, side * Mathf.Pi / 2), pos + basis * new Vector3(bx + side * 0.045f, f + 3.35f, d / 2 + 0.75f)),
+            });
+        // Lamps over the door.
+        foreach (var sx in new[] { -1f, 1f })
+            BoxT(P(sx * (door / 2 + 0.25f), 2.75f, d / 2 + 0.12f), new Vector3(0.18f, 0.12f, 0.18f),
+                new StandardMaterial3D { AlbedoColor = new Color(1, 0.9f, 0.7f), EmissionEnabled = true, Emission = new Color(1, 0.85f, 0.6f), EmissionEnergyMultiplier = 1.5f }, collide: false);
+    }
+
     static readonly HashSet<string> ShopThemes = ["FARMÁCIA", "PADARIA", "BAR", "AÇOUGUE", "MERCEARIA", "LANCHONETE", "OFICINA", "PAPELARIA", "BARBEARIA",
         "HOTEL", "BANCO", "LOJA", "CAFÉ", "MERCADO", "ROUPAS", "CONVENIÊNCIA"];
     static bool IsShop(string theme) => ShopThemes.Contains(theme);
 
     Material? _checker, _tiles, _greyTiles;
     /// <summary>Black and white checkerboard floor (barber shop).</summary>
-    Material Checker => _checker ??= TileFloor(new Color(0.92f, 0.92f, 0.9f), new Color(0.08f, 0.08f, 0.09f), checker: true);
+    Material Checker => _checker ??= TileFloor(new Color(0.92f, 0.92f, 0.9f), new Color(0.08f, 0.08f, 0.09f), checker: true, scale: 3.4f);
     Material WhiteTiles => _tiles ??= TileFloor(new Color(0.88f, 0.88f, 0.86f), new Color(0.7f, 0.7f, 0.68f), checker: false);
     Material GreyTiles => _greyTiles ??= TileFloor(new Color(0.55f, 0.56f, 0.57f), new Color(0.4f, 0.4f, 0.42f), checker: false);
 
-    static Material TileFloor(Color a, Color b, bool checker)
+    static Material TileFloor(Color a, Color b, bool checker, float scale = 1.6f)
     {
         const int n = 128;
         var img = Image.CreateEmpty(n, n, false, Image.Format.Rgb8);
@@ -1464,7 +1867,7 @@ public class WorldGen
         return new StandardMaterial3D
         {
             AlbedoTexture = ImageTexture.CreateFromImage(img), Roughness = 0.25f, Uv1Triplanar = true, Uv1WorldTriplanar = true,
-            Uv1Scale = new Vector3(1.6f, 1.6f, 1.6f), TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
+            Uv1Scale = new Vector3(scale, scale, scale), TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
         };
     }
 
@@ -1500,6 +1903,7 @@ public class WorldGen
             case "BARBEARIA":
             {
                 Floor(Checker);
+                BarberFront(basis, pos, f, w, d, door, displayW);
                 var n = Mathf.Clamp((int)((w - 2.6f) / 1.9f), 1, 4);
                 for (var i = 0; i < n; i++)
                 {
@@ -1508,9 +1912,16 @@ public class WorldGen
                     Fx(Fixtures.BarberChair, lx, zb + 1.25f, Mathf.Pi);
                 }
                 Fx(Fixtures.Bench(new Color(0.15f, 0.15f, 0.16f)), xl + 1.1f, zf - 0.6f, Mathf.Pi);
+                // One product shelf each side; the rest of the walls get the barbershop look: dark wood wainscot,
+                // cream paint above, framed posters of haircuts.
                 foreach (var sx in new[] { -1f, 1f })
-                    for (var lz = zb + 1.6f; lz < zf - 2.0f; lz += 2.05f)
-                        Fx(Fixtures.WallShelf(new Color(0.25f, 0.16f, 0.1f), true, (int)(lz * 7 + sx)), sx * (w / 2 - t - 0.25f), lz, -sx * Mathf.Pi / 2);
+                    Fx(Fixtures.WallShelf(new Color(0.25f, 0.16f, 0.1f), true, (int)(sx * 7)), sx * (w / 2 - t - 0.25f), zb + 1.6f, -sx * Mathf.Pi / 2);
+                InteriorLining(basis, pos, f, xl, xr, zb, zf, Mathf.Min(h, 3.0f), Tex("plastered_wall", 2f, new Color(0.9f, 0.86f, 0.76f)), Tex("brown_planks_05", 1.4f, new Color(0.45f, 0.3f, 0.2f)));
+                var arts = new[] { new Color(0.6f, 0.15f, 0.12f), new Color(0.15f, 0.25f, 0.45f), new Color(0.75f, 0.6f, 0.3f) };
+                var ai = 0;
+                foreach (var sx in new[] { -1f, 1f })
+                    for (var lz = zb + 3.4f; lz < zf - 1.5f; lz += 2.2f)
+                        if (_visuals) Instance(Fixtures.WallPicture(0.7f, 0.9f, arts[ai++ % arts.Length]), new Transform3D(basis * new Basis(Vector3.Up, -sx * Mathf.Pi / 2), pos + basis * new Vector3(sx * (w / 2 - t - 0.02f), f + 1.75f, lz)), 60);
                 for (var lx = -w / 4; lx <= w / 4 + 0.01f; lx += w / 2)
                     Fx(Fixtures.Sofa(new Color(0.12f, 0.12f, 0.13f)), lx, (zb + zf) / 2 + 1.2f, Mathf.Pi);
                 Fx(Fixtures.PottedPlant, xr - 0.4f, zf - 0.4f, 0, false);
@@ -1530,7 +1941,10 @@ public class WorldGen
                 for (var lx = -w / 4; lx <= w / 4 + 0.01f; lx += w / 2)
                     if (d > 10) Fx(Fixtures.Gondola(17 + (int)lx), lx, (zb + zf) / 2 + 1.0f, Mathf.Pi / 2);
                 Plants();
-                Front(Fixtures.PharmacyCross, door / 2 + 0.6f, 3.1f, 0.0f);
+                // The green cross hangs beside the name board (or above it on a narrow front), never over the letters.
+                var boardW = Mathf.Min(w - 1, "FARMÁCIA".Length * 0.62f + 1.6f);
+                if (boardW / 2 + 1.1f < w / 2) Front(Fixtures.PharmacyCross, boardW / 2 + 0.6f, 2.95f, 0.0f);
+                else Front(Fixtures.PharmacyCross, 0, 4.2f, 0.0f);
                 break;
             }
             case "MERCADO" or "MERCEARIA" or "CONVENIÊNCIA":
@@ -1646,9 +2060,17 @@ public class WorldGen
             {
                 Floor(GreyTiles);
                 Fx(Fixtures.Counter(4.5f, new Color(0.12f, 0.2f, 0.45f), glassScreen: true), 0, zf - 3.2f, 0);
-                for (var lx = xl + 2.5f; lx < xr - 5f; lx += 3.4f)
-                    for (var lz = zb + 1.8f; lz < zf - 5.5f; lz += 2.8f)
+                // A few clerks' desks behind the counter (not an open-plan office), the waiting seats in front of it.
+                var desks = 0;
+                for (var lx = -4.5f; lx <= 4.6f && desks < 6; lx += 3.0f)
+                    for (var lz = zf - 6.5f; lz > zf - 10.5f && lz > zb + 4.5f; lz -= 3.2f, desks++)
                         Fx(Fixtures.OfficeDesk, lx, lz, Mathf.Pi);
+                foreach (var sx in new[] { -1f, 1f }) Fx(Fixtures.Longarina, sx * 3.2f, zf - 1.3f, Mathf.Pi);
+                InteriorLining(basis, pos, f, xl, xr, zb, zf, Mathf.Min(h, 3.0f), Tex("plastered_wall", 2f, new Color(0.88f, 0.88f, 0.86f)), Tex("plastered_wall", 2f, new Color(0.35f, 0.42f, 0.55f)));
+                if (_visuals)
+                    for (var i = 0; i < 4; i++)
+                        Instance(Fixtures.WallPicture(0.6f, 0.8f, i % 2 == 0 ? new Color(0.92f, 0.9f, 0.84f) : new Color(0.85f, 0.75f, 0.35f)),
+                            new Transform3D(basis * new Basis(Vector3.Up, Mathf.Pi / 2), pos + basis * new Vector3(xl + 0.02f, f + 1.6f, zf - 1.5f - i * 0.9f)), 60);
                 // Holding cell in the back-right corner: bars across, a bunk inside.
                 var cellX = xr - 1.6f;
                 Fx(Fixtures.CellBars, cellX, zb + 3.2f);
@@ -1665,7 +2087,33 @@ public class WorldGen
                     Front(Fixtures.PoliceLamp, door / 2 + 0.6f, 2.3f, 0.0f);
                     Front(Fixtures.PoliceLamp, -door / 2 - 0.6f, 2.3f, 0.0f);
                     foreach (var sx in new[] { -1f, 1f }) Instance(Fixtures.FlagPole, new Transform3D(basis, pos + basis * new Vector3(sx * (w / 2 - 2f), f - 0.35f, d / 2 + 3.5f)), 260);
+                    // POLÍCIA CIVIL plate beside the door.
+                    BoxT(new Transform3D(basis, pos + basis * new Vector3(door / 2 + 1.6f, f + 1.7f, d / 2 + 0.03f)), new Vector3(1.4f, 0.5f, 0.03f), blue, collide: false);
+                    _root.AddChild(new Label3D
+                    {
+                        Text = "POLÍCIA CIVIL", FontSize = 64, PixelSize = 0.0045f, Modulate = new Color(0.97f, 0.97f, 0.94f), OutlineSize = 0, Shaded = true,
+                        Transform = new Transform3D(basis, pos + basis * new Vector3(door / 2 + 1.6f, f + 1.7f, d / 2 + 0.05f)), VisibilityRangeEnd = 60,
+                    });
                 }
+                // Steel fence (gradil) along the front of the lot with an opening for the cars, and the patrol cars parked
+                // in the yard nose-in. Cars and fence are solid.
+                var railPaint = new Color(0.1f, 0.14f, 0.3f);
+                var front = d / 2 + 8.5f;
+                for (var lx = -w / 2 - 1f; lx < w / 2 + 1f - 0.1f; lx += 2f)
+                {
+                    if (Mathf.Abs(lx + 1f) < 3.2f) continue;
+                    if (_visuals) Instance(Fixtures.Railing(railPaint), new Transform3D(basis, pos + basis * new Vector3(lx, f - 0.35f, front)), 200);
+                    BoxT(new Transform3D(basis, pos + basis * new Vector3(lx + 1f, f + 0.6f, front)), new Vector3(2f, 1.9f, 0.1f), null);
+                }
+                for (var i = 0; i < 3; i++)
+                {
+                    var cx = -w / 2 + 3.5f + i * 3.0f;
+                    var carYaw = Mathf.Pi + (i - 1) * 0.04f;
+                    var xf = new Transform3D(basis * new Basis(Vector3.Up, carYaw), pos + basis * new Vector3(cx, f - 0.35f, d / 2 + 5.2f));
+                    if (_visuals) Instance(Fixtures.PoliceCar(i != 1), xf, 260);
+                    BoxT(xf * new Transform3D(Basis.Identity, new Vector3(0, 0.75f, 0)), new Vector3(1.75f, 1.5f, 4.3f), null);
+                }
+                PoliceFront(basis, pos, f, w, d, door, front, railPaint);
                 break;
             }
             case "PREFEITURA" or "BOMBEIROS":
@@ -1756,6 +2204,25 @@ public class WorldGen
     const float TownGrid = 64, Street = 10, Walk = 2.4f;
 
     /// <summary>Half-length of the street at grid line k (streets stay inside the town circle and end at a crossing).</summary>
+    /// <summary>
+    /// Extent of street line k (lo..hi along the street, metres from the town centre). The circle's span, with each end
+    /// pulled in by zero, one or two blocks by a fixed per-town hash (never the main avenues, never near the centre).
+    /// </summary>
+    static (float Lo, float Hi) Span(TownSpec t, int k, bool vertical)
+    {
+        var half = StreetHalf(t, k);
+        if (half <= 0 || k == 0) return (-half, half);
+        float Cut(int end)
+        {
+            var h = (uint)((int)t.X * 73856093 ^ (int)t.Z * 19349663 ^ (k + 50) * 83492791 ^ (vertical ? 2654435761u : 0u) ^ (uint)(end + 7) * 40503u);
+            h ^= h >> 13; h *= 0x5bd1e995; h ^= h >> 15;
+            var pick = h % 8;
+            var blocks = pick < 3 ? 1 : pick == 3 ? 2 : 0;
+            return Mathf.Min(blocks * TownGrid, Mathf.Max(0, half - 2 * TownGrid));
+        }
+        return (-half + Cut(-1), half - Cut(1));
+    }
+
     static float StreetHalf(TownSpec t, int k)
     {
         var span = MathF.Sqrt(MathF.Max(0, (t.R + TownGrid / 2) * (t.R + TownGrid / 2) - k * TownGrid * (k * TownGrid)));
@@ -1785,41 +2252,47 @@ public class WorldGen
         var white = Tex("plastered_wall", 3f, new Color(0.9f, 0.9f, 0.87f));
         var redBrick = Tex("brick_4", 2.4f);
 
-        // Streets.
+        // Streets: line k runs along X at z = k·grid (vertical = false) or along Z at x = k·grid (vertical = true).
+        // Each end stops at its own block, so the edge of town is ragged instead of a symmetric staircase.
         for (var k = -n; k <= n; k++)
-        {
-            var half = StreetHalf(t, k);
-            if (half <= 0) continue;
-            Box(new Vector3(c.X, g - 0.46f, c.Z + k * TownGrid), new Vector3(2 * half + Street, 1, Street), 0, asphalt);
-            Box(new Vector3(c.X + k * TownGrid, g - 0.46f, c.Z), new Vector3(Street, 1, 2 * half + Street), 0, asphalt);
-            Block(new Vector3(c.X, g, c.Z + k * TownGrid), 2 * half + Street, Street, 0);
-            Block(new Vector3(c.X + k * TownGrid, g, c.Z), Street, 2 * half + Street, 0);
-            _streets.Add((new Vector2(c.X - half, c.Z + k * TownGrid), new Vector2(c.X + half, c.Z + k * TownGrid), Street));
-            _streets.Add((new Vector2(c.X + k * TownGrid, c.Z - half), new Vector2(c.X + k * TownGrid, c.Z + half), Street));
-        }
-        // Street lamps along every street, alternating sides, clear of the junctions.
-        for (var k = -n; k <= n; k++)
-        {
-            var half = StreetHalf(t, k);
-            if (half <= 0) continue;
-            var line = k * TownGrid;
-            var alt = 1f;
-            for (var s = -half + 16; s <= half - 16; s += 32)
+            foreach (var vertical in new[] { false, true })
             {
-                alt = -alt;
-                Lamp(new Vector3(c.X + s, g, c.Z + line + alt * (Street / 2 + 0.6f)), alt > 0 ? Mathf.Pi : 0);
-                Lamp(new Vector3(c.X + line + alt * (Street / 2 + 0.6f), g, c.Z + s), alt > 0 ? Mathf.Pi / 2 : -Mathf.Pi / 2);
+                var (lo, hi) = Span(t, k, vertical);
+                if (hi <= lo) continue;
+                var mid = (lo + hi) / 2;
+                var line = k * TownGrid;
+                var at = vertical ? new Vector3(c.X + line, g, c.Z + mid) : new Vector3(c.X + mid, g, c.Z + line);
+                var size = vertical ? new Vector3(Street, 1, hi - lo + Street) : new Vector3(hi - lo + Street, 1, Street);
+                Box(at + Vector3.Down * 0.46f, size, 0, asphalt);
+                Block(at, size.X, size.Z, 0);
+                _streets.Add(vertical
+                    ? (new Vector2(c.X + line, c.Z + lo), new Vector2(c.X + line, c.Z + hi), Street)
+                    : (new Vector2(c.X + lo, c.Z + line), new Vector2(c.X + hi, c.Z + line), Street));
+                // Concrete utility poles down one side of the street (as in any Brazilian town), the street light on an
+                // arm over the road and the power lines strung from pole to pole.
+                var side = (k & 1) == 0 ? 1f : -1f;
+                Vector3? prevPole = null;
+                for (var s = lo + 6; s <= hi - 6; s += 30)
+                {
+                    var p = vertical ? new Vector3(c.X + line + side * (Street / 2 + 0.5f), g, c.Z + s) : new Vector3(c.X + s, g, c.Z + line + side * (Street / 2 + 0.5f));
+                    var toStreet = vertical ? new Vector3(-side, 0, 0) : new Vector3(0, 0, -side);
+                    Pole(p, toStreet, prevPole);
+                    prevPole = p;
+                }
             }
-        }
 
         // Blocks between the streets, nearest to the centre first (the civic buildings take the central ones).
-        bool Covered(int k, float a, float b) => StreetHalf(t, k) >= MathF.Max(MathF.Abs(a), MathF.Abs(b)) - 0.01f;
+        bool Covered(int k, float a, float b, bool vertical)
+        {
+            var (lo, hi) = Span(t, k, vertical);
+            return lo <= MathF.Min(a, b) + 0.01f && hi >= MathF.Max(a, b) - 0.01f;
+        }
         var cells = new List<(int X, int Z, float D)>();
         for (var bx = -n; bx < n; bx++)
         for (var bz = -n; bz < n; bz++)
         {
             float x0 = bx * TownGrid, x1 = x0 + TownGrid, z0 = bz * TownGrid, z1 = z0 + TownGrid;
-            if (!Covered(bz, x0, x1) || !Covered(bz + 1, x0, x1) || !Covered(bx, z0, z1) || !Covered(bx + 1, z0, z1)) continue;
+            if (!Covered(bz, x0, x1, false) || !Covered(bz + 1, x0, x1, false) || !Covered(bx, z0, z1, true) || !Covered(bx + 1, z0, z1, true)) continue;
             cells.Add((bx, bz, new Vector2(x0 + TownGrid / 2, z0 + TownGrid / 2).Length()));
         }
         cells.Sort((a, b) => a.D.CompareTo(b.D));
@@ -1836,7 +2309,12 @@ public class WorldGen
                                                    (inner / 2 - Walk / 2, 0f, Walk, inner - 2 * Walk), (-inner / 2 + Walk / 2, 0f, Walk, inner - 2 * Walk) })
                 Box(center + new Vector3(ox, -0.4f, oz), new Vector3(w, 1.08f, d), 0, walk);
 
-            switch (i)
+            if (i == 0)
+            {
+                Praca(center, inner / 2 - Walk, g);
+                continue;
+            }
+            switch (i - 1)
             {
                 case 0 when t.City:
                     Block(center, 36, 24, 9.6f, 0, white, roofFlat, civic, "Medical,Clothing,Food,Rare", $"Prefeitura de {region}", 6, sign: "PREFEITURA", signColor: new Color(0.15f, 0.2f, 0.35f));
@@ -1894,9 +2372,11 @@ public class WorldGen
                 continue;
             }
 
-            // Residential: three houses facing each of the two streets, fenced lots with a front path and back yards.
-            var picket = Tex("brown_planks_05", 1.2f, new Color(0.86f, 0.84f, 0.78f));
-            var board = Planks;
+            // Residential: three houses facing each of the two streets, walled lots (muros de alvenaria rebocada with an
+            // iron gate) with a front path and back yards, the way Brazilian houses are closed off from the street.
+            var vrw = VisualRng(center + new Vector3(0.21f, 0, 0.73f));
+            var picket = MuroMat(vrw.RandiRange(0, MuroTints.Length - 1));
+            var board = MuroMat(vrw.RandiRange(0, MuroTints.Length - 1));
             foreach (var side in new[] { 1f, -1f })
             {
                 var yaw = side > 0 ? 0f : Mathf.Pi;   // the front door faces the nearer street
@@ -1910,38 +2390,45 @@ public class WorldGen
                     var hw = rng.RandfRange(8.5f, 11f);
                     var hd = rng.RandfRange(7.5f, 9.5f);
                     var hz = side * 12.5f;
-                    House(center + new Vector3(hx, 0, hz), hw, hd, yaw, rng, t.Tier, "Food,Medical,Tool,Clothing,Ammo,Weapon", region, rng.RandiRange(1, 2), rng.Randf() < 0.3f);
+                    House(center + new Vector3(hx, 0, hz), hw, hd, yaw, rng, t.Tier, "Food,Medical,Tool,Clothing,Ammo,Weapon", region, rng.RandiRange(1, 2) + 1, rng.Randf() < 0.3f);
                     // Concrete path from the doorstep to the gate.
                     var from = hz + side * (hd / 2 + 0.8f);
                     Box(center + new Vector3(hx, 0.02f, (from + fenceZ) / 2), new Vector3(1.3f, 0.1f, Mathf.Abs(fenceZ - from)), 0, concrete, collide: false);
-                    // Side fences between neighbours (front yard low, back yard tall).
+                    // Side walls between neighbours (front yard and back yard).
                     if (k < 1)
                     {
                         var fx = hx + 8.1f;
-                        Box(center + new Vector3(fx, 0.45f, side * (lot + hz * side) / 2), new Vector3(0.08f, 0.9f, lot - Mathf.Abs(hz)), 0, picket);
-                        Box(center + new Vector3(fx, 0.8f, side * Mathf.Abs(hz) / 2), new Vector3(0.1f, 1.6f, Mathf.Abs(hz)), 0, board);
+                        Muro(center + new Vector3(fx, 0, side * (lot + hz * side) / 2), new Vector3(0.15f, 1.7f, lot - Mathf.Abs(hz)), picket);
+                        Muro(center + new Vector3(fx, 0, side * Mathf.Abs(hz) / 2), new Vector3(0.15f, 2.1f, Mathf.Abs(hz)), board);
+                    }
+                    // Iron gate standing open into the yard beside the path.
+                    if (_visuals)
+                    {
+                        var gp = GatePaint[vrw.RandiRange(0, GatePaint.Length - 1)];
+                        Instance(Fixtures.IronGate(1.5f, 1.75f, gp), new Transform3D(new Basis(Vector3.Up, side > 0 ? -Mathf.Pi / 2 - 0.25f : Mathf.Pi / 2 - 0.25f), center + new Vector3(hx - 0.78f, 0, fenceZ)), 160);
                     }
                 }
-                // Front picket fence along the sidewalk with a gate gap in front of every house.
+                // Front wall along the sidewalk with a gateway in front of every house; gate posts either side.
                 var x0 = -lot;
                 gaps.Add(lot + 0.8f);
                 foreach (var gx in gaps)
                 {
                     var x1 = gx - 0.8f;
-                    if (x1 - x0 > 0.2f)
-                    {
-                        Box(center + new Vector3((x0 + x1) / 2, 0.45f, fenceZ), new Vector3(x1 - x0, 0.9f, 0.08f), 0, picket);
-                        Box(center + new Vector3((x0 + x1) / 2, 0.86f, fenceZ), new Vector3(x1 - x0, 0.08f, 0.14f), 0, picket, collide: false);
-                    }
+                    if (x1 - x0 > 0.2f) Muro(center + new Vector3((x0 + x1) / 2, 0, fenceZ), new Vector3(x1 - x0, 1.7f, 0.15f), picket);
+                    if (gx < lot && _visuals)
+                        foreach (var px in new[] { gx - 0.86f, gx + 0.86f })
+                            Box(center + new Vector3(px, 1.0f, fenceZ), new Vector3(0.3f, 2.0f, 0.3f), 0, picket, collide: false);
                     x0 = gx + 0.8f;
                 }
-                // Outer side fences of the corner lots.
+                // Outer side walls of the corner lots.
                 foreach (var ex in new[] { -lot, lot })
-                    Box(center + new Vector3(ex, 0.45f, side * lot / 2), new Vector3(0.08f, 0.9f, lot), 0, picket);
+                    Muro(center + new Vector3(ex, 0, side * lot / 2), new Vector3(0.15f, 1.7f, lot), picket);
             }
-            // Tall board fence between the back yards.
-            Box(center + new Vector3(0, 0.8f, 0), new Vector3(2 * lot, 1.6f, 0.1f), 0, board);
+            // Tall wall between the back yards.
+            Muro(center, new Vector3(2 * lot, 2.2f, 0.15f), board);
         }
+
+        Outskirts(t, rng, cells, g);
 
         // Road paint: dashed centre lines and zebra crossings at every junction.
         if (_visuals)
@@ -1950,29 +2437,35 @@ public class WorldGen
             var y = g + 0.048f;
             for (var k = -n; k <= n; k++)
             {
-                var half = StreetHalf(t, k);
-                if (half <= 0) continue;
                 var line = k * TownGrid;
-                for (var s = -half; s < half; s += 9)
+                var (hlo, hhi) = Span(t, k, false);
+                var (vlo, vhi) = Span(t, k, true);
+                for (var s = hlo; s < hhi; s += 9)
                 {
                     var mid = s + 1.5f;
                     if (Mathf.Abs(mid - Mathf.Round(mid / TownGrid) * TownGrid) < 9) continue;
                     _batch.Box(paint, new Transform3D(Basis.Identity, new Vector3(c.X + mid, y, c.Z + line)), new Vector3(3, 0.012f, 0.14f));
+                }
+                for (var s = vlo; s < vhi; s += 9)
+                {
+                    var mid = s + 1.5f;
+                    if (Mathf.Abs(mid - Mathf.Round(mid / TownGrid) * TownGrid) < 9) continue;
                     _batch.Box(paint, new Transform3D(Basis.Identity, new Vector3(c.X + line, y, c.Z + mid)), new Vector3(0.14f, 0.012f, 3));
                 }
+                // Zebra crossings where horizontal street k meets vertical street j.
                 for (var j = -n; j <= n; j++)
                 {
                     var at = j * TownGrid;
-                    if (Mathf.Abs(at) > half || StreetHalf(t, j) < Mathf.Abs(line)) continue;   // not a junction
+                    var (jlo, jhi) = Span(t, j, true);
+                    if (hhi <= hlo || at < hlo || at > hhi || line < jlo || line > jhi) continue;   // not a junction
                     foreach (var off in new[] { -7.2f, 7.2f })
-                    {
-                        if (Mathf.Abs(at + off) > half) continue;
                         for (var st = -4f; st <= 4.01f; st += 1.6f)
                         {
-                            _batch.Box(paint, new Transform3D(Basis.Identity, new Vector3(c.X + at + off, y, c.Z + line + st)), new Vector3(2.6f, 0.012f, 0.55f));
-                            _batch.Box(paint, new Transform3D(Basis.Identity, new Vector3(c.X + line + st, y, c.Z + at + off)), new Vector3(0.55f, 0.012f, 2.6f));
+                            if (at + off >= hlo && at + off <= hhi)
+                                _batch.Box(paint, new Transform3D(Basis.Identity, new Vector3(c.X + at + off, y, c.Z + line + st)), new Vector3(2.6f, 0.012f, 0.55f));
+                            if (line + off >= jlo && line + off <= jhi)
+                                _batch.Box(paint, new Transform3D(Basis.Identity, new Vector3(c.X + at + st, y, c.Z + line + off)), new Vector3(0.55f, 0.012f, 2.6f));
                         }
-                    }
                 }
             }
         }
@@ -1988,27 +2481,354 @@ public class WorldGen
         new Color(0.3f, 0.3f, 0.32f), new Color(0.4f, 0.15f, 0.4f),
     }[rng.RandiRange(0, 5)];
 
-    /// <summary>Town church: nave with a pitched roof and a bell tower on the square.</summary>
+    /// <summary>
+    /// Portuguese pavement (calçada portuguesa): small black and white stones laid in the wave pattern of Brazilian
+    /// squares and seafronts, each stone a slightly different shade, dark joints between them.
+    /// </summary>
+    /// <summary>Mown lawn: fine speckled greens with soft patches, no visible tile pattern.</summary>
+    static Material Lawn => _lawn ??= MakeLawn();
+    static Material? _lawn;
+    static Material MakeLawn()
+    {
+        const int n = 256;
+        var img = Image.CreateEmpty(n, n, false, Image.Format.Rgb8);
+        var noise = new FastNoiseLite { Seed = 5, Frequency = 0.03f };
+        var rng = new Godot.RandomNumberGenerator { Seed = 31 };
+        for (var y = 0; y < n; y++)
+            for (var x = 0; x < n; x++)
+            {
+                // Seamless: sample the noise on a torus.
+                var a = x / (float)n * Mathf.Tau; var b = y / (float)n * Mathf.Tau;
+                var patch = noise.GetNoise3D(Mathf.Cos(a) * 40, Mathf.Sin(a) * 40, Mathf.Cos(b) * 40 + Mathf.Sin(b) * 13);
+                var c = new Color(0.2f, 0.32f, 0.1f).Lerp(new Color(0.32f, 0.4f, 0.14f), 0.5f + patch * 0.6f);
+                c = c.Darkened(rng.RandfRange(0, 0.25f)).Lightened(rng.Randf() < 0.08f ? 0.15f : 0);
+                img.SetPixel(x, y, c);
+            }
+        img.GenerateMipmaps();
+        return new StandardMaterial3D
+        {
+            AlbedoTexture = ImageTexture.CreateFromImage(img), Roughness = 0.95f, Uv1Triplanar = true, Uv1WorldTriplanar = true,
+            Uv1Scale = new Vector3(0.3f, 0.3f, 0.3f), TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
+        };
+    }
+
+    static Material PedraPortuguesa => _pedra ??= MakePedra();
+    static Material? _pedra;
+    static Material MakePedra()
+    {
+        const int n = 512;
+        var img = Image.CreateEmpty(n, n, false, Image.Format.Rgb8);
+        var rng = new Godot.RandomNumberGenerator { Seed = 77 };
+        var shade = new float[(n / 8) * (n / 8)];
+        for (var i = 0; i < shade.Length; i++) shade[i] = rng.RandfRange(-0.07f, 0.07f);
+        for (var y = 0; y < n; y++)
+            for (var x = 0; x < n; x++)
+            {
+                // Waves: bands that swing side to side (two waves across the tile, so it repeats seamlessly).
+                var u = x / (float)n;
+                var v = y / (float)n;
+                var wave = Mathf.PosMod(v * 2 + 0.13f * Mathf.Sin(u * Mathf.Tau * 2), 1f);
+                var black = wave < 0.42f;
+                var cell = (y / 8) * (n / 8) + x / 8;
+                var joint = (x + (y / 8) * 3) % 8 == 0 || y % 8 == 0;
+                var baseC = black ? new Color(0.13f, 0.13f, 0.14f) : new Color(0.66f, 0.64f, 0.6f);
+                var c = baseC.Lightened(Mathf.Max(0, shade[cell])).Darkened(Mathf.Max(0, -shade[cell]));
+                if (joint) c = c.Darkened(0.45f);
+                img.SetPixel(x, y, c);
+            }
+        img.GenerateMipmaps();
+        return new StandardMaterial3D
+        {
+            AlbedoTexture = ImageTexture.CreateFromImage(img), Roughness = 0.75f, Uv1Triplanar = true, Uv1WorldTriplanar = true,
+            Uv1Scale = new Vector3(0.18f, 0.18f, 0.18f), TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
+        };
+    }
+
+    /// <summary>
+    /// Praça in the middle of town, the way Brazilian squares look: Portuguese wave pavement, four raised garden beds
+    /// of lawn with clipped shrubs along the kerb, royal palms, the fountain in the middle, wooden benches facing the
+    /// paths, lamp posts, bins, a newsstand (banca de jornal) on one corner and a bandstand (coreto).
+    /// </summary>
+    void Praca(Vector3 center, float half, float g)
+    {
+        _parks.Add((new Vector2(center.X, center.Z), half));
+        Sights.Add(("praca", center with { Y = g }, Vector3.Back));
+        Block(center, 2 * half, 2 * half, 0);   // no wild grass on the pavement
+        var curb = Tex("brushed_concrete", 2f, new Color(0.74f, 0.73f, 0.7f));
+        var lawn = Lawn;
+        Box(center + new Vector3(0, g - center.Y - 0.44f + 0.03f, 0), new Vector3(2 * half, 1, 2 * half), 0, PedraPortuguesa);
+        var bed = half - 5.5f;
+        var vr = VisualRng(center + new Vector3(0.5f, 0, 0.9f));
+        var shrubs = _visuals ? AssetLib.Meshes(P("shrub_04")) : [];
+        var bin = _visuals ? AssetLib.Model(P("metal_trash_can"), "rust") : null;
+        foreach (var (sx, sz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+        {
+            var bc = center + new Vector3(sx * (bed / 2 + 3f), 0, sz * (bed / 2 + 3f));
+            Box(bc + new Vector3(0, 0.2f, 0), new Vector3(bed, 0.4f, bed), 0, curb);
+            Box(bc + new Vector3(0, 0.41f, 0), new Vector3(bed - 0.3f, 0.02f, bed - 0.3f), 0, lawn, collide: false);
+            // Two palms per bed, set on the diagonal; their trunks are solid.
+            foreach (var t in new[] { -0.22f, 0.22f })
+            {
+                var at = bc + new Vector3(t * bed * sx, 0.4f, -t * bed * sz);
+                if (t < 0) { BroadTree(at, vr.Randf() * Mathf.Tau, 2.1f + vr.Randf() * 0.4f, collide: false); Collider(SharedCylinder(0.45f, 5), new Transform3D(Basis.Identity, at + Vector3.Up * 2.5f)); continue; }
+                if (_visuals) Instance(Fixtures.Palm((int)(at.X * 7 + at.Z * 3)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau), at), 600);
+                Collider(SharedCylinder(0.35f, 6), new Transform3D(Basis.Identity, at + Vector3.Up * 3));
+            }
+            if (!_visuals) continue;
+            // Clipped shrubs along the kerb of the bed, with a gap facing the fountain.
+            if (shrubs.Count > 0)
+                for (var e = -bed / 2 + 0.8f; e <= bed / 2 - 0.8f; e += 1.6f)
+                    foreach (var (ex, ez) in new[] { (e, bed / 2 - 0.6f), (e, -bed / 2 + 0.6f), (bed / 2 - 0.6f, e), (-bed / 2 + 0.6f, e) })
+                    {
+                        var p = bc + new Vector3(ex, 0.42f, ez);
+                        if ((p - center).Length() < 8.5f) continue;
+                        Instance(shrubs[0], new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau).Scaled(Vector3.One * vr.RandfRange(0.55f, 0.75f)), p), 160);
+                    }
+            // Benches with their backs to the bed, facing the paths; a bin by each.
+            Instance(Fixtures.Bench(new Color(0.42f, 0.27f, 0.15f)), new Transform3D(new Basis(Vector3.Up, sx > 0 ? -Mathf.Pi / 2 : Mathf.Pi / 2), bc + new Vector3(-sx * (bed / 2 + 0.7f), 0, 0)), 90);
+            Instance(Fixtures.Bench(new Color(0.42f, 0.27f, 0.15f)), new Transform3D(new Basis(Vector3.Up, sz > 0 ? Mathf.Pi : 0), bc + new Vector3(0, 0, -sz * (bed / 2 + 0.7f))), 90);
+            if (bin is not null) Instance(bin, new Transform3D(Basis.Identity, bc + new Vector3(-sx * (bed / 2 + 0.7f), 0, 1.6f)), 80);
+        }
+        // Fountain in the middle.
+        if (_visuals) Instance(Fixtures.Fountain, new Transform3D(Basis.Identity, center + Vector3.Up * 0.03f), 220);
+        Collider(new CylinderShape3D { Radius = 2.6f, Height = 0.7f }, new Transform3D(Basis.Identity, center + Vector3.Up * 0.35f));
+        Collider(new CylinderShape3D { Radius = 0.45f, Height = 2.4f }, new Transform3D(Basis.Identity, center + Vector3.Up * 1.2f));
+        // Lamp posts along the paths, out by the corners of the beds.
+        foreach (var (lx, lz) in new[] { (-6f, -6f), (6f, 6f), (6f, -6f), (-6f, 6f), (-half + 1.2f, 0f), (half - 1.2f, 0f), (0f, -half + 1.2f), (0f, half - 1.2f) })
+            Lamp(center + new Vector3(lx, 0, lz), Mathf.Atan2(lx, lz));
+        // Newsstand on one corner: a green steel kiosk with its shutters up and magazines on show.
+        var k0 = center + new Vector3(half - 2.2f, 0, -half + 2.2f);
+        var green = Flat(new Color(0.14f, 0.32f, 0.2f), 0.5f, 0.3f);
+        Box(k0 + Vector3.Up * 1.25f, new Vector3(2.6f, 2.5f, 2.0f), 0, green);
+        Box(k0 + new Vector3(0, 2.6f, 0.2f), new Vector3(3.0f, 0.12f, 2.6f), 0, green, collide: false);
+        if (_visuals)
+        {
+            Box(k0 + new Vector3(0, 1.2f, 1.02f), new Vector3(2.2f, 1.3f, 0.04f), 0, Flat(new Color(0.75f, 0.55f, 0.35f)), collide: false);
+            for (var i = 0; i < 6; i++)
+                Box(k0 + new Vector3(-0.85f + i * 0.34f, 1.25f + (i % 2) * 0.35f, 1.05f), new Vector3(0.26f, 0.32f, 0.02f), 0, Flat(ShopPalette[i % ShopPalette.Length], 0.6f), collide: false);
+            Sign(new Transform3D(Basis.Identity, k0 + new Vector3(0, 2.85f, 1.32f)), "BANCA", new Color(0.12f, 0.12f, 0.12f), 1.8f);
+        }
+        // Bandstand (coreto) on the opposite corner: an octagonal platform on a few steps, slim columns and a roof.
+        var c0 = center + new Vector3(-half + 4.2f, 0, half - 4.2f);
+        Collider(SharedCylinder(3.2f, 0.9f), new Transform3D(Basis.Identity, c0 + Vector3.Up * 0.45f));
+        if (_visuals) Instance(Fixtures.Coreto, new Transform3D(Basis.Identity, c0), 260);
+        _footprints.Add((center, 2.6f, 2.6f, Mathf.Pi / 4));
+    }
+    static readonly Color[] ShopPalette = [new(0.8f, 0.2f, 0.15f), new(0.2f, 0.4f, 0.75f), new(0.95f, 0.8f, 0.2f), new(0.25f, 0.6f, 0.3f), new(0.85f, 0.85f, 0.85f)];
+
+    /// <summary>
+    /// The edge of town does not end on a straight street: houses spread out past the grid in an uneven band, turned
+    /// to face the town or the nearest road, thinning out with distance — so towns read as towns, not squares.
+    /// </summary>
+    void Outskirts(TownSpec t, Godot.RandomNumberGenerator rng, List<(int X, int Z, float D)> cells, float g)
+    {
+        var c = new Vector2(t.X, t.Z);
+        var inCell = new HashSet<(int, int)>(cells.Select(cl => (cl.X, cl.Z)));
+        var myStreets = _streets.Where(st => st.A.DistanceTo(c) < t.R + TownGrid * 2 && st.B.DistanceTo(c) < t.R + TownGrid * 2).ToList();
+        float StreetDist(Vector2 p, out Vector2 at)
+        {
+            var best = 999f;
+            at = p;
+            foreach (var st in myStreets)
+            {
+                var d = SegmentDistance(p, st.A, st.B, out var q);
+                if (d < best) { best = d; at = q; }
+            }
+            return best;
+        }
+        // Roads leaving town: houses string out along them (ribbon development), thinning with distance.
+        var exits = new List<(Vector2 From, Vector2 Dir, float Width)>();
+        foreach (var (ra, rb, width) in _roads)
+        {
+            if (ra.DistanceTo(c) < t.R + TownGrid) exits.Add((ra, (rb - ra).Normalized(), width));
+            else if (rb.DistanceTo(c) < t.R + TownGrid) exits.Add((rb, (ra - rb).Normalized(), width));
+        }
+        var dirt = new StandardMaterial3D { AlbedoColor = new Color(0.45f, 0.38f, 0.3f), Roughness = 1f };
+        var placed = new List<Vector2>();
+        var flatR = (t.R + TownGrid / 2 + Street + 4) / 0.9f;
+        var count = (int)(t.R * (t.City ? 0.75f : 0.5f));
+        // Each town sprawls more on some sides than others.
+        var lobe = rng.RandfRange(0, Mathf.Tau);
+        for (var tries = 0; tries < count * 14 && placed.Count < count; tries++)
+        {
+            Vector2 p;
+            float yaw;
+            var ribbon = exits.Count > 0 && rng.Randf() < 0.45f;
+            if (ribbon)
+            {
+                var (from, dir, width) = exits[rng.RandiRange(0, exits.Count - 1)];
+                var along = (flatR - t.R * 0.6f) + Mathf.Pow(rng.Randf(), 1.4f) * 170f;
+                var side = rng.Randf() < 0.5f ? -1f : 1f;
+                var perp = new Vector2(-dir.Y, dir.X) * side;
+                p = from + dir * along + perp * (width / 2 + rng.RandfRange(9f, 13f));
+                var face = -perp;
+                yaw = Mathf.Atan2(face.X, face.Y);
+            }
+            else
+            {
+                var a = rng.RandfRange(0, Mathf.Tau);
+                var reach = (flatR - t.R * 0.7f + 10) * (0.7f + 0.6f * Mathf.Max(0, Mathf.Cos(a - lobe)));
+                var r = t.R * 0.7f + Mathf.Pow(rng.Randf(), 1.5f) * reach;
+                p = c + new Vector2(Mathf.Sin(a), Mathf.Cos(a)) * r;
+                var l0 = p - c;
+                yaw = Mathf.Atan2(-l0.X, -l0.Y);
+            }
+            var l = p - c;
+            if (inCell.Contains(((int)Mathf.Floor(l.X / TownGrid), (int)Mathf.Floor(l.Y / TownGrid)))) continue;
+            var sd = StreetDist(p, out var streetAt);
+            var rd = RoadDistance(p.X, p.Y);
+            if (sd < Street / 2 + 7 || rd < 9.5f) continue;
+            if (placed.Any(q => q.DistanceSquaredTo(p) < 14 * 14)) continue;
+            if (!ribbon && sd < 40)
+            {
+                var to = streetAt - p;
+                yaw = Mathf.Atan2(to.X, to.Y);   // facing the street its lane runs to
+            }
+            yaw += rng.RandfRange(-0.2f, 0.2f);
+            var w = rng.RandfRange(7.5f, 10.5f);
+            var d = rng.RandfRange(7f, 9f);
+            var basis = new Basis(Vector3.Up, yaw);
+            float hi = float.MinValue, lo = float.MaxValue;
+            foreach (var (cx, cz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+            {
+                var q = new Vector3(p.X, 0, p.Y) + basis * new Vector3(cx * w / 2, 0, cz * d / 2);
+                var hh = Height(q.X, q.Z);
+                hi = Mathf.Max(hi, hh);
+                lo = Mathf.Min(lo, hh);
+            }
+            if (hi - lo > 1.2f || lo < WaterLevel + 0.5f || !GroundFree(p.X, p.Y)) continue;
+            placed.Add(p);
+            House(new Vector3(p.X, hi, p.Y), w, d, yaw, rng, Math.Max(1, t.Tier - 1), "Food,Medical,Tool,Clothing,Ammo,Weapon", t.Name, rng.RandiRange(1, 2) + 1, rng.Randf() < 0.2f);
+            // A dirt lane from the front door to the nearest street (houses on the roads use the road itself).
+            if (!ribbon && sd < 40)
+            {
+                var front = p + new Vector2(Mathf.Sin(yaw), Mathf.Cos(yaw)) * (d / 2 + 0.8f);
+                var len = front.DistanceTo(streetAt) - Street / 2 + 0.5f;
+                if (len > 1)
+                {
+                    var dirV = (streetAt - front).Normalized();
+                    var mid = front + dirV * len / 2;
+                    Box(new Vector3(mid.X, Height(mid.X, mid.Y) + 0.03f, mid.Y), new Vector3(2.6f, 0.06f, len), Mathf.Atan2(dirV.X, dirV.Y), dirt, collide: false);
+                    _streets.Add((front, front + dirV * len, 3.5f));
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Colonial-style parish church (igreja matriz) as found on Brazilian town squares: a whitewashed nave with ochre
+    /// pilasters and cornices, a raised front (frontão) with a curved pediment and a cross, twin bell towers with
+    /// arched belfry openings and pyramid caps, a tall arched wooden door up a flight of steps, tall narrow windows
+    /// down the sides and a clay-tiled pitched roof. Pews and an altar inside.
+    /// </summary>
     void Church(Vector3 center, Godot.RandomNumberGenerator rng, Material wall, Material roofFlat, string region)
     {
-        Block(center + new Vector3(0, 0, -3), 16, 28, 8f, 0, wall, roofFlat, 2, "Food,Medical,Clothing", $"Igreja de {region}", 4, fit: "IGREJA");
-        var top = 0.35f + 8f;   // relative to center (center.Y is the ground)
-        var roof = Tex("grey_roof_tiles", 2.2f);
-        // Pitched roof over the nave (ridge along Z), gable triangles front and back.
-        const float pitch = 0.55f, halfW = 8.6f;
+        var white = Tex("plastered_wall", 3f, new Color(0.95f, 0.94f, 0.9f));
+        var ochre = Tex("plastered_wall", 2f, new Color(0.86f, 0.66f, 0.28f));
+        var tiles = Tex("clay_roof_tiles", 2.2f);
+        var dark = Flat(new Color(0.08f, 0.08f, 0.09f), 0.9f);
+        var wood = Tex("brown_planks_05", 1.2f, new Color(0.55f, 0.36f, 0.22f));
+        const float w = 14, d = 26, h = 9, t = 0.4f, door = 2.6f, doorH = 4.6f, f = 0.35f;
+        var pos = center + new Vector3(0, 0, -2);
+        var basis = Basis.Identity;
+        Vector3 W(float lx, float ly, float lz) => pos + new Vector3(lx, ly, lz);
+        Transform3D X(float lx, float ly, float lz) => new(Basis.Identity, W(lx, ly, lz));
+        Block(pos, w + 12, d + 3, 0);
+        _footprints.Add((pos, w / 2 + 4.5f, d / 2, 0));
+        Sights.Add(("igreja", W(0, 0, d / 2), Vector3.Back));
+        BoxT(X(0, 0.1f, 0), new Vector3(w + 9.4f, 0.5f, d + 0.4f), Plinth);
+        Foundation(pos, basis, w + 9.4f, d + 0.4f, -0.15f, d / 2 + 0.2f, door + 1.5f, f);
+
+        // Walls: the arched doorway in front, tall windows down both sides (glass you can see through), solid back.
+        var front = new List<Hole> { new(0, door, f, f + doorH, true) };
+        var left = new List<Hole>();
+        var right = new List<Hole>();
+        for (var lz = -d / 2 + 3f; lz < d / 2 - 2.5f; lz += 3.6f)
+        {
+            left.Add(new Hole(lz, 1.1f, f + 2.6f, f + 6.2f));
+            right.Add(new Hole(lz, 1.1f, f + 2.6f, f + 6.2f));
+            WindowFill(basis, pos, false, -w / 2 + t / 2, lz, 1.1f, f + 2.6f, f + 6.2f, t, -1, Glass);
+            WindowFill(basis, pos, false, w / 2 - t / 2, lz, 1.1f, f + 2.6f, f + 6.2f, t, 1, Glass);
+        }
+        // Choir window over the door.
+        front.Add(new Hole(0, 1.4f, f + 5.6f, f + 7.6f));
+        WindowFill(basis, pos, true, d / 2 - t / 2, 0, 1.4f, f + 5.6f, f + 7.6f, t, 1, Glass);
+        OpenWall(basis, pos, true, d / 2 - t / 2, -w / 2, w / 2, f, h, t, front, white);
+        OpenWall(basis, pos, true, -d / 2 + t / 2, -w / 2, w / 2, f, h, t, [], white);
+        OpenWall(basis, pos, false, -w / 2 + t / 2, -d / 2 + t, d / 2 - t, f, h, t, left, white);
+        OpenWall(basis, pos, false, w / 2 - t / 2, -d / 2 + t, d / 2 - t, f, h, t, right, white);
+        AddDoor(X(-door / 2, f, d / 2 - t / 2), door / 2, doorH, -1);
+        AddDoor(new Transform3D(new Basis(Vector3.Up, Mathf.Pi), W(door / 2, f, d / 2 - t / 2)), door / 2, doorH, 1);
+        BoxT(X(0, f + h + 0.05f, 0), new Vector3(w, 0.12f, d), white, collide: false);   // ceiling
+
+        // Clay-tiled roof with eaves over the side walls.
+        const float pitch = 0.5f;
+        var halfW = w / 2 + 0.6f;
         var slope = halfW / Mathf.Cos(pitch);
         var rise = halfW * Mathf.Tan(pitch);
+        var top = f + h;
         foreach (var dir in new[] { 1f, -1f })
-            BoxT(new Transform3D(new Basis(Vector3.Back, -dir * pitch), center + new Vector3(dir * halfW / 2, top + rise - halfW / 2 * Mathf.Tan(pitch) + 0.1f, -3)),
-                new Vector3(slope, 0.2f, 29.2f), roof);
+            BoxT(new Transform3D(new Basis(Vector3.Back, -dir * pitch), W(dir * halfW / 2, top + rise / 2 + 0.12f, -0.3f)), new Vector3(slope, 0.18f, d + 0.6f), tiles);
         if (_visuals)
-            foreach (var z in new[] { -3 - 14f, -3 + 14f })
-                _batch.Triangle(wall, center + new Vector3(-8, top, z), center + new Vector3(8, top, z), center + new Vector3(0, top + rise, z));
-        var tower = center + new Vector3(0, 0, 13.5f);
-        Box(tower + Vector3.Up * 9, new Vector3(5, 18, 5), 0, wall);
-        Box(tower + Vector3.Up * 19.5f, new Vector3(5.6f, 3, 5.6f), 0, roof);
-        Box(tower + new Vector3(0, 22.5f, 0), new Vector3(0.3f, 3, 0.3f), 0, roofFlat, collide: false);
-        Box(tower + new Vector3(0, 23.2f, 0), new Vector3(1.4f, 0.3f, 0.3f), 0, roofFlat, collide: false);
+            _batch.Triangle(white, W(-w / 2, top, -d / 2), W(w / 2, top, -d / 2), W(0, top + (w / 2) * Mathf.Tan(pitch), -d / 2));
+
+        // Frontão: the facade rises above the roof and ends in a pediment with a cross on top.
+        var fz = d / 2 + 0.05f;
+        BoxT(X(0, top + 1.6f, fz - 0.25f), new Vector3(w, 3.2f, 0.5f), white);
+        if (_visuals)
+        {
+            _batch.Triangle(white, W(-w / 2 + 1.2f, top + 3.2f, fz), W(w / 2 - 1.2f, top + 3.2f, fz), W(0, top + 5.4f, fz));
+            _batch.Triangle(white, W(w / 2 - 1.2f, top + 3.2f, fz - 0.5f), W(-w / 2 + 1.2f, top + 3.2f, fz - 0.5f), W(0, top + 5.4f, fz - 0.5f));
+            // Ochre trim: corner and door pilasters, the cornice at the eaves, the frame round the door and the
+            // pediment edges, the base band.
+            foreach (var px in new[] { -w / 2 + 0.3f, w / 2 - 0.3f, -door / 2 - 0.9f, door / 2 + 0.9f })
+                BoxT(X(px, f + (h + 3.2f) / 2, fz + 0.08f), new Vector3(0.6f, h + 3.2f, 0.16f), ochre, collide: false);
+            BoxT(X(0, top + 0.1f, fz + 0.12f), new Vector3(w + 0.4f, 0.35f, 0.24f), ochre, collide: false);
+            BoxT(X(0, top + 3.3f, fz + 0.1f), new Vector3(w - 2.2f, 0.25f, 0.2f), ochre, collide: false);
+            BoxT(X(0, f + 0.4f, fz + 0.06f), new Vector3(w, 0.8f, 0.12f), ochre, collide: false);
+            BoxT(X(0, f + doorH + 0.35f, fz + 0.1f), new Vector3(door + 0.8f, 0.7f, 0.2f), ochre, collide: false);   // arch over the door
+            foreach (var sx in new[] { -1f, 1f })
+                BoxT(X(sx * (door / 2 + 0.2f), f + doorH / 2, fz + 0.1f), new Vector3(0.4f, doorH, 0.2f), ochre, collide: false);
+            foreach (var sz in new[] { -1f, 1f })
+                foreach (var sx in new[] { -1f, 1f })
+                    BoxT(X(sx * (w / 2 + 0.05f), f + h / 2, sz * (d / 2 - 0.3f)), new Vector3(0.2f, h, 0.6f), ochre, collide: false);
+            // Cross on the pediment.
+            BoxT(X(0, top + 6.3f, fz - 0.25f), new Vector3(0.18f, 1.8f, 0.18f), ochre, collide: false);
+            BoxT(X(0, top + 6.6f, fz - 0.25f), new Vector3(1.0f, 0.18f, 0.18f), ochre, collide: false);
+            // Frames round the side windows.
+            for (var lz = -d / 2 + 3f; lz < d / 2 - 2.5f; lz += 3.6f)
+                foreach (var sx in new[] { -1f, 1f })
+                    BoxT(X(sx * (w / 2 + 0.04f), f + 6.45f, lz), new Vector3(0.12f, 0.5f, 1.6f), ochre, collide: false);
+        }
+
+        // Twin bell towers flanking the facade, flush with it.
+        foreach (var sx in new[] { -1f, 1f })
+        {
+            var tc = W(sx * (w / 2 + 2.2f), 0, d / 2 - 2.2f);
+            const float tw = 4.4f, th = 17f;
+            Box(tc + Vector3.Up * (f + th / 2), new Vector3(tw, th, tw), 0, white);
+            if (!_visuals) continue;
+            BoxT(new Transform3D(Basis.Identity, tc + Vector3.Up * (f + 0.4f)), new Vector3(tw + 0.1f, 0.8f, tw + 0.1f), ochre, collide: false);
+            foreach (var y in new[] { f + h, f + th - 0.1f })
+                BoxT(new Transform3D(Basis.Identity, tc + Vector3.Up * y), new Vector3(tw + 0.4f, 0.3f, tw + 0.4f), ochre, collide: false);
+            foreach (var (cx, cz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+                BoxT(new Transform3D(Basis.Identity, tc + new Vector3(cx * (tw / 2 - 0.2f), f + th / 2, cz * (tw / 2 - 0.2f))), new Vector3(0.5f, th, 0.5f), ochre, collide: false);
+            // Belfry openings on all four sides (dark, with the bell showing in front).
+            foreach (var (ox, oz, ry) in new[] { (0f, tw / 2, 0f), (0f, -tw / 2, 0f), (tw / 2, 0f, Mathf.Pi / 2), (-tw / 2, 0f, Mathf.Pi / 2) })
+            {
+                BoxT(new Transform3D(new Basis(Vector3.Up, ry), tc + new Vector3(ox, f + th - 3.4f, oz)), new Vector3(1.5f, 2.6f, 0.06f), dark, collide: false);
+                BoxT(new Transform3D(new Basis(Vector3.Up, ry), tc + new Vector3(ox * 1.01f, f + th - 2.0f, oz * 1.01f)), new Vector3(1.9f, 0.3f, 0.1f), ochre, collide: false);
+            }
+            BoxT(new Transform3D(Basis.Identity, tc + Vector3.Up * (f + th - 3.6f)), new Vector3(1.0f, 1.1f, 1.0f), Flat(new Color(0.55f, 0.42f, 0.2f), 0.35f, 0.8f), collide: false);
+            // Pyramid cap and a small cross.
+            Instance(Fixtures.Pyramid(tw + 0.2f, 3.2f, new Color(0.25f, 0.42f, 0.45f)), new Transform3D(Basis.Identity, tc + Vector3.Up * (f + th + 0.05f)), 600);
+            BoxT(new Transform3D(Basis.Identity, tc + Vector3.Up * (f + th + 3.8f)), new Vector3(0.1f, 1.2f, 0.1f), Metal, collide: false);
+            BoxT(new Transform3D(Basis.Identity, tc + Vector3.Up * (f + th + 4.0f)), new Vector3(0.6f, 0.1f, 0.1f), Metal, collide: false);
+        }
+
+        _liningHoles = ([], left, right);
+        Fitout("IGREJA", basis, pos, f, w, d, t, h, door, 0, new Color(0.6f, 0.5f, 0.3f));
+        for (var i = 0; i < 4; i++) AddLoot(W(i % 2 == 0 ? -4.5f : 4.5f, f + 0.05f, -d / 2 + 4 + i * 4), 2, "Food,Medical,Clothing", $"Igreja de {region}");
     }
 
     readonly System.Collections.Generic.Dictionary<Color, Material> _signBoards = new();
@@ -2020,9 +2840,11 @@ public class WorldGen
         Landmarks.Add((text, at.Origin, at.Basis.Z));
         BoxT(at, new Vector3(width, 1.1f, 0.12f), SignBoard(color), collide: false);
         if (!_visuals) return;
+        // Shrink the lettering so it always fits inside the board (≈0.56 m per capital at full size).
+        var fit = Mathf.Min(1f, (width - 0.5f) / Mathf.Max(1f, text.Length * 0.56f));
         _root.AddChild(new Label3D
         {
-            Text = text, FontSize = 110, PixelSize = 0.0075f, Modulate = new Color(0.97f, 0.97f, 0.94f), OutlineSize = 0,
+            Text = text, FontSize = 110, PixelSize = 0.0075f * fit, Modulate = new Color(0.97f, 0.97f, 0.94f), OutlineSize = 0,
             Transform = at * new Transform3D(Basis.Identity, new Vector3(0, 0, 0.07f)), VisibilityRangeEnd = 160, Shaded = true,
             DoubleSided = false,
         });
@@ -2036,6 +2858,77 @@ public class WorldGen
     }
 
     Mesh? _lamp;
+
+    static readonly Color[] MuroTints =
+    [
+        new(0.92f, 0.88f, 0.78f), new(0.86f, 0.8f, 0.68f), new(0.78f, 0.84f, 0.8f), new(0.95f, 0.93f, 0.9f),
+        new(0.85f, 0.72f, 0.62f), new(0.74f, 0.78f, 0.86f), new(0.62f, 0.6f, 0.58f),
+    ];
+    static readonly Color[] GatePaint = [new(0.1f, 0.1f, 0.11f), new(0.2f, 0.28f, 0.22f), new(0.45f, 0.12f, 0.1f), new(0.85f, 0.85f, 0.82f), new(0.18f, 0.25f, 0.42f)];
+    Material MuroMat(int i) => Tex("plastered_wall", 2.2f, MuroTints[i]);
+    Material MuroCap => _muroCap ??= Tex("brushed_concrete", 2f, new Color(0.7f, 0.69f, 0.66f));
+    Material? _muroCap;
+
+    /// <summary>Plastered garden wall (muro) standing on the ground at <paramref name="foot"/>, with a concrete coping
+    /// and a darker splash band of dirt along the bottom.</summary>
+    void Muro(Vector3 foot, Vector3 size, Material mat)
+    {
+        Box(foot + Vector3.Up * size.Y / 2, size, 0, mat);
+        if (!_visuals) return;
+        var along = size.X > size.Z;
+        Box(foot + Vector3.Up * (size.Y + 0.04f), along ? new Vector3(size.X, 0.08f, size.Z + 0.08f) : new Vector3(size.X + 0.08f, 0.08f, size.Z), 0, MuroCap, collide: false);
+        Box(foot + Vector3.Up * 0.12f, along ? new Vector3(size.X, 0.24f, size.Z + 0.02f) : new Vector3(size.X + 0.02f, 0.24f, size.Z), 0, MuroDirt, collide: false);
+    }
+    Material MuroDirt => _muroDirt ??= Tex("plastered_wall", 2.2f, new Color(0.45f, 0.42f, 0.38f));
+    Material? _muroDirt;
+
+    Material WireMat => _wireMat ??= new StandardMaterial3D { AlbedoColor = new Color(0.05f, 0.05f, 0.055f), Roughness = 0.6f };
+    Material? _wireMat;
+
+    /// <summary>Concrete utility pole with its street light; wires are strung to the previous pole on the same street.</summary>
+    void Pole(Vector3 p, Vector3 toStreet, Vector3? prev)
+    {
+        Collider(new CylinderShape3D { Radius = 0.14f, Height = 9.6f }, new Transform3D(Basis.Identity, p + Vector3.Up * 4.8f));
+        var basis = new Basis(Vector3.Up, Mathf.Atan2(toStreet.X, toStreet.Z));
+        LampPositions.Add(p + Vector3.Up * 7.75f + toStreet * 1.8f);
+        var transformer = Mathf.PosMod(Mathf.FloorToInt(p.X * 0.37f + p.Z * 0.61f), 5) == 0;
+        Instance(Fixtures.UtilityPole(transformer), new Transform3D(basis, p), 420);
+        if (prev is not { } q || !_visuals) return;
+        var side = basis * Vector3.Right;
+        foreach (var (x, y, sag) in new[] { (-0.85f, 9.2f, 0.45f), (0f, 9.2f, 0.5f), (0.85f, 9.2f, 0.45f), (0f, 7.5f, 0.7f), (0f, 7.0f, 0.8f) })
+            Wire(q + side * x + Vector3.Up * y + toStreet * (y > 9 ? 0.12f : 0.17f), p + side * x + Vector3.Up * y + toStreet * (y > 9 ? 0.12f : 0.17f), sag, y > 9 ? 0.018f : 0.028f);
+    }
+
+    /// <summary>Highway power-line pole (no street light): three wires strung to the previous pole.</summary>
+    void RoadPole(Vector3 p, Vector3 toRoad, Vector3? prev)
+    {
+        if (_collision) Collider(SharedCylinder(0.15f, 9.6f), new Transform3D(Basis.Identity, p + Vector3.Up * 4.8f));
+        var basis = new Basis(Vector3.Up, Mathf.Atan2(toRoad.X, toRoad.Z));
+        Instance(Fixtures.UtilityPole(false), new Transform3D(basis, p), 520);
+        if (prev is not { } q || !_visuals) return;
+        var side = basis * Vector3.Right;
+        foreach (var x in new[] { -0.85f, 0f, 0.85f })
+            Wire(q + side * x + Vector3.Up * 9.2f + toRoad * 0.12f, p + side * x + Vector3.Up * 9.2f + toRoad * 0.12f, 0.7f, 0.02f, 5);
+    }
+
+    /// <summary>Sagging cable between two points (a catenary approximated by straight pieces).</summary>
+    void Wire(Vector3 a, Vector3 b, float sag, float thick = 0.022f, int pieces = 6)
+    {
+        Vector3 At(float s) => a.Lerp(b, s) + Vector3.Down * (sag * 4 * s * (1 - s));
+        for (var i = 0; i < pieces; i++)
+        {
+            var p0 = At(i / (float)pieces);
+            var p1 = At((i + 1) / (float)pieces);
+            var z = p1 - p0;
+            var len = z.Length();
+            if (len < 0.01f) continue;
+            z /= len;
+            var x = Vector3.Up.Cross(z);
+            x = x.LengthSquared() < 1e-4f ? Vector3.Right : x.Normalized();
+            var y = z.Cross(x);
+            _batch.Box(WireMat, new Transform3D(new Basis(x, y, z), (p0 + p1) / 2), new Vector3(thick, thick, len + 0.01f));
+        }
+    }
 
     // -----------------------------------------------------------------------
     // Sites
@@ -2062,16 +2955,8 @@ public class WorldGen
         for (var ti = 0; ti < Towns.Length; ti++)
             Town(Towns[ti], new Godot.RandomNumberGenerator { Seed = (ulong)(Seed + 1000 + ti) }, asphalt, concrete, facade, brick, beige, roofFlat);
 
-        // ---- Distrito Industrial: factory sheds and a warehouse.
-        {
-            var c = R("Distrito Industrial").Center;
-            var g = Height(c.X, c.Z);
-            Box(new Vector3(c.X, g - 0.46f, c.Z), new Vector3(170, 1, 140), 0, concrete);
-            Block(new Vector3(c.X, g, c.Z), 170, 140, 0);
-            Block(new Vector3(c.X - 40, g, c.Z - 30), 48, 26, 9f, 0, rust, roofFlat, 3, "Tool,BuildingMaterial,VehiclePart", "Distrito Industrial", 6, 6f);
-            Block(new Vector3(c.X + 35, g, c.Z - 25), 36, 24, 8f, 0, concrete, roofFlat, 3, "Tool,VehiclePart,Explosive", "Distrito Industrial", 5, 6f);
-            Block(new Vector3(c.X, g, c.Z + 38), 60, 22, 10f, Mathf.Pi, rust, roofFlat, 3, "BuildingMaterial,Tool,Rare", "Distrito Industrial", 6, 6f);
-        }
+        // ---- Distrito Industrial.
+        IndustrialDistrict(R("Distrito Industrial").Center, asphalt, concrete, roofFlat, rust);
 
         // ---- Aeroporto Santa Cruz: runway with markings, hangars, terminal and control tower.
         {
@@ -2139,17 +3024,7 @@ public class WorldGen
 
         // ---- Gas stations.
         foreach (var name in new[] { "Posto Rota 9", "Posto Norte", "Posto Serra" })
-        {
-            var gs = R(name).Center;
-            var gg = Height(gs.X, gs.Z);
-            Box(new Vector3(gs.X, gg - 0.46f, gs.Z), new Vector3(40, 1, 28), 0, asphalt);
-            Block(new Vector3(gs.X, gg, gs.Z), 40, 28, 0);
-            Block(new Vector3(gs.X - 9, gg, gs.Z - 7), 12, 8, 3.6f, 0, beige, roofFlat, 2, "VehiclePart,Food,Tool", name, 3, 3.2f, shutters: true, fit: "CONVENIÊNCIA");
-            foreach (var px in new[] { 4f, 14f })
-                Box(new Vector3(gs.X + px, gg + 2.4f, gs.Z + 6), new Vector3(0.4f, 4.8f, 0.4f), 0, concrete);
-            Box(new Vector3(gs.X + 9, gg + 5f, gs.Z + 6), new Vector3(16, 0.4f, 9), 0, roofFlat);
-            Lamp(new Vector3(gs.X - 16, gg, gs.Z + 11), 0);
-        }
+            GasStation(R(name).Center, name, asphalt, beige, roofFlat);
 
         // ---- Zona Contaminada: abandoned labs in green fog.
         {
@@ -2172,10 +3047,11 @@ public class WorldGen
 
         Favela(new Godot.RandomNumberGenerator { Seed = (ulong)Seed + 4100 });
         SafeZone(concrete, rust, roofFlat);
+        Wrecks(new Godot.RandomNumberGenerator { Seed = (ulong)Seed + 5200 });
 
         // ---- Scattered low-tier loot in the wild (camps, ditches, abandoned cars).
         var wild = new Godot.RandomNumberGenerator { Seed = (ulong)Seed + 2 };
-        for (var i = 0; i < 520 * AreaScale; i++)
+        for (var i = 0; i < 1400 * AreaScale; i++)
         {
             var x = wild.RandfRange(-Half + 260, Half - 260);
             var z = wild.RandfRange(-Half + 260, Half - 260);
@@ -2184,14 +3060,362 @@ public class WorldGen
         }
     }
 
+    /// <summary>
+    /// Brazilian roadside fuel station: a concrete forecourt under a deep white canopy with a coloured fascia and
+    /// lights underneath, two pump islands with kerbs, bollards and twin-hose pumps, a price totem by the road, the
+    /// convenience shop behind with the oil rack and the air/water post, bins, a tyre stack and an abandoned car.
+    /// </summary>
+    void GasStation(Vector3 c0, string name, Material asphalt, Material beige, Material roofFlat)
+    {
+        var g = Height(c0.X, c0.Z);
+        var c = c0 with { Y = g };
+        Sights.Add(("posto", c, Vector3.Back));
+        var concrete = Tex("brushed_concrete", 4f, new Color(0.7f, 0.7f, 0.68f));
+        Box(c + Vector3.Down * 0.44f, new Vector3(44, 1, 32), 0, concrete);
+        Block(c, 44, 32, 0);
+        var brand = name.Contains("Norte") ? new Color(0.1f, 0.3f, 0.65f) : name.Contains("Serra") ? new Color(0.1f, 0.5f, 0.25f) : new Color(0.75f, 0.1f, 0.08f);
+        var brandM = Flat(brand, 0.45f);
+        var white = Flat(new Color(0.93f, 0.93f, 0.91f), 0.5f);
+        // Canopy over the pumps on four clad columns.
+        var cc = c + new Vector3(4, 0, 5);
+        foreach (var (px, pz) in new[] { (-6f, -3.5f), (6f, -3.5f), (-6f, 3.5f), (6f, 3.5f) })
+            Box(cc + new Vector3(px, 2.6f, pz), new Vector3(0.5f, 5.2f, 0.5f), 0, white);
+        Box(cc + new Vector3(0, 5.65f, 0), new Vector3(20, 0.9f, 13), 0, white);
+        if (_visuals)
+        {
+            foreach (var sz in new[] { -1f, 1f })
+                Box(cc + new Vector3(0, 5.65f, sz * 6.53f), new Vector3(20.1f, 0.7f, 0.06f), 0, brandM, collide: false);
+            foreach (var sx in new[] { -1f, 1f })
+                Box(cc + new Vector3(sx * 10.03f, 5.65f, 0), new Vector3(0.06f, 0.7f, 13.1f), 0, brandM, collide: false);
+            var lit = new StandardMaterial3D { AlbedoColor = new Color(1, 1, 0.95f), EmissionEnabled = true, Emission = new Color(1, 0.97f, 0.9f), EmissionEnergyMultiplier = 1.2f };
+            for (var lx = -7.5f; lx <= 7.6f; lx += 3.75f)
+                foreach (var lz in new[] { -3f, 3f })
+                    Box(cc + new Vector3(lx, 5.18f, lz), new Vector3(1.2f, 0.04f, 0.6f), 0, lit, collide: false);
+            Sign(new Transform3D(Basis.Identity, cc + new Vector3(0, 5.65f, 6.6f)), name.ToUpperInvariant(), brand.Darkened(0.2f), 9f);
+        }
+        // Pump islands.
+        foreach (var px in new[] { -3.2f, 3.2f })
+        {
+            var ic = cc + new Vector3(px, 0, 0);
+            Box(ic + Vector3.Up * 0.12f, new Vector3(1.3f, 0.24f, 6.5f), 0, Plinth);
+            foreach (var pz in new[] { -1.5f, 1.5f })
+            {
+                if (_visuals) Instance(Fixtures.FuelPump(brand), new Transform3D(Basis.Identity, ic + new Vector3(0, 0.24f, pz)), 200);
+                Collider(SharedBox(new Vector3(0.9f, 1.9f, 0.6f)), new Transform3D(Basis.Identity, ic + new Vector3(0, 1.2f, pz)));
+            }
+            if (_visuals)
+                foreach (var bz in new[] { -3.0f, 3.0f })
+                    Box(ic + new Vector3(0, 0.75f, bz), new Vector3(0.18f, 1.0f, 0.18f), 0, Flat(new Color(0.95f, 0.75f, 0.1f), 0.5f), collide: false);
+        }
+        // Convenience shop at the back of the forecourt.
+        Block(c + new Vector3(-12, 0, -9), 14, 9, 3.8f, 0, beige, roofFlat, 2, "VehiclePart,Food,Tool", name, 4, 3.2f, fit: "CONVENIÊNCIA",
+            sign: "CONVENIÊNCIA", signColor: brand.Darkened(0.15f));
+        // Price totem by the road.
+        var tp = c + new Vector3(19, 0, 13);
+        Box(tp + Vector3.Up * 3.5f, new Vector3(0.5f, 7f, 0.5f), 0, Flat(new Color(0.3f, 0.3f, 0.32f), 0.5f, 0.5f));
+        if (_visuals)
+        {
+            Box(tp + Vector3.Up * 6.2f, new Vector3(2.4f, 3.6f, 0.4f), 0, white, collide: false);
+            Box(tp + new Vector3(0, 7.6f, 0.21f), new Vector3(2.4f, 0.8f, 0.02f), 0, brandM, collide: false);
+            var prices = new[] { "GASOLINA  6,29", "ETANOL    4,19", "DIESEL S10  5,99" };
+            for (var i = 0; i < prices.Length; i++)
+                foreach (var side in new[] { 1f, -1f })
+                    _root.AddChild(new Label3D
+                    {
+                        Text = prices[i], FontSize = 48, PixelSize = 0.0062f, Modulate = new Color(0.1f, 0.1f, 0.1f), OutlineSize = 0, Shaded = true,
+                        DoubleSided = false, VisibilityRangeEnd = 120,
+                        Transform = new Transform3D(new Basis(Vector3.Up, side > 0 ? 0 : Mathf.Pi), tp + new Vector3(0, 6.9f - i * 0.8f, side * 0.21f)),
+                    });
+        }
+        // Air and water post, oil rack, bins, tyres, an abandoned car with its doors left open.
+        if (_visuals)
+        {
+            Box(c + new Vector3(-3, 0.6f, -12.5f), new Vector3(0.4f, 1.2f, 0.3f), 0, brandM, collide: false);
+            Instance(Fixtures.WallShelf(new Color(0.75f, 0.75f, 0.78f), true, 3), new Transform3D(Basis.Identity, c + new Vector3(-6, 0, -13.2f)), 120);
+            var tyre = AssetLib.Meshes(P("old_tyre"));
+            if (tyre.Count > 0)
+                for (var i = 0; i < 4; i++)
+                    Instance(tyre[0], new Transform3D(Basis.Identity, c + new Vector3(-19.5f, 0.12f + i * 0.22f, -2)), 120);
+        }
+        Lamp(c + new Vector3(-20, 0, 14), 0);
+        Lamp(c + new Vector3(20, 0, -14), Mathf.Pi);
+        Wreck(c + new Vector3(12, 0, -10), 0.4f, 1, name);
+    }
+
+    /// <summary>Corrugated steel sheet cladding: vertical ribs, shaded so they read in any light, some streaking.</summary>
+    static Material Corrugated(Color paint)
+    {
+        const int n = 256;
+        var img = Image.CreateEmpty(n, n, false, Image.Format.Rgb8);
+        var rng = new Godot.RandomNumberGenerator { Seed = (ulong)paint.ToRgba32() };
+        var streak = new float[n];
+        for (var x = 0; x < n; x++) streak[x] = rng.RandfRange(-0.05f, 0.05f);
+        for (var y = 0; y < n; y++)
+            for (var x = 0; x < n; x++)
+            {
+                var rib = 0.5f + 0.5f * Mathf.Cos(x / (float)n * Mathf.Tau * 16);
+                var c = paint.Darkened(0.28f * (1 - rib)).Lightened(0.06f * rib);
+                c = c.Darkened(Mathf.Max(0, streak[x] + 0.06f * y / n));
+                img.SetPixel(x, y, c);
+            }
+        img.GenerateMipmaps();
+        return new StandardMaterial3D
+        {
+            AlbedoTexture = ImageTexture.CreateFromImage(img), Roughness = 0.5f, Metallic = 0.35f, Uv1Triplanar = true, Uv1WorldTriplanar = true,
+            Uv1Scale = new Vector3(0.2f, 0.2f, 0.2f), TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
+        };
+    }
+
+    /// <summary>Factory shed: a Block body clad in corrugated sheet over a concrete base, a gabled steel roof with
+    /// translucent skylight strips, roller doors on the front and a loading dock.</summary>
+    void Shed(Vector3 pos, float w, float d, float h, float yaw, Material clad, Material roofM, int tier, string categories, string region, int loot)
+    {
+        var basis = new Basis(Vector3.Up, yaw);
+        Transform3D X(float lx, float ly, float lz) => new(basis, pos + basis * new Vector3(lx, ly, lz));
+        Block(pos, w, d, h, yaw, clad, roofM, tier, categories, region, loot, 6f);
+        var top = 0.35f + h + 0.3f;
+        const float pitch = 0.18f;
+        var half = w / 2 + 0.5f;
+        var slope = half / Mathf.Cos(pitch);
+        var rise = half * Mathf.Tan(pitch);
+        foreach (var dir in new[] { 1f, -1f })
+            BoxT(new Transform3D(basis * new Basis(Vector3.Back, -dir * pitch), pos + basis * new Vector3(dir * half / 2, top + rise / 2, 0)), new Vector3(slope, 0.15f, d + 0.8f), roofM, collide: false);
+        if (!_visuals) return;
+        foreach (var z in new[] { -d / 2, d / 2 })
+        {
+            _batch.Triangle(clad, pos + basis * new Vector3(-w / 2, top - 0.05f, z), pos + basis * new Vector3(w / 2, top - 0.05f, z), pos + basis * new Vector3(0, top + rise, z));
+            _batch.Triangle(clad, pos + basis * new Vector3(w / 2, top - 0.05f, z), pos + basis * new Vector3(-w / 2, top - 0.05f, z), pos + basis * new Vector3(0, top + rise, z));
+        }
+        var sky = new StandardMaterial3D { AlbedoColor = new Color(0.85f, 0.88f, 0.82f, 0.8f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = 0.3f };
+        foreach (var dir in new[] { 1f, -1f })
+            for (var z = -d / 2 + 4; z < d / 2 - 3; z += 8)
+                BoxT(new Transform3D(basis * new Basis(Vector3.Back, -dir * pitch), pos + basis * new Vector3(dir * half / 2, top + rise / 2 + 0.09f, z)), new Vector3(slope * 0.5f, 0.02f, 1.6f), sky, collide: false);
+        // Concrete base course and roller doors along the front.
+        var baseM = Tex("brushed_concrete", 2f, new Color(0.6f, 0.6f, 0.58f));
+        foreach (var z in new[] { -d / 2 - 0.06f, d / 2 + 0.06f })
+            BoxT(X(0, 0.35f + 0.9f, z), new Vector3(w, 1.8f, 0.1f), baseM, collide: false);
+        foreach (var x in new[] { -w / 2 - 0.06f, w / 2 + 0.06f })
+            BoxT(X(x, 0.35f + 0.9f, 0), new Vector3(0.1f, 1.8f, d), baseM, collide: false);
+        var doorPaint = Flat(new Color(0.62f, 0.64f, 0.66f), 0.5f, 0.5f);
+        for (var x = -w / 2 + 6; x < w / 2 - 5; x += 12)
+        {
+            if (Mathf.Abs(x) < 3) continue;
+            BoxT(X(x, 0.35f + 2.4f, d / 2 + 0.12f), new Vector3(4.2f, 4.8f, 0.08f), doorPaint, collide: false);
+            for (var y = 0.5f; y < 4.8f; y += 0.25f) BoxT(X(x, 0.35f + y, d / 2 + 0.17f), new Vector3(4.2f, 0.03f, 0.02f), Flat(new Color(0.45f, 0.46f, 0.48f), 0.5f, 0.5f), collide: false);
+            BoxT(X(x, 0.35f + 5.0f, d / 2 + 0.25f), new Vector3(4.6f, 0.4f, 0.4f), doorPaint, collide: false);
+        }
+        // Loading dock along one side.
+        BoxT(X(w / 2 + 1.8f, 0.6f, 0), new Vector3(3.4f, 1.2f, d * 0.6f), baseM);
+    }
+
+    /// <summary>
+    /// Industrial estate: an asphalt service road through a fenced plot with a gatehouse, three factory sheds and a
+    /// warehouse on their own concrete yards (grass and gravel between, not one paved square), stacked shipping
+    /// containers, parked box trucks, pallets and crates, a brick chimney and a water tower.
+    /// </summary>
+    void IndustrialDistrict(Vector3 c0, Material asphalt, Material concrete, Material roofM, Material rust)
+    {
+        var g = Height(c0.X, c0.Z);
+        var c = c0 with { Y = g };
+        Sights.Add(("industrial", c, Vector3.Back));
+        Block(c, 190, 160, 0);
+        // Service road through the middle (E–W) and a spur to each yard.
+        Box(c + Vector3.Down * 0.45f, new Vector3(190, 1, 10), 0, asphalt);
+        var yard = Tex("brushed_concrete", 4f, new Color(0.68f, 0.67f, 0.64f));
+        var gravel = Tex("rocky_terrain_02", 1.2f, new Color(0.7f, 0.68f, 0.64f));
+        var clads = new[] { Corrugated(new Color(0.72f, 0.74f, 0.76f)), Corrugated(new Color(0.55f, 0.62f, 0.7f)), Corrugated(new Color(0.78f, 0.72f, 0.6f)), Corrugated(new Color(0.6f, 0.66f, 0.58f)) };
+        var roofSheet = Corrugated(new Color(0.6f, 0.6f, 0.6f));
+        var sheds = new (float X, float Z, float W, float D, float H, float Yaw, string Cat, int Loot)[]
+        {
+            (-55, -38, 46, 26, 9, 0, "Tool,BuildingMaterial,VehiclePart", 7),
+            (25, -40, 36, 24, 8, 0, "Tool,VehiclePart,Explosive", 6),
+            (-30, 42, 56, 24, 10, Mathf.Pi, "BuildingMaterial,Tool,Rare", 7),
+            (40, 40, 30, 20, 7, Mathf.Pi, "Food,Tool,Clothing,VehiclePart", 6),
+        };
+        for (var i = 0; i < sheds.Length; i++)
+        {
+            var sd = sheds[i];
+            var at = c + new Vector3(sd.X, 0, sd.Z);
+            var front = sd.Yaw == 0 ? 1f : -1f;
+            // Its own yard between the building and the road, gravel round the back.
+            var yardD = Mathf.Abs(sd.Z) - sd.D / 2 - 5;
+            Box(c + new Vector3(sd.X, -0.45f + 0.02f, sd.Z + front * (sd.D / 2 + yardD / 2)), new Vector3(sd.W + 8, 1, yardD + 0.5f), 0, yard);
+            Box(at + new Vector3(0, -0.46f + 0.01f, -front * 4), new Vector3(sd.W + 10, 1, sd.D + 6), 0, gravel, collide: false);
+            Shed(at, sd.W, sd.D, sd.H, sd.Yaw, clads[i], roofSheet, 3, sd.Cat, "Distrito Industrial", sd.Loot);
+        }
+        // Gatehouse and barrier at the west entrance, fence round the plot.
+        var gate = c + new Vector3(-92, 0, 8);
+        Block(gate, 4, 3.5f, 3.0f, Mathf.Pi / 2, Tex("plastered_wall", 2f, new Color(0.85f, 0.84f, 0.8f)), roofM, 2, "Food,Tool", "Distrito Industrial", 1);
+        if (_visuals)
+        {
+            Box(gate + new Vector3(3, 1.0f, -5.5f), new Vector3(0.3f, 1.0f, 0.3f), 0, Flat(new Color(0.9f, 0.75f, 0.1f)), collide: false);
+            Box(gate + new Vector3(3, 1.45f, -1.5f), new Vector3(0.12f, 0.12f, 8.0f), 0, Flat(new Color(0.85f, 0.2f, 0.15f)), collide: false);
+        }
+        var fencePost = Flat(new Color(0.45f, 0.46f, 0.47f), 0.5f, 0.6f);
+        var mesh = new StandardMaterial3D { AlbedoColor = new Color(0.55f, 0.56f, 0.57f, 0.35f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Metallic = 0.6f, Roughness = 0.5f };
+        foreach (var (ax, az, bx, bz) in new[] { (-95f, -80f, 95f, -80f), (-95f, 80f, 95f, 80f), (95f, -80f, 95f, 80f), (-95f, -80f, -95f, -2f), (-95f, 14f, -95f, 80f) })
+        {
+            var len = new Vector2(bx - ax, bz - az).Length();
+            var dir = new Vector2(bx - ax, bz - az) / len;
+            var yaw = Mathf.Atan2(dir.X, dir.Y);
+            for (var s2 = 0f; s2 < len; s2 += 3f)
+            {
+                var p = new Vector2(ax, az) + dir * (s2 + 1.5f);
+                var gy = Height(c.X + p.X, c.Z + p.Y);
+                var xf = new Transform3D(new Basis(Vector3.Up, yaw), new Vector3(c.X + p.X, gy + 1.1f, c.Z + p.Y));
+                if (_visuals)
+                {
+                    BoxT(xf, new Vector3(0.02f, 2.2f, 3f), mesh, collide: false);
+                    BoxT(xf * new Transform3D(Basis.Identity, new Vector3(0, 0, -1.5f)), new Vector3(0.07f, 2.4f, 0.07f), fencePost, collide: false);
+                }
+                Collider(SharedBox(new Vector3(0.1f, 2.2f, 3f)), xf);
+            }
+        }
+        // Shipping containers (some stacked two high), box trucks at the docks, pallets of crates.
+        var rng = new Godot.RandomNumberGenerator { Seed = (ulong)(Seed + 777) };
+        var colours = new[] { new Color(0.6f, 0.15f, 0.1f), new Color(0.12f, 0.3f, 0.55f), new Color(0.2f, 0.45f, 0.25f), new Color(0.75f, 0.55f, 0.15f), new Color(0.5f, 0.5f, 0.52f) };
+        for (var i = 0; i < 9; i++)
+        {
+            var at = c + new Vector3(68 + (i % 3) * 3.0f, 0, -70 + (i / 3) * 7f);
+            var high = i % 4 == 1 ? 2 : 1;
+            for (var k = 0; k < high; k++)
+            {
+                var xf = new Transform3D(new Basis(Vector3.Up, Mathf.Pi / 2 + rng.RandfRange(-0.03f, 0.03f)), Ground(at.X, at.Z) + Vector3.Up * (k * 2.6f));
+                if (_visuals) Instance(Fixtures.ShipContainer(colours[(i + k) % colours.Length]), xf, 500);
+                Collider(SharedBox(new Vector3(2.45f, 2.6f, 6.1f)), xf * new Transform3D(Basis.Identity, Vector3.Up * 1.3f));
+            }
+            AddLoot(Ground(at.X - 1.6f, at.Z) + Vector3.Up * 0.1f, 3, "Tool,BuildingMaterial,VehiclePart,Weapon", "Distrito Industrial");
+        }
+        foreach (var (tx, tz, ty) in new[] { (-28f, -18f, 0f), (-10f, -18f, 0.1f), (8f, 20f, Mathf.Pi), (55f, 22f, Mathf.Pi - 0.1f) })
+        {
+            var xf = new Transform3D(new Basis(Vector3.Up, ty), Ground(c.X + tx, c.Z + tz));
+            if (_visuals) Instance(Fixtures.BoxTruck((int)(tx + tz)), xf, 500);
+            Collider(SharedBox(new Vector3(2.4f, 3.2f, 7.5f)), xf * new Transform3D(Basis.Identity, Vector3.Up * 1.6f));
+            AddLoot(xf * new Vector3(1.7f, 0.1f, -1.5f), 3, "VehiclePart,Tool,Food", "Distrito Industrial");
+        }
+        if (_visuals)
+        {
+            var crates = AssetLib.Meshes(P("wooden_crate_01"));
+            if (crates.Count > 0)
+                for (var i = 0; i < 14; i++)
+                {
+                    var p = c + new Vector3(rng.RandfRange(-70, 60), 0, (i % 2 == 0 ? -1 : 1) * rng.RandfRange(8, 12));
+                    Instance(crates[0], new Transform3D(new Basis(Vector3.Up, rng.Randf() * 3), Ground(p.X, p.Z)), 150);
+                }
+        }
+        // Brick chimney and a water tower.
+        var ch = c + new Vector3(-82, 0, -55);
+        Box(ch + Vector3.Up * 14, new Vector3(2.6f, 28, 2.6f), 0, Tex("brick_4", 2f, new Color(0.75f, 0.55f, 0.45f)));
+        if (_visuals) Box(ch + Vector3.Up * 28.3f, new Vector3(3.0f, 0.6f, 3.0f), 0, Flat(new Color(0.2f, 0.2f, 0.2f)), collide: false);
+        var wt = c + new Vector3(82, 0, 60);
+        foreach (var (lx, lz) in new[] { (-1.8f, -1.8f), (1.8f, -1.8f), (-1.8f, 1.8f), (1.8f, 1.8f) })
+            Box(wt + new Vector3(lx, 7, lz), new Vector3(0.3f, 14, 0.3f), 0, fencePost);
+        if (_visuals) Instance(Fixtures.WaterTank, new Transform3D(Basis.Identity, wt + Vector3.Up * 14), 700);
+        BlackMarket(c + new Vector3(62, 0, 42 + 20), rust, roofM);
+        Lamp(c + new Vector3(-40, 0, 6), 0);
+        Lamp(c + new Vector3(0, 0, -6), Mathf.Pi);
+        Lamp(c + new Vector3(40, 0, 6), 0);
+    }
+
+    /// <summary>Abandoned car (or a crashed helicopter) with loot beside it; solid.</summary>
+    void Wreck(Vector3 at, float yaw, int tier, string region, bool heli = false)
+    {
+        var p = Ground(at.X, at.Z);
+        var basis = new Basis(Vector3.Up, yaw);
+        if (heli)
+        {
+            if (_visuals) Instance(Fixtures.WreckHeli, new Transform3D(basis, p), 500);
+            Collider(SharedBox(new Vector3(2.4f, 2.4f, 6f)), new Transform3D(basis, p + Vector3.Up * 1.2f));
+            Sights.Add(("heli", p, basis.Z));
+            for (var i = 0; i < 3; i++)
+                AddLoot(p + basis * new Vector3(i == 1 ? 0 : (i == 0 ? -2.6f : 2.6f), 0.1f, i * 1.5f - 1.5f), Math.Max(4, tier), "Weapon,Ammo,MilitaryGear,Medical,Rare", region);
+            return;
+        }
+        if (_visuals) Instance(Fixtures.WreckCar((int)(p.X * 13 + p.Z * 7)), new Transform3D(basis, p + Vector3.Down * 0.08f), 400);
+        Collider(SharedBox(new Vector3(1.75f, 1.4f, 4.1f)), new Transform3D(basis, p + Vector3.Up * 0.7f));
+        AddLoot(p + basis * new Vector3(1.4f, 0.1f, 0.3f), tier, "VehiclePart,Tool,Food,Ammo,Weapon,Clothing", region);
+    }
+
+    /// <summary>
+    /// What a collapse leaves behind: cars abandoned along the roads and in town streets (some nose to nose as a
+    /// roadblock with concrete barriers), and helicopters that came down near the cities, each with loot.
+    /// </summary>
+    void Wrecks(Godot.RandomNumberGenerator rng)
+    {
+        // Along the roads between towns.
+        foreach (var (a, b, width) in _roads)
+        {
+            var len = a.DistanceTo(b);
+            var dir = (b - a).Normalized();
+            var perp = new Vector2(-dir.Y, dir.X);
+            for (var s = rng.RandfRange(80, 260); s < len - 60; s += rng.RandfRange(160, 420))
+            {
+                var p = a + dir * s;
+                if (NearSite(p.X, p.Y, 20) || Height(p.X, p.Y) < WaterLevel + 0.5f) continue;
+                var side = rng.Randf() < 0.5f ? -1f : 1f;
+                var q = p + perp * side * (width / 2 + rng.RandfRange(0.5f, 2.5f));
+                Wreck(new Vector3(q.X, 0, q.Y), Mathf.Atan2(dir.X, dir.Y) + rng.RandfRange(-0.5f, 0.5f) + (rng.Randf() < 0.5f ? Mathf.Pi : 0), 1, "Estrada");
+            }
+        }
+        // In town: a few cars left in the streets, sometimes a roadblock across one.
+        foreach (var t in Towns)
+        {
+            var c = new Vector2(t.X, t.Z);
+            var mine = _streets.Where(st => st.A.DistanceTo(c) < t.R + 10 && st.B.DistanceTo(c) < t.R + 10 && st.Width > 6).ToList();
+            if (mine.Count == 0) continue;
+            for (var i = 0; i < (t.City ? 7 : 4); i++)
+            {
+                var (sa, sb, w) = mine[rng.RandiRange(0, mine.Count - 1)];
+                var dir = (sb - sa).Normalized();
+                var p = sa.Lerp(sb, rng.RandfRange(0.1f, 0.9f)) + new Vector2(-dir.Y, dir.X) * rng.RandfRange(-2.2f, 2.2f);
+                if (p.DistanceTo(c) < 40) continue;
+                Wreck(new Vector3(p.X, 0, p.Y), Mathf.Atan2(dir.X, dir.Y) + rng.RandfRange(-0.4f, 0.4f), t.Tier, t.Name);
+            }
+            if (t.City && mine.Count > 2)
+            {
+                // Roadblock: two cars and a line of concrete barriers across the street.
+                var (sa, sb, w) = mine[rng.RandiRange(0, mine.Count - 1)];
+                var dir = (sb - sa).Normalized();
+                var perp = new Vector2(-dir.Y, dir.X);
+                var p = sa.Lerp(sb, 0.5f);
+                Wreck(new Vector3(p.X + perp.X * 2.5f, 0, p.Y + perp.Y * 2.5f), Mathf.Atan2(perp.X, perp.Y) + 0.2f, t.Tier, t.Name);
+                Wreck(new Vector3(p.X - perp.X * 2.5f, 0, p.Y - perp.Y * 2.5f), Mathf.Atan2(perp.X, perp.Y) - 0.3f, t.Tier, t.Name);
+                var barrier = _visuals ? AssetLib.Meshes(P("concrete_road_barrier")) : [];
+                for (var k = -2; k <= 2; k++)
+                {
+                    var bp = p + dir * 4f + perp * (k * 2.1f);
+                    var xf = new Transform3D(new Basis(Vector3.Up, Mathf.Atan2(perp.X, perp.Y) + Mathf.Pi / 2), Ground(bp.X, bp.Y));
+                    if (barrier.Count > 0) Instance(barrier[0], xf, 220);
+                    Collider(SharedBox(new Vector3(2f, 1f, 0.6f)), xf * new Transform3D(Basis.Identity, Vector3.Up * 0.5f));
+                }
+            }
+        }
+        // Helicopters down near the cities (and two out in the wild).
+        var spots = Towns.Where(t => t.City).Select(t => new Vector2(t.X, t.Z)).ToList();
+        spots.Add(new Vector2(-1300, 1900));
+        spots.Add(new Vector2(1500, 2000));
+        foreach (var s in spots)
+            for (var tries = 0; tries < 30; tries++)
+            {
+                var a = rng.RandfRange(0, Mathf.Tau);
+                var r = rng.RandfRange(260, 420);
+                var p = s + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * r;
+                if (!GroundFree(p.X, p.Y) || NearSite(p.X, p.Y, 30) || RoadDistance(p.X, p.Y) < 20) continue;
+                Wreck(new Vector3(p.X, 0, p.Y), rng.RandfRange(0, Mathf.Tau), 4, "Destroços", heli: true);
+                Block(new Vector3(p.X, 0, p.Y), 10, 12, 0);
+                break;
+            }
+    }
+
     // -----------------------------------------------------------------------
     // Favela and safe zone
     // -----------------------------------------------------------------------
 
     static readonly Color[] FavelaPaint =
     [
-        new(0.80f, 0.58f, 0.52f), new(0.86f, 0.78f, 0.55f), new(0.60f, 0.70f, 0.74f), new(0.66f, 0.74f, 0.58f),
-        new(0.84f, 0.82f, 0.76f), new(0.82f, 0.66f, 0.48f), new(0.70f, 0.62f, 0.72f), new(0.55f, 0.62f, 0.50f),
+        new(0.88f, 0.52f, 0.55f), new(0.95f, 0.82f, 0.38f), new(0.35f, 0.72f, 0.75f), new(0.55f, 0.78f, 0.45f),
+        new(0.92f, 0.9f, 0.84f), new(0.93f, 0.6f, 0.3f), new(0.68f, 0.55f, 0.8f), new(0.38f, 0.55f, 0.82f),
+        new(0.95f, 0.7f, 0.62f), new(0.3f, 0.6f, 0.45f),
     ];
 
     /// <summary>
@@ -2238,16 +3462,19 @@ public class WorldGen
             return dist;
         }
         var houses = 0;
+        var anchors = new List<Vector3>();   // where each house takes its power from the street (front, under the roof)
         for (var gx = -fr; gx <= fr; gx += lot)
         for (var gz = -fr; gz <= fr; gz += lot)
         {
-            var x = fx + gx;
-            var z = fz + gz;
+            // Houses stand wall to wall on the lot grid (only a hand-width between neighbours).
+            var x = fx + gx + rng.RandfRange(-0.04f, 0.04f);
+            var z = fz + gz + rng.RandfRange(-0.04f, 0.04f);
             if (new Vector2(gx, gz).Length() > fr - 3) continue;
             if (RoadDistance(x, z) < 7.5f) continue;
             var alley = Alley(gx, gz);
-            if (alley < 3.6f || rng.Randf() < 0.05f)
+            if (alley < 3.6f || rng.Randf() < 0.012f)
             {
+                if (alley < 3.6f) FavelaAlleys.Add(Ground(x, z));
                 // Alley ground: a concrete path laid on the slope (no grass), stepping down the hill.
                 if (_visuals && alley < 3.6f)
                 {
@@ -2269,13 +3496,16 @@ public class WorldGen
                 var probe = Alley(gx + Mathf.Sin(a) * 4, gz + Mathf.Cos(a) * 4);
                 if (probe < bestD) { bestD = probe; best = k; }
             }
-            var yaw = best * Mathf.Pi / 2 + rng.RandfRange(-0.03f, 0.03f);
+            var yaw = best * Mathf.Pi / 2 + rng.RandfRange(-0.07f, 0.07f) * 0f;
             var basis = new Basis(Vector3.Up, yaw);
             var onAlley = bestD < 3.6f;
             // Lots are filled nearly to the edge: neighbours share walls, only a crack between them.
-            var w = lot - rng.RandfRange(0.15f, 0.7f);
-            var d = lot - rng.RandfRange(0.15f, 1.2f);
-            var pos0 = new Vector3(x, 0, z);
+            var w = lot - rng.RandfRange(0.12f, 0.18f);
+            var d = lot - rng.RandfRange(0.12f, 0.3f);
+            // Fronts on an alley reach out into the alley cell, so becos are ~3 m wide rather than a whole lot.
+            var reach = onAlley ? 1.6f : 0f;
+            d += reach;
+            var pos0 = new Vector3(x, 0, z) + basis * new Vector3(0, 0, reach / 2);
             float hi = float.MinValue, lo = float.MaxValue;
             foreach (var (cx, cz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
             {
@@ -2297,6 +3527,7 @@ public class WorldGen
             var finish = rng.Randf();
             var paintMat = Tex("plastered_wall", 2.2f, FavelaPaint[rng.RandiRange(0, FavelaPaint.Length - 1)]);
             var unfinishedTop = floors >= 2 && rng.Randf() < 0.3f;
+            var groundDoorX = 0f;
             for (var k = 0; k < floors; k++)
             {
                 var y0 = k * storey;
@@ -2322,8 +3553,8 @@ public class WorldGen
                     break;
                 }
                 // Finish: painted render on the ground floor (sometimes all the way), grey render, or bare brick.
-                var wall = finish < 0.35f ? (k == 0 || rng.Randf() < 0.4f ? paintMat : rawBrick)
-                    : finish < 0.55f ? (k == 0 ? render : rawBrick)
+                var wall = finish < 0.5f ? (k == 0 || rng.Randf() < 0.7f ? paintMat : rawBrick)
+                    : finish < 0.68f ? (k == 0 || rng.Randf() < 0.5f ? render : rawBrick)
                     : k == 0 && rng.Randf() < 0.5f ? brick : rawBrick;
                 var front = new List<Hole>();
                 var back = new List<Hole>();
@@ -2333,6 +3564,7 @@ public class WorldGen
                 var doorX = rng.RandfRange(-w / 2 + 1.0f, w / 2 - 1.0f);
                 if (k == 0)
                 {
+                    groundDoorX = doorX;
                     front.Add(new Hole(doorX, dw, y0, y0 + dh, true));
                     if (rng.Randf() < 0.6f) AddDoor(X(doorX - dw / 2, y0, dk / 2 - t / 2), dw, dh);
                     BoxT(X(doorX, -0.1f, dk / 2 + 0.3f), new Vector3(dw + 0.3f, 0.3f, 0.5f), slab);
@@ -2347,11 +3579,23 @@ public class WorldGen
                     {
                         // Burglar bars (or a bare opening on the newer floors).
                         if (pick < 0.85f)
-                            for (var gb = -ww / 2 + 0.1f; gb < ww / 2; gb += 0.13f)
+                        {
+                            // Glazed behind, a welded grille in front: flat frame with vertical bars.
+                            WindowFill(basis, at, alongX, fixedCoord, along, ww, b, b + wh, t, outward, Glass);
+                            var n = fixedCoord + outward * (t / 2 + 0.02f);
+                            Vector3 G(float a, float y) => alongX ? new Vector3(along + a, y, n) : new Vector3(n, y, along + a);
+                            Vector3 GS(float a, float y) => alongX ? new Vector3(a, y, 0.025f) : new Vector3(0.025f, y, a);
+                            for (var gb = -ww / 2 + 0.12f; gb < ww / 2 - 0.05f; gb += 0.14f)
                             {
-                                var lp = alongX ? new Vector3(along + gb, b + wh / 2, fixedCoord + outward * (t / 2 + 0.02f)) : new Vector3(fixedCoord + outward * (t / 2 + 0.02f), b + wh / 2, along + gb);
-                                BoxT(X(lp.X, lp.Y, lp.Z), new Vector3(0.02f, wh, 0.02f), grille, collide: false);
+                                var lp = G(gb, b + wh / 2);
+                                BoxT(X(lp.X, lp.Y, lp.Z), GS(0.018f, wh), grille, collide: false);
                             }
+                            foreach (var y in new[] { b + 0.02f, b + wh - 0.02f, b + wh / 2 })
+                            {
+                                var lp = G(0, y);
+                                BoxT(X(lp.X, lp.Y, lp.Z), GS(ww, 0.035f), grille, collide: false);
+                            }
+                        }
                         // Concrete lintel over the opening.
                         var lt = alongX ? new Vector3(along, b + wh + 0.06f, fixedCoord) : new Vector3(fixedCoord, b + wh + 0.06f, along);
                         BoxT(X(lt.X, lt.Y, lt.Z), alongX ? new Vector3(ww + 0.3f, 0.12f, t + 0.02f) : new Vector3(t + 0.02f, 0.12f, ww + 0.3f), frame, collide: false);
@@ -2417,29 +3661,43 @@ public class WorldGen
             }
             if (_visuals && rng.Randf() < 0.3f)
                 BoxT(new Transform3D(basis, W(topAt, w / 2 - 0.4f, top + 1.3f, -d / 2 + 0.4f)), new Vector3(0.04f, 2.6f, 0.04f), grille, collide: false);   // TV antenna
-            if (rng.Randf() < 0.45f) AddLoot(W(pos, 0, 0.05f, -d / 4), 2, "Food,Clothing,Tool,Ammo,Weapon,Medical", name);
-            if (_visuals) FavelaDecor(pos, basis, w, d, built, storey, top, onAlley);
+            if (rng.Randf() < 0.85f) AddLoot(W(pos, 0, 0.05f, -d / 4), 2, "Food,Clothing,Tool,Ammo,Weapon,Medical", name);
+            if (_visuals) FavelaDecor(pos, basis, w, d, built, storey, top, onAlley, groundDoorX);
+            anchors.Add(W(pos, w / 2 - 0.35f, top - 0.3f, d / 2 + 0.06f));
             houses++;
         }
-        // Poles carrying the tangle of overhead wires along the spine alley.
+        // Concrete poles down the middle of the alleys, and from them the tangle the favela is known for: every house
+        // pulls its own cable (often a "gato", an illegal tap), so dozens of sagging wires cross over each alley.
+        var poles = new List<Vector3>();
+        for (var gx = -fr + 6; gx <= fr - 6; gx += 3f)
+        for (var gz = -fr + 6; gz <= fr - 6; gz += 3f)
+        {
+            if (new Vector2(gx, gz).Length() > fr - 6 || Alley(gx, gz) > 0.5f) continue;
+            var p = Ground(fx + gx, fz + gz);
+            if (RoadDistance(p.X, p.Z) < 8f || poles.Exists(o => o.DistanceSquaredTo(p) < 17f * 17f)) continue;
+            poles.Add(p);
+            Collider(new CylinderShape3D { Radius = 0.14f, Height = 9.6f }, new Transform3D(Basis.Identity, p + Vector3.Up * 4.8f));
+            var face = new Vector3(Mathf.Sin(gx * 0.7f + gz), 0, Mathf.Cos(gx * 0.7f + gz));
+            Instance(Fixtures.UtilityPole(poles.Count % 4 == 0), new Transform3D(new Basis(Vector3.Up, Mathf.Atan2(face.X, face.Z)), p), 300);
+            LampPositions.Add(p + Vector3.Up * 7.75f + face * 1.8f);
+        }
         if (_visuals)
         {
-            var pole = Tex("brushed_concrete", 1.5f, new Color(0.6f, 0.6f, 0.58f));
-            var wire = new StandardMaterial3D { AlbedoColor = new Color(0.05f, 0.05f, 0.05f), Roughness = 0.6f };
-            var prev = Vector3.Zero;
-            for (var lx = -fr + 10; lx < fr - 10; lx += 16)
+            var vr = VisualRng(new Vector3(fx, 0, fz));
+            for (var i = 0; i < poles.Count; i++)
+                for (var j = i + 1; j < poles.Count; j++)
+                    if (poles[i].DistanceTo(poles[j]) < 26f)
+                        for (var c = 0; c < 3; c++)
+                            Wire(poles[i] + Vector3.Up * (9.2f - c * 0.9f), poles[j] + Vector3.Up * (9.2f - c * 0.9f), 0.5f + c * 0.25f, 0.025f);
+            foreach (var a in anchors)
             {
-                var lz = 7f * Mathf.Sin(lx / 21f) + 4f + 1.6f;
-                var p = Ground(fx + lx, fz + lz);
-                Box(p + Vector3.Up * 4, new Vector3(0.22f, 8, 0.22f), 0, pole);
-                var topP = p + Vector3.Up * 7.6f;
-                if (prev != Vector3.Zero)
-                {
-                    var seg = topP - prev;
-                    foreach (var off in new[] { 0f, 0.25f, -0.25f, 0.5f })
-                        _batch.Box(wire, new Transform3D(Basis.LookingAt(seg.Normalized(), Vector3.Up), (prev + topP) / 2 + Vector3.Down * (0.5f + Mathf.Abs(off)) + Vector3.Up * off), new Vector3(0.03f, 0.03f, seg.Length()));
-                }
-                prev = topP;
+                // The nearest pole feeds the house; some houses have a second line (or a gato) to another pole.
+                var near = poles.OrderBy(p => p.DistanceSquaredTo(a)).Take(2).ToList();
+                if (near.Count == 0 || near[0].DistanceTo(a) > 34f) continue;
+                var from = near[0] + Vector3.Up * vr.RandfRange(6.8f, 7.6f) + new Vector3(vr.RandfRange(-0.1f, 0.1f), 0, vr.RandfRange(-0.1f, 0.1f));
+                Wire(from, a, vr.RandfRange(0.4f, 1.1f), 0.02f, 8);
+                if (near.Count > 1 && near[1].DistanceTo(a) < 30f && vr.Randf() < 0.35f)
+                    Wire(near[1] + Vector3.Up * vr.RandfRange(6.6f, 7.4f), a + Vector3.Down * 0.2f, vr.RandfRange(0.6f, 1.4f), 0.018f, 8);
             }
         }
         if (_visuals) GD.Print($"[world] favela: {houses} houses");
@@ -2456,7 +3714,6 @@ public class WorldGen
         var g = c.Y;
         var half = sr - 8;
         var wall = Tex("brushed_concrete", 2.5f, new Color(0.7f, 0.69f, 0.65f));
-        var canvas = new StandardMaterial3D { AlbedoColor = new Color(0.38f, 0.42f, 0.3f), Roughness = 0.95f };
         var wood = Tex("wood_planks_dirt", 2f);
         Box(new Vector3(c.X, g - 0.46f, c.Z), new Vector3(2 * half, 1, 2 * half), 0, concrete);
         Block(c, 2 * half, 2 * half, 0);
@@ -2487,19 +3744,125 @@ public class WorldGen
             Box(b + new Vector3(0, 8.2f, 0), new Vector3(3.4f, 0.15f, 3.4f), 0, rust);
             Lamp(b + new Vector3(-tx * 2.2f, 0, 0), 0);
         }
-        // Tents in rows on the east side.
+        // Main street from gate to gate (gravel) with the plaza in the middle: flag, benches and a fire barrel.
+        var gravel = new StandardMaterial3D { AlbedoColor = new Color(0.42f, 0.4f, 0.36f), Roughness = 1f };
+        Box(new Vector3(c.X, g + 0.02f, c.Z), new Vector3(6, 0.04f, 2 * half), 0, gravel, collide: false);
+        Box(new Vector3(c.X, g + 0.025f, c.Z), new Vector3(16, 0.04f, 16), 0, gravel, collide: false);
+        if (_visuals)
+        {
+            Instance(Fixtures.FlagPole, new Transform3D(Basis.Identity, c), 220);
+            for (var i = 0; i < 4; i++)
+            {
+                var a = Mathf.Pi / 4 + i * Mathf.Pi / 2;
+                var at = c + new Vector3(Mathf.Sin(a), 0, Mathf.Cos(a)) * 6.5f;
+                Instance(Fixtures.Bench(new Color(0.35f, 0.25f, 0.16f)), new Transform3D(new Basis(Vector3.Up, a + Mathf.Pi), at), 90);
+            }
+        }
+        Collider(new CylinderShape3D { Radius = 0.15f, Height = 8 }, new Transform3D(Basis.Identity, c + Vector3.Up * 4));
+        foreach (var z in new[] { -30f, -12f, 12f, 30f })
+        {
+            Lamp(c + new Vector3(-4.2f, 0, z), Mathf.Pi / 2);
+            Lamp(c + new Vector3(4.2f, 0, z), -Mathf.Pi / 2);
+        }
+
+        // Licensed merchants along the west side of the street: legal, safe and 50 % dearer than the black market.
+        var stalls = new (string Title, string[] Cats, Color A, Color B, Color Sign)[]
+        {
+            ("ARMAS E MUNIÇÃO", ["Weapon", "Ammo"], new Color(0.25f, 0.3f, 0.2f), new Color(0.75f, 0.7f, 0.55f), new Color(0.2f, 0.25f, 0.15f)),
+            ("ROUPAS E MOCHILAS", ["Clothing", "MilitaryGear"], new Color(0.15f, 0.3f, 0.55f), new Color(0.9f, 0.9f, 0.85f), new Color(0.12f, 0.25f, 0.5f)),
+            ("MANTIMENTOS E REMÉDIOS", ["Food", "Medical", "Tool"], new Color(0.7f, 0.2f, 0.15f), new Color(0.92f, 0.88f, 0.75f), new Color(0.55f, 0.15f, 0.1f)),
+        };
+        for (var i = 0; i < stalls.Length; i++)
+        {
+            var (title, cats, ca, cb, signColor) = stalls[i];
+            const float sw = 9f;
+            var yaw = Mathf.Pi / 2;   // customers on the street side (+X)
+            var basis = new Basis(Vector3.Up, yaw);
+            var p = c + new Vector3(-12.5f, 0, -20 + i * 15);
+            Transform3D X(float x, float y, float z) => new(basis, p + basis * new Vector3(x, y, z));
+            if (_visuals) Instance(Fixtures.Stall(sw, ca, cb), new Transform3D(basis, p), 200);
+            Collider(new BoxShape3D { Size = new Vector3(sw - 0.4f, 1.1f, 0.6f) }, X(0, 0.55f, 0.9f));
+            Collider(new BoxShape3D { Size = new Vector3(sw, 2.5f, 0.2f) }, X(0, 1.25f, -1.6f));
+            foreach (var side in new[] { -1f, 1f }) Collider(new BoxShape3D { Size = new Vector3(0.12f, 2f, 2.8f) }, X(side * (sw / 2 - 0.08f), 1f, -0.2f));
+            Sign(X(0, 3.45f, 1.25f), title, signColor, sw - 0.8f);
+            Traders.Add(new TraderSpot(X(0, 0, -0.5f).Origin, yaw + Mathf.Pi, "legal", title, cats));
+            _footprints.Add((p, sw / 2, 1.6f, yaw));
+            if (!_visuals) continue;
+            var ammo = AssetLib.Model(P("ammo_box"));
+            var med = AssetLib.Model(P("medical_box"));
+            var crate = AssetLib.Model(P("wooden_military_crate"));
+            switch (i)
+            {
+                case 0:
+                    Instance(Fixtures.GunRack, X(-2.3f, 0, -1.3f), 90);
+                    Instance(Fixtures.GunRack, X(2.3f, 0, -1.3f), 90);
+                    if (ammo is not null) for (var k = 0; k < 5; k++) Instance(ammo, X(-3 + k * 0.6f, 1.06f, 0.95f), 60);
+                    if (crate is not null) Instance(crate, X(0, 0, -1f), 90);
+                    break;
+                case 1:
+                    Instance(Fixtures.ClothesRack(i), X(-2.2f, 0, -0.9f), 90);
+                    Instance(Fixtures.ClothesRack(i + 3), X(1.2f, 0, -0.9f), 90);
+                    Instance(Fixtures.Mannequin(5), X(3.6f, 0, -0.5f), 90);
+                    Instance(Fixtures.Mannequin(2), X(-3.7f, 0, -0.5f), 90);
+                    break;
+                default:
+                    Instance(Fixtures.Supplies(i), X(-2.6f, 0, -1f), 90);
+                    Instance(Fixtures.Supplies(i + 4), X(2f, 0, -1f), 90);
+                    if (med is not null) for (var k = 0; k < 3; k++) Instance(med, X(-2 + k * 1.6f, 1.06f, 0.95f), 60);
+                    break;
+            }
+        }
+
+        // Survivors' camp on the east side: two rows of ridge tents facing the street, a field hospital at the end.
+        var canvasCol = new Color(0.36f, 0.4f, 0.28f);
         for (var i = 0; i < 6; i++)
         {
-            var p = new Vector3(c.X + 18 + (i % 2) * 9, g, c.Z - 18 + (i / 2) * 13);
-            var tilt = 0.75f;
-            foreach (var dir in new[] { -1f, 1f })
-                Box(p + new Vector3(dir * 1.1f, 1.0f, 0), new Vector3(0.06f, 2.9f, 5f), 0, canvas, collide: false);
-            BoxT(new Transform3D(new Basis(Vector3.Back, tilt), p + new Vector3(-1.0f, 1.05f, 0)), new Vector3(0.05f, 2.7f, 5f), canvas, collide: false);
-            BoxT(new Transform3D(new Basis(Vector3.Back, -tilt), p + new Vector3(1.0f, 1.05f, 0)), new Vector3(0.05f, 2.7f, 5f), canvas, collide: false);
-            Collider(new BoxShape3D { Size = new Vector3(2.6f, 2f, 5f) }, new Transform3D(Basis.Identity, p + Vector3.Up));
+            var row = i % 2;
+            var p = c + new Vector3(13 + row * 13, 0, -28 + (i / 2) * 14);
+            var basis = new Basis(Vector3.Up, -Mathf.Pi / 2);   // door towards the street (-X)
+            if (_visuals) Instance(Fixtures.Tent(6, canvasCol.Darkened(i % 3 * 0.06f), false), new Transform3D(basis, p), 220);
+            Collider(new BoxShape3D { Size = new Vector3(4f, 2.2f, 6f) }, new Transform3D(basis, p + Vector3.Up * 1.1f));
+            _footprints.Add((p, 2f, 3f, -Mathf.Pi / 2));
+            if (_visuals && AssetLib.Model(P(i % 2 == 0 ? "metal_jerrycan" : "wooden_crate_01")) is { } extra)
+                Instance(extra, new Transform3D(basis, p + basis * new Vector3(1.6f, 0, 3.6f)), 70);
         }
-        // Black market: an open shipping container with a counter, crates of goods and a trader behind it.
-        var shop = new Vector3(c.X - 16, g, c.Z);
+        {
+            var p = c + new Vector3(20, 0, 18);
+            var basis = new Basis(Vector3.Up, -Mathf.Pi / 2);
+            if (_visuals) Instance(Fixtures.Tent(10, new Color(0.82f, 0.82f, 0.78f), true), new Transform3D(basis, p), 240);
+            Collider(new BoxShape3D { Size = new Vector3(4f, 2.2f, 10f) }, new Transform3D(basis, p + Vector3.Up * 1.1f));
+            _footprints.Add((p, 2f, 5f, -Mathf.Pi / 2));
+            if (_visuals)
+            {
+                if (AssetLib.Model(P("portable_generator")) is { } gen) Instance(gen, new Transform3D(Basis.Identity, p + new Vector3(4, 0, -4)), 80);
+                if (AssetLib.Model(P("flood_lights")) is { } fl) Instance(fl, new Transform3D(new Basis(Vector3.Up, Mathf.Pi), p + new Vector3(-7, 0, -4.5f)), 100);
+                if (AssetLib.Model(P("medical_box")) is { } mb)
+                    for (var k = 0; k < 3; k++) Instance(mb, new Transform3D(Basis.Identity, p + new Vector3(-6.5f, k * 0.3f, 3.5f)), 60);
+            }
+        }
+        // Supply dump in the north-west corner and barriers by the gates.
+        if (_visuals)
+        {
+            var milCrate = AssetLib.Model(P("wooden_military_crate"));
+            var barrier = AssetLib.Model(P("concrete_road_barrier_02"));
+            for (var k = 0; k < 6; k++)
+                if (milCrate is not null) Instance(milCrate, new Transform3D(new Basis(Vector3.Up, k * 0.3f), c + new Vector3(-36 + k % 3 * 1.6f, k / 3 * 0.75f, -38)), 90);
+            if (AssetLib.Model(P("metal_jerrycan")) is { } can)
+                for (var k = 0; k < 4; k++) Instance(can, new Transform3D(new Basis(Vector3.Up, k * 0.5f), c + new Vector3(-30 + k * 0.5f, 0, -38)), 70);
+            if (barrier is not null)
+                foreach (var side in new[] { -1f, 1f })
+                    foreach (var x in new[] { -6f, 6f })
+                        Instance(barrier, new Transform3D(Basis.Identity, c + new Vector3(x, 0, side * (half - 4))), 120);
+        }
+    }
+
+    /// <summary>
+    /// Black market: an open shipping container with a counter, crates of goods and a trader behind it, hidden in the
+    /// industrial district (outside the safe zone — trade there at your own risk). Buys loot and sells at street prices.
+    /// </summary>
+    void BlackMarket(Vector3 shop, Material rust, Material roofFlat)
+    {
+        var wood = Tex("wood_planks_dirt", 2f);
         const float cw = 12f, cd = 4.4f, ch = 2.9f;
         Box(shop + new Vector3(0, ch / 2, -cd / 2), new Vector3(cw, ch, 0.12f), 0, rust);
         Box(shop + new Vector3(-cw / 2, ch / 2, 0), new Vector3(0.12f, ch, cd), 0, rust);
@@ -2508,7 +3871,7 @@ public class WorldGen
         Box(shop + new Vector3(0, 0.5f, 0.9f), new Vector3(cw - 2, 1.0f, 0.6f), 0, wood);         // counter
         Box(shop + new Vector3(0, 1.03f, 0.9f), new Vector3(cw - 1.8f, 0.06f, 0.75f), 0, wood, collide: false);
         Sign(new Transform3D(Basis.Identity, shop + new Vector3(0, ch + 0.75f, cd / 2 + 0.85f)), "MERCADO NEGRO", new Color(0.45f, 0.05f, 0.05f), 9f);
-        Traders.Add((shop + new Vector3(0, 0, -0.4f), Mathf.Pi));   // facing the counter (+Z)
+        Traders.Add(new TraderSpot(shop + new Vector3(0, 0, -0.4f), Mathf.Pi, "black", "MERCADO NEGRO", []));   // facing the counter (+Z)
         _footprints.Add((shop, cw / 2, cd / 2, 0));
         if (_visuals)
         {
@@ -2524,7 +3887,6 @@ public class WorldGen
             if (med is not null) Instance(med, new Transform3D(Basis.Identity, shop + new Vector3(2.5f, 1.06f, 0.9f)), 60);
         }
         Lamp(shop + new Vector3(-cw / 2 - 1.2f, 0, cd / 2 + 1), 0);
-        Lamp(shop + new Vector3(cw / 2 + 1.2f, 0, cd / 2 + 1), 0);
     }
 
     // -----------------------------------------------------------------------
@@ -2577,20 +3939,73 @@ public class WorldGen
             }
         }
 
+        // Countryside between the towns: power lines along every highway (concrete poles, sagging wires, no lamps) and
+        // farmhouses / roadside homes set back from the road, each with a little yard.
+        var rural = new List<Vector2>();
+        foreach (var (a, b, _) in _roads)
+        {
+            var len = a.DistanceTo(b);
+            var dir = (b - a) / len;
+            var normal = new Vector2(-dir.Y, dir.X);
+            Vector3? prevPole = null;
+            for (var s = 24f; s < len - 24; s += 46)
+            {
+                var q = a + dir * s + normal * 7.5f;
+                if (NearSite(q.X, q.Y, 25) || Height(q.X, q.Y) < WaterLevel + 0.4f) { prevPole = null; continue; }
+                var p3 = Ground(q.X, q.Y);
+                RoadPole(p3, new Vector3(-normal.X, 0, -normal.Y), prevPole);
+                prevPole = p3;
+            }
+            for (var s = 120f; s < len - 120; s += rng.RandfRange(170, 340))
+            {
+                var side = rng.Randf() < 0.5f ? 1f : -1f;
+                var p = a + dir * s + normal * side * rng.RandfRange(22, 34);
+                var yaw = Mathf.Atan2(-normal.X * side, -normal.Y * side) + rng.RandfRange(-0.15f, 0.15f);   // facing the road
+                var w = rng.RandfRange(8f, 11f);
+                var d = rng.RandfRange(7f, 9.5f);
+                var two = rng.Randf() < 0.2f;
+                var loot = rng.RandiRange(1, 2);
+                if (rng.Randf() > 0.85f || NearSite(p.X, p.Y, 60) || RoadDistance(p.X, p.Y) < 14) continue;
+                if (rural.Exists(r => r.DistanceSquaredTo(p) < 100 * 100)) continue;
+                var basis = new Basis(Vector3.Up, yaw);
+                float hi = float.MinValue, lo = float.MaxValue;
+                foreach (var (cx, cz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+                {
+                    var c3 = new Vector3(p.X, 0, p.Y) + basis * new Vector3(cx * (w / 2 + 3), 0, cz * (d / 2 + 3));
+                    var hh = Height(c3.X, c3.Z);
+                    hi = Mathf.Max(hi, hh);
+                    lo = Mathf.Min(lo, hh);
+                }
+                if (hi - lo > 1.4f || lo < WaterLevel + 0.8f || !GroundFree(p.X, p.Y)) continue;
+                rural.Add(p);
+                RuralHomes.Add((new Vector3(p.X, hi, p.Y), yaw));
+                var near = Regions.OrderBy(r => new Vector2(r.Center.X - p.X, r.Center.Z - p.Y).LengthSquared()).First();
+                House(new Vector3(p.X, hi, p.Y), w, d, yaw, rng, 1, "Food,Medical,Tool,Clothing,Ammo,Weapon", near.Name, loot, two);
+                // Yard: a water tank on a stand or a woodpile, barrels, a tyre, a parked car.
+                var back = new Vector2(Mathf.Sin(yaw), Mathf.Cos(yaw)) * -(d / 2 + 4);
+                var aside = new Vector2(Mathf.Cos(yaw), -Mathf.Sin(yaw)) * (w / 2 + 3.5f);
+                Prop(barrel, p.X + back.X + aside.X, p.Y + back.Y + aside.Y, yaw, new Vector3(0.56f, 0.9f, 0.56f), 160);
+                Prop(barrels, p.X + back.X - aside.X * 0.6f, p.Y + back.Y - aside.Y * 0.6f, yaw + 1.2f, new Vector3(1.4f, 1f, 0.8f), 160);
+                Prop(tyre, p.X + aside.X * 1.2f, p.Y + aside.Y * 1.2f, yaw * 2, null, 110, 1, 0.3f);
+                var drive = new Vector2(Mathf.Sin(yaw), Mathf.Cos(yaw)) * (d / 2 + 6) + aside * 0.9f;
+                Prop(car, p.X + drive.X, p.Y + drive.Y, yaw + Mathf.Pi / 2, carBox, 450);
+            }
+        }
+
         // Town street furniture.
         foreach (var spec in Towns)
         {
             var t = new Vector3(spec.X, 0, spec.Z);
             var n = (int)MathF.Ceiling(spec.R / TownGrid);
             for (var k = -n; k <= n; k++)
+            foreach (var vertical in new[] { false, true })
             {
-                var sh = StreetHalf(spec, k);
-                if (sh <= 0) continue;
+                var (slo, shi) = Span(spec, k, vertical);
+                if (shi <= slo) continue;
                 var line = k * TownGrid;
-                for (var s = -sh + 12; s <= sh - 12; s += 16)
+                for (var s = slo + 12; s <= shi - 12; s += 16)
                 {
                     if (Mathf.Abs(s - Mathf.Round(s / TownGrid) * TownGrid) < 10) continue;   // keep junctions clear
-                    foreach (var vertical in new[] { false, true })
                     {
                         var side = rng.Randf() < 0.5f ? 1f : -1f;
                         Vector2 At(float along, float across) => vertical ? new Vector2(t.X + line + across, t.Z + along) : new Vector2(t.X + along, t.Z + line + across);
@@ -2697,6 +4112,32 @@ public class WorldGen
     // Vegetation and natural props
     // -----------------------------------------------------------------------
 
+    List<Mesh>? _broad0;
+
+    /// <summary>
+    /// Broadleaf shade tree, photo-scanned (Poly Haven island_tree_02, reduced by tools/build-trees.mjs; Godot generates the distance LODs on import):
+    /// real bark, leaf cards and twisting branches. The scan is ~3.4 m tall, so it is scaled up to a 7–9 m tree.
+    /// </summary>
+    void BroadTree(Vector3 at, float yaw, float scale, bool collide = true)
+    {
+        if (_visuals && _broad0 is null)
+        {
+            const string G = "res://assets/generated/trees/";
+            _broad0 = AssetLib.Meshes($"{G}island_tree_02_lod0.gltf");
+        }
+        var t = new Transform3D(new Basis(Vector3.Up, yaw).Scaled(Vector3.One * scale), at);
+        if (_broad0 is { Count: > 0 })
+        {
+            // Few and scattered, so one node per tree: Godot's own mesh LOD (generated on import) thins each tree by its
+            // own distance. Per-LOD MultiMesh blocks like the firs added thousands of nodes and crashed the client.
+            var node = new MeshInstance3D { Mesh = _broad0[0], Transform = t, CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+                VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self };
+            _root.AddChild(node);
+            _ranged.Add((node, 0, 650, false));
+        }
+        if (collide && _collision) Collider(SharedCylinder(0.22f * scale, 2.4f * scale), new Transform3D(Basis.Identity, at + Vector3.Up * 1.2f * scale));
+    }
+
     void BuildForest()
     {
         var rng = new Godot.RandomNumberGenerator { Seed = (ulong)(Seed * 31 + 5) };
@@ -2717,17 +4158,26 @@ public class WorldGen
 
         // Trees: dense forests in patches, thin elsewhere.
         var placed = 0;
-        for (var tries = 0; tries < 320000 * AreaScale && placed < 34000 * AreaScale; tries++)
+        var broad = 0;
+        for (var tries = 0; tries < 480000 * AreaScale && placed < 50000 * AreaScale; tries++)
         {
             var x = rng.RandfRange(-Half + 6, Half - 6);
             var z = rng.RandfRange(-Half + 6, Half - 6);
-            if (rng.Randf() > ForestDensity(x, z) * 0.9f + 0.02f) continue;
+            if (rng.Randf() > ForestDensity(x, z) * 0.9f + 0.045f) continue;   // + lone trees and copses in the fields
             var y = Height(x, z);
             if (y < WaterLevel + 0.6f || NearSite(x, z, 6) || !GroundFree(x, z)) continue;
             var variant = rng.RandiRange(0, 2);
             var s = rng.RandfRange(0.75f, 1.15f);
+            // Out in the fields and at the edge of the woods: broadleaf trees instead of firs.
+            if (broad < 1800 * AreaScale && ForestDensity(x, z) < 0.3f && rng.Randf() < 0.25f)
+            {
+                broad++;
+                BroadTree(new Vector3(x, y - 0.1f, z), rng.RandfRange(0, Mathf.Tau), rng.RandfRange(2.0f, 2.7f));
+                placed++;
+                continue;
+            }
             var t = new Transform3D(new Basis(Vector3.Up, rng.RandfRange(0, Mathf.Tau)).Scaled(Vector3.One * s), new Vector3(x, y - 0.15f, z));
-            Collider(new CylinderShape3D { Radius = 0.4f * s, Height = 8 }, new Transform3D(Basis.Identity, new Vector3(x, y + 4, z)));
+            if (_collision) Collider(SharedCylinder(0.4f * s, 8), new Transform3D(Basis.Identity, new Vector3(x, y + 4, z)));
             // The visible LODs do not cast shadows themselves: the light LOD2 (~15k triangles) stands in for them in the
             // shadow maps, which are re-rendered for each cascade (the full tree is ~167k triangles).
             if (variant < firLod0.Count) Instance(firLod0[variant], t, 32, shadows: false, chunkSize: Chunk);
@@ -2766,18 +4216,18 @@ public class WorldGen
                     Instance(farMeshes[Math.Min(pick, farMeshes.Count - 1)], t, range, shadows, nearRange - 8);
                 }
                 else Instance(meshes[pick], t, range, shadows, chunkSize: range < 100 ? Chunk : PropChunk);
-                if (collider?.Invoke(s) is { } shape) Collider(shape, new Transform3D(Basis.Identity, new Vector3(x, y + 0.4f * s, z)));
+                if (_collision && collider?.Invoke(s) is { } shape) Collider(shape, new Transform3D(Basis.Identity, new Vector3(x, y + 0.4f * s, z)));
                 count--;
             }
         }
 
         Scatter(sapLod0, 9000, 0.15f, 220, true, 0.9f, 2.2f, farMeshes: sapLod1, nearRange: 45);
         Scatter(ferns, 26000, 0.25f, 70, false, 0.8f, 1.4f);
-        Scatter(shrubs, 7500, 0.05f, 140, true, 0.7f, 1.2f);
+        Scatter(shrubs, 13000, 0.0f, 140, true, 0.7f, 1.3f);
         Scatter(nettles, 10000, 0.1f, 55, false, 0.9f, 1.5f);
-        Scatter(mossRocks, 2400, 0.0f, 320, true, 0.5f, 1.1f, s => new SphereShape3D { Radius = 0.9f * s });
-        Scatter(boulders, 1200, 0.0f, 320, true, 0.8f, 1.6f, s => new SphereShape3D { Radius = 0.7f * s });
-        Scatter(trunks, 1000, 0.3f, 160, true, 0.9f, 1.2f, s => new BoxShape3D { Size = new Vector3(3f * s, 0.3f * s, 0.3f * s) });
-        Scatter(stumps, 1300, 0.3f, 160, true, 0.8f, 1.2f, s => new CylinderShape3D { Radius = 0.45f * s, Height = 0.8f * s });
+        Scatter(mossRocks, 3600, 0.0f, 320, true, 0.5f, 1.1f, s => SharedSphere(0.9f * s));
+        Scatter(boulders, 2000, 0.0f, 320, true, 0.8f, 1.6f, s => SharedSphere(0.7f * s));
+        Scatter(trunks, 1500, 0.2f, 160, true, 0.9f, 1.2f, s => SharedBox(new Vector3(3f * s, 0.3f * s, 0.3f * s)));
+        Scatter(stumps, 1300, 0.3f, 160, true, 0.8f, 1.2f, s => SharedCylinder(0.45f * s, 0.8f * s));
     }
 }

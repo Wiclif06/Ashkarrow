@@ -1,0 +1,4 @@
+Weather sounds, both CC0 1.0 (public domain), from OpenGameArt:
+  rain_loop.ogg  - "Rain (loopable)" by Ylmir (file 1.ogg of "Rain OGG.zip")  https://opengameart.org/content/rain-loopable
+  storm_loop.ogg - "Rain + Long Thunder" by WuxiaScrub (rain-thunder.ogg)       https://opengameart.org/content/rain-long-thunder
+Thunder claps are synthesized in code (Sfx.cs).

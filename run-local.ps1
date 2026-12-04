@@ -85,5 +85,5 @@ if ($AutoTest) {
     & ($godot.FullName -replace '\.exe$', '_console.exe') --path $game @userArgs
 } else {
     Start-Process $godot.FullName -ArgumentList @("--path", "`"$game`"")
-    Write-Host "Jogo aberto. Crie uma conta, clique em HOSPEDAR PARTIDA LOCAL e jogue."
+    Write-Host "Jogo aberto. Crie uma conta, escolha o personagem e clique em CONECTAR."
 }

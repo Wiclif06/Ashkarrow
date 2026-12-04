@@ -23,7 +23,9 @@ public static class AssetLib
         }
         var scene = GD.Load<PackedScene>(path).Instantiate();
         Collect(scene, list);
-        scene.Free();
+        // Deferred: an immediate Free() of this orphan scene once the big world is loaded spun at 100 % CPU while
+        // eating memory without end (the client never finished loading).
+        scene.QueueFree();
         MeshCache[path] = list;
         return list;
     }
@@ -75,6 +77,20 @@ public static class AssetLib
         return ModelCache[key] = merged.GetSurfaceCount() > 0 ? merged : null;
     }
 
+    /// <summary>Only the parts whose node name contains <paramref name="include"/> (e.g. the scope of a rifle), in the
+    /// model's own coordinates.</summary>
+    public static Mesh? ModelPart(string path, string include)
+    {
+        var key = path + "|only:" + include;
+        if (ModelCache.TryGetValue(key, out var cached)) return cached;
+        if (!ResourceLoader.Exists(path)) return ModelCache[key] = null;
+        var root = GD.Load<PackedScene>(path).Instantiate<Node3D>();
+        var merged = new ArrayMesh();
+        Merge(root, root, merged, [], include);
+        root.Free();
+        return ModelCache[key] = merged.GetSurfaceCount() > 0 ? merged : null;
+    }
+
     /// <summary>A single named part of a model file (keeps the importer's automatic LODs).</summary>
     public static Mesh? Part(string path, string nodeName)
     {
@@ -94,9 +110,9 @@ public static class AssetLib
         return t;
     }
 
-    static void Merge(Node n, Node3D root, ArrayMesh target, string[] exclude)
+    static void Merge(Node n, Node3D root, ArrayMesh target, string[] exclude, string? include = null)
     {
-        if (n is MeshInstance3D mi && mi.Mesh is { } mesh && !Excluded(mi.Name, exclude))
+        if (n is MeshInstance3D mi && mi.Mesh is { } mesh && !Excluded(mi.Name, exclude) && (include is null || mi.Name.ToString().Contains(include)))
         {
             var t = RelativeTransform(mi, root);
             for (var s = 0; s < mesh.GetSurfaceCount(); s++)
@@ -125,7 +141,7 @@ public static class AssetLib
                 target.SurfaceSetMaterial(target.GetSurfaceCount() - 1, FixMaterial(mesh.SurfaceGetMaterial(s)));
             }
         }
-        foreach (var c in n.GetChildren()) Merge(c, root, target, exclude);
+        foreach (var c in n.GetChildren()) Merge(c, root, target, exclude, include);
     }
 
     static bool Excluded(string name, string[] exclude)

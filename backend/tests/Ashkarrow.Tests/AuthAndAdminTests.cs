@@ -224,6 +224,31 @@ public class AuthAndAdminTests
     }
 
     [Fact]
+    public async Task Server_vouched_teleport_is_kept()
+    {
+        // A staff /tp or noclip flight done by the game server itself: the next save carries teleported=true.
+        using var host = new TestHost();
+        var (_, c) = await host.PlayerAsync("jumper", new Vec3(0, 0, 0));
+        host.Clock.Advance(TimeSpan.FromSeconds(31));
+        host.Clock.Advance(TimeSpan.FromSeconds(10));
+        var jump = State(new Vec3(2000, 0, 1500)) with { Teleported = true };
+        var res = await Put<StateSaveResult>(host.GameServer(), $"/server/characters/{c.Id}/state", jump);
+        Assert.False(res.PositionRejected);
+        Assert.Equal(0, await host.WithDb(db => db.AntiCheatEvents.CountAsync()));
+    }
+
+    [Fact]
+    public async Task Game_server_restart_clears_players_left_online()
+    {
+        using var host = new TestHost();
+        await host.PlayerAsync("ghost", new Vec3(0, 0, 0));
+        Assert.Equal(1, await host.WithDb(db => db.Accounts.CountAsync(a => a.IsOnline)));
+        var r = await host.GameServer().PostAsync("/server/players/reset-online", null);
+        r.EnsureSuccessStatusCode();
+        Assert.Equal(0, await host.WithDb(db => db.Accounts.CountAsync(a => a.IsOnline)));
+    }
+
+    [Fact]
     public async Task Settings_changes_are_validated_and_audited()
     {
         using var host = new TestHost();

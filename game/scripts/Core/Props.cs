@@ -149,37 +149,131 @@ public static class Props
     /// stuffed main bag, a drawstring collar under a buckled lid, front pocket, side bottle pockets, compression
     /// straps with buckles, padded shoulder straps, grab handle and a rolled sleeping mat strapped underneath.
     /// </summary>
-    public static Node3D Backpack(Color body, bool worn)
+    /// <summary>Look of each bag: colour, size and whether a sleeping mat is strapped under it.</summary>
+    public static (Color Body, float Size, bool Mat) BagLook(string def) => def switch
     {
-        var pack = new Node3D { Name = "Backpack" };
+        "bag_school" => (new Color(0.13f, 0.22f, 0.45f), 0.72f, false),
+        "bag_hiking" => (new Color(0.62f, 0.27f, 0.1f), 0.9f, true),
+        "bag_expedition" => (new Color(0.45f, 0.38f, 0.26f), 1.18f, true),
+        _ => (new Color(0.27f, 0.3f, 0.2f), 1f, true),
+    };
+
+    /// <summary>Bag by item id: the waist pouch or one of the rucksacks (scaled and tinted by rarity).</summary>
+    public static Node3D Bag(string def, bool worn)
+    {
+        if (def == "bag_waist") return WaistPack(worn);
+        var (body, size, mat) = BagLook(def);
+        return Backpack(body, worn, size, mat);
+    }
+
+    /// <summary>Pochete: zipped pouch on a webbing belt.</summary>
+    public static Node3D WaistPack(bool worn)
+    {
+        var n = new Node3D { Name = "WaistPack" };
+        var body = Fabric(new Color(0.08f, 0.08f, 0.09f));
+        var accent = Fabric(new Color(0.7f, 0.2f, 0.12f));
+        var webbing = Fabric(new Color(0.09f, 0.09f, 0.08f));
+        Part(n, RoundedBox(new Vector3(0.24f, 0.12f, 0.08f), 0.035f, 0.012f), body, new Vector3(0, 0, -0.04f));
+        Part(n, RoundedBox(new Vector3(0.2f, 0.012f, 0.084f), 0.004f), accent, new Vector3(0, 0.035f, -0.04f));   // zip line
+        Part(n, RoundedBox(new Vector3(0.03f, 0.015f, 0.01f), 0.003f), Plastic(new Color(0.75f, 0.75f, 0.7f), 0.3f), new Vector3(0.06f, 0.035f, -0.085f));
+        if (worn)
+            foreach (var s in new[] { -1f, 1f })
+                Part(n, RoundedBox(new Vector3(0.012f, 0.03f, 0.26f), 0.004f), webbing, new Vector3(s * 0.16f, 0, 0.08f), new Vector3(0, s * 30, 0));
+        if (!worn) n.Rotation = new Vector3(-Mathf.Pi / 2, 0, 0);
+        return n;
+    }
+
+    public static Node3D Backpack(Color body, bool worn, float size = 1f, bool sleepingMat = true)
+    {
+        var pack = new Node3D { Name = "Pack" };
         var main = Fabric(body);
         var dark = Fabric(body.Darkened(0.45f));
-        var webbing = Fabric(new Color(0.09f, 0.09f, 0.08f));
+        var webbing = Fabric(new Color(0.07f, 0.07f, 0.065f));
         var buckle = Plastic(new Color(0.05f, 0.05f, 0.05f), 0.4f);
+        var mesh = Fabric(new Color(0.12f, 0.12f, 0.12f));
         var mat = Fabric(new Color(0.22f, 0.26f, 0.32f));
+        var zip = Metal(new Color(0.55f, 0.55f, 0.5f), 0.3f);
 
-        Part(pack, RoundedBox(new Vector3(0.32f, 0.5f, 0.2f), 0.07f, 0.025f), main, new Vector3(0, -0.02f, 0.11f));               // main bag
-        Part(pack, RoundedBox(new Vector3(0.3f, 0.07f, 0.17f), 0.03f), dark, new Vector3(0, 0.24f, 0.11f));                       // collar
-        Part(pack, RoundedBox(new Vector3(0.35f, 0.08f, 0.24f), 0.035f, 0.012f), main, new Vector3(0, 0.27f, 0.125f), new Vector3(-6, 0, 0)); // lid
-        Part(pack, RoundedBox(new Vector3(0.24f, 0.2f, 0.07f), 0.03f, 0.01f), main, new Vector3(0, -0.11f, 0.23f));               // front pocket
-        Part(pack, RoundedBox(new Vector3(0.18f, 0.05f, 0.03f), 0.01f), dark, new Vector3(0, -0.02f, 0.262f));                    // pocket flap
+        // Body sits between the shoulder blades and the small of the back, its lid just under the neck.
+        Part(pack, RoundedBox(new Vector3(0.27f, 0.44f, 0.035f), 0.015f, 0.008f), mesh, new Vector3(0, -0.07f, 0.02f));           // padded back panel
+        Part(pack, RoundedBox(new Vector3(0.29f, 0.45f, 0.19f), 0.075f, 0.03f), main, new Vector3(0, -0.07f, 0.125f));            // main bag, stuffed
+        Part(pack, RoundedBox(new Vector3(0.26f, 0.06f, 0.16f), 0.03f, 0.01f), dark, new Vector3(0, 0.16f, 0.12f));              // drawstring collar
+        Part(pack, RoundedBox(new Vector3(0.31f, 0.075f, 0.22f), 0.035f, 0.018f), main, new Vector3(0, 0.185f, 0.135f), new Vector3(-8, 0, 0)); // lid
+        Part(pack, RoundedBox(new Vector3(0.2f, 0.008f, 0.004f), 0.002f), zip, new Vector3(0, 0.19f, 0.247f), new Vector3(-8, 0, 0));          // lid zip
+        Part(pack, RoundedBox(new Vector3(0.22f, 0.2f, 0.06f), 0.03f, 0.012f), main, new Vector3(0, -0.15f, 0.235f));            // front pocket
+        Part(pack, RoundedBox(new Vector3(0.2f, 0.006f, 0.004f), 0.002f), zip, new Vector3(0, -0.06f, 0.266f));
+        Part(pack, RoundedBox(new Vector3(0.018f, 0.03f, 0.006f), 0.002f), zip, new Vector3(0.07f, -0.075f, 0.268f));             // zip puller
         foreach (var s in new[] { -1f, 1f })
         {
-            Part(pack, RoundedBox(new Vector3(0.07f, 0.2f, 0.12f), 0.03f, 0.008f), dark, new Vector3(s * 0.185f, -0.14f, 0.11f));  // side pockets
-            Part(pack, RoundedBox(new Vector3(0.025f, 0.012f, 0.24f), 0.005f), webbing, new Vector3(s * 0.08f, 0.24f, 0.13f), new Vector3(-6, 0, 0)); // lid straps
-            Part(pack, RoundedBox(new Vector3(0.03f, 0.02f, 0.012f), 0.004f), buckle, new Vector3(s * 0.08f, 0.13f, 0.226f));      // lid buckles
-            Part(pack, RoundedBox(new Vector3(0.012f, 0.3f, 0.02f), 0.005f), webbing, new Vector3(s * 0.166f, -0.02f, 0.2f));      // compression straps
-            // Shoulder straps: padded, curving over the shoulder.
-            Part(pack, RoundedBox(new Vector3(0.065f, 0.42f, 0.03f), 0.014f), dark, new Vector3(s * 0.09f, -0.02f, -0.01f), new Vector3(8, 0, s * -4));
-            Part(pack, RoundedBox(new Vector3(0.06f, 0.03f, 0.1f), 0.014f), dark, new Vector3(s * 0.09f, 0.2f, 0.03f));
+            Part(pack, RoundedBox(new Vector3(0.06f, 0.18f, 0.12f), 0.028f, 0.01f), dark, new Vector3(s * 0.165f, -0.19f, 0.12f));  // side bottle pockets
+            Part(pack, RoundedBox(new Vector3(0.022f, 0.01f, 0.2f), 0.004f), webbing, new Vector3(s * 0.075f, 0.205f, 0.14f), new Vector3(-8, 0, 0)); // lid straps
+            Part(pack, RoundedBox(new Vector3(0.03f, 0.02f, 0.012f), 0.004f), buckle, new Vector3(s * 0.075f, 0.08f, 0.23f));       // lid buckles
+            Part(pack, RoundedBox(new Vector3(0.022f, 0.08f, 0.008f), 0.003f), webbing, new Vector3(s * 0.075f, 0.13f, 0.226f));
+            foreach (var y in new[] { 0.02f, -0.14f })                                                                              // side compression straps
+            {
+                Part(pack, RoundedBox(new Vector3(0.008f, 0.02f, 0.16f), 0.003f), webbing, new Vector3(s * 0.147f, y, 0.13f));
+                Part(pack, RoundedBox(new Vector3(0.01f, 0.025f, 0.03f), 0.004f), buckle, new Vector3(s * 0.15f, y, 0.2f));
+            }
+            Part(pack, Cyl(0.012f, 0.012f, 0.008f, 10), buckle, new Vector3(s * 0.1f, -0.3f, 0.2f), new Vector3(90, 0, 0));          // gear loops
         }
-        Part(pack, Torus(0.012f, 0.03f), webbing, new Vector3(0, 0.245f, 0.0f), new Vector3(90, 0, 0), new Vector3(1.4f, 1, 1)); // grab handle
-        // Rolled sleeping mat under the bag, held by two straps.
-        Part(pack, Cyl(0.06f, 0.06f, 0.4f, 16), mat, new Vector3(0, -0.31f, 0.13f), new Vector3(0, 0, 90));
-        foreach (var s in new[] { -1f, 1f })
-            Part(pack, Torus(0.058f, 0.068f), webbing, new Vector3(s * 0.12f, -0.31f, 0.13f), new Vector3(0, 0, 90));
-        if (!worn) pack.Rotation = new Vector3(-Mathf.Pi / 2, 0, 0);   // lying on its back panel
-        return pack;
+        Part(pack, Torus(0.01f, 0.024f), webbing, new Vector3(0, 0.17f, 0.02f), new Vector3(90, 0, 0), new Vector3(1.5f, 1, 1));   // grab handle
+        if (sleepingMat)
+        {
+            // Rolled sleeping mat under the bag, held by two straps.
+            Part(pack, Cyl(0.055f, 0.055f, 0.36f, 18), mat, new Vector3(0, -0.345f, 0.14f), new Vector3(0, 0, 90));
+            foreach (var s in new[] { -1f, 1f })
+                Part(pack, Torus(0.053f, 0.063f), webbing, new Vector3(s * 0.11f, -0.345f, 0.14f), new Vector3(0, 0, 90));
+        }
+        // Scaled inside a holder: the wearer's attachment overwrites the holder's transform every pose.
+        pack.Scale = Vector3.One * size;
+        pack.Position = new Vector3(0, (1 - size) * 0.06f, (size - 1) * 0.1f);
+        var holder = new Node3D { Name = "Backpack" };
+        holder.AddChild(pack);
+        var harness = new Node3D { Name = "Harness" };
+        holder.AddChild(harness);
+        if (worn)
+        {
+            // Harness at the wearer's real size (not scaled with the bag): padded straps over the shoulders and down
+            // the chest, adjuster webbing back to the bag's bottom corners, a sternum strap and, on big packs, a hip belt.
+            foreach (var s in new[] { -1f, 1f })
+            {
+                Strap(harness, new Vector3(s * 0.085f, 0.13f, 0.03f), new Vector3(s * 0.095f, 0.2f, -0.08f), 0.06f, 0.024f, mesh);
+                Strap(harness, new Vector3(s * 0.095f, 0.2f, -0.08f), new Vector3(s * 0.105f, 0.15f, -0.2f), 0.058f, 0.024f, mesh);
+                // Down the chest: over the pectorals, then back in under the ribs.
+                Strap(harness, new Vector3(s * 0.105f, 0.15f, -0.2f), new Vector3(s * 0.11f, 0.04f, -0.255f), 0.056f, 0.022f, mesh);
+                Strap(harness, new Vector3(s * 0.11f, 0.04f, -0.255f), new Vector3(s * 0.125f, -0.08f, -0.235f), 0.054f, 0.022f, mesh);
+                Strap(harness, new Vector3(s * 0.125f, -0.08f, -0.235f), new Vector3(s * 0.15f, -0.22f, -0.1f), 0.022f, 0.008f, webbing);
+                Strap(harness, new Vector3(s * 0.15f, -0.22f, -0.1f), new Vector3(s * 0.14f, -0.27f, 0.05f), 0.022f, 0.008f, webbing);
+                Part(harness, RoundedBox(new Vector3(0.03f, 0.025f, 0.012f), 0.004f), buckle, new Vector3(s * 0.127f, -0.095f, -0.235f), new Vector3(0, 0, s * 10));
+            }
+            Part(harness, RoundedBox(new Vector3(0.21f, 0.016f, 0.008f), 0.003f), webbing, new Vector3(0, 0.06f, -0.262f));               // sternum strap
+            Part(harness, RoundedBox(new Vector3(0.04f, 0.026f, 0.014f), 0.005f), buckle, new Vector3(0, 0.06f, -0.268f));
+            if (size >= 0.85f)
+            {
+                foreach (var s in new[] { -1f, 1f })
+                    Strap(harness, new Vector3(s * 0.1f, -0.36f, 0.03f), new Vector3(s * 0.15f, -0.37f, -0.04f), 0.07f, 0.028f, mesh);   // hip-belt wings on the hips
+            }
+        }
+        else
+            foreach (var s in new[] { -1f, 1f })
+                Part(harness, RoundedBox(new Vector3(0.06f, 0.4f, 0.025f), 0.012f), mesh, new Vector3(s * 0.085f, -0.06f, -0.01f), new Vector3(6, 0, s * -4));
+        if (!worn) holder.Rotation = new Vector3(-Mathf.Pi / 2, 0, 0);   // lying on its back panel
+        return holder;
+    }
+
+    /// <summary>A flat strap (padded or webbing) running from <paramref name="a"/> to <paramref name="b"/>.</summary>
+    static void Strap(Node3D parent, Vector3 a, Vector3 b, float width, float thick, Material mat)
+    {
+        var d = b - a;
+        var len = d.Length() + thick;
+        var mi = new MeshInstance3D { Mesh = RoundedBox(new Vector3(width, thick, len), Mathf.Min(width, thick) * 0.45f), MaterialOverride = mat };
+        parent.AddChild(mi);
+        var fwd = d.Normalized();
+        var side = new Vector3(Mathf.Sign(a.X + b.X + 1e-4f), 0, 0);
+        var up = fwd.Cross(side).Normalized();
+        if (up.LengthSquared() < 0.5f) up = Vector3.Up;
+        // Local Z along the strap, local Y = the strap's face normal (pointing away from the body), X across it.
+        mi.Transform = new Transform3D(new Basis(up.Cross(fwd).Normalized(), up, fwd), (a + b) / 2);
     }
 
     // ------------------------------------------------------------------ items on the ground
@@ -190,9 +284,9 @@ public static class Props
         var n = new Node3D();
         switch (def)
         {
-            case "mil_backpack":
-                var bp = Backpack(new Color(0.27f, 0.3f, 0.2f), worn: false);
-                bp.Position = new Vector3(0, 0.03f, 0.25f);
+            case "mil_backpack" or "bag_school" or "bag_hiking" or "bag_expedition" or "bag_waist":
+                var bp = Bag(def, worn: false);
+                bp.Position = def == "bag_waist" ? new Vector3(0, 0.04f, 0.06f) : new Vector3(0, 0.03f, 0.25f * BagLook(def).Size);
                 n.AddChild(bp);
                 break;
             case "tool_fishingrod":
@@ -224,6 +318,15 @@ public static class Props
                 Part(n, RoundedBox(new Vector3(0.24f, 0.012f, 0.15f), 0.005f), Plastic(new Color(0.16f, 0.16f, 0.18f), 0.5f), new Vector3(0, 0.185f, 0));
                 Part(n, Cyl(0.012f, 0.014f, 0.025f), Plastic(new Color(0.75f, 0.1f, 0.08f)), new Vector3(0.09f, 0.2f, 0.05f));
                 Part(n, Cyl(0.012f, 0.014f, 0.025f), Plastic(new Color(0.12f, 0.12f, 0.12f)), new Vector3(-0.09f, 0.2f, 0.05f));
+                break;
+            case "veh_repairkit":
+                // Red steel tool case with a handle and latches, a wrench strapped on the lid.
+                Part(n, RoundedBox(new Vector3(0.42f, 0.16f, 0.22f), 0.012f), Metal(new Color(0.62f, 0.07f, 0.05f), 0.4f), new Vector3(0, 0.08f, 0));
+                Part(n, RoundedBox(new Vector3(0.43f, 0.012f, 0.225f), 0.004f), Metal(new Color(0.12f, 0.12f, 0.13f), 0.4f), new Vector3(0, 0.12f, 0));
+                Part(n, RoundedBox(new Vector3(0.16f, 0.025f, 0.025f), 0.01f), Plastic(new Color(0.05f, 0.05f, 0.05f), 0.5f), new Vector3(0, 0.185f, 0));
+                Part(n, RoundedBox(new Vector3(0.03f, 0.04f, 0.012f), 0.003f), Metal(new Color(0.75f, 0.75f, 0.77f), 0.25f), new Vector3(-0.13f, 0.12f, 0.112f));
+                Part(n, RoundedBox(new Vector3(0.03f, 0.04f, 0.012f), 0.003f), Metal(new Color(0.75f, 0.75f, 0.77f), 0.25f), new Vector3(0.13f, 0.12f, 0.112f));
+                Part(n, RoundedBox(new Vector3(0.24f, 0.006f, 0.026f), 0.003f), Metal(new Color(0.78f, 0.79f, 0.8f), 0.2f), new Vector3(0.02f, 0.164f, 0.06f), new Vector3(0, 8, 0));
                 break;
             case "veh_sparkplug":
                 Part(n, Cyl(0.008f, 0.01f, 0.05f), Plastic(new Color(0.92f, 0.92f, 0.9f), 0.3f), new Vector3(0, 0.012f, -0.03f), new Vector3(90, 0, 0));
@@ -266,6 +369,16 @@ public static class Props
                 Part(n, Cyl(0.022f, 0.022f, 0.07f, 14), Plastic(new Color(0.85f, 0.45f, 0.1f, 0.8f), 0.2f), new Vector3(0, 0.035f, 0));
                 Part(n, Cyl(0.024f, 0.024f, 0.018f, 14), Plastic(new Color(0.95f, 0.95f, 0.95f), 0.4f), new Vector3(0, 0.079f, 0));
                 Part(n, Cyl(0.0225f, 0.0225f, 0.035f, 14), Plastic(new Color(0.96f, 0.96f, 0.94f), 0.7f), new Vector3(0, 0.035f, 0));
+                break;
+            case "med_dipirona":
+                // Pharmacy box of tablets with a blister strip beside it.
+                Part(n, RoundedBox(new Vector3(0.09f, 0.025f, 0.05f), 0.002f), Plastic(new Color(0.95f, 0.95f, 0.97f), 0.6f), new Vector3(0, 0.0125f, 0));
+                Part(n, RoundedBox(new Vector3(0.092f, 0.026f, 0.012f), 0.001f), Plastic(new Color(0.1f, 0.35f, 0.75f), 0.5f), new Vector3(0, 0.0125f, 0.012f));
+                Part(n, RoundedBox(new Vector3(0.03f, 0.0262f, 0.0122f), 0.001f), Plastic(new Color(0.85f, 0.12f, 0.12f), 0.5f), new Vector3(0.028f, 0.0125f, -0.012f));
+                Part(n, RoundedBox(new Vector3(0.08f, 0.004f, 0.035f), 0.001f), Metal(new Color(0.82f, 0.83f, 0.85f)), new Vector3(0.0f, 0.002f, 0.05f));
+                for (var i = 0; i < 4; i++)
+                    for (var j = 0; j < 2; j++)
+                        Part(n, Sphere(0.0055f, 0.006f, 8), Plastic(new Color(0.97f, 0.97f, 0.97f, 0.8f), 0.2f), new Vector3(-0.027f + i * 0.018f, 0.005f, 0.042f + j * 0.016f));
                 break;
             case "med_morphine":
                 Part(n, Cyl(0.008f, 0.008f, 0.09f, 10), Plastic(new Color(0.9f, 0.92f, 0.95f, 0.6f), 0.1f), new Vector3(0, 0.009f, 0), new Vector3(90, 0, 0));

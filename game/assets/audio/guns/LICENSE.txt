@@ -1,0 +1,9 @@
+Gunshot recordings: "The Free Firearm Sound Library" (Prepared SFX Library), released as CC0 1.0 (public domain).
+Source: https://opengameart.org/content/the-free-firearm-sound-library
+Single shots were cut, mixed to mono and resampled to 44.1 kHz for the game:
+  pistol_9mm (Walther PPQ), pistol_45 (1911), smg (Carl Gustav M45), rifle_556 (AR-15), rifle_762 (AK-47),
+  shotgun (Benelli Nova), sniper (Tikka T3 .30-06), sniper_heavy (Mosin Nagant), distant_rifle (AR-15 mid distance),
+  distant_pistol (1911 mid distance).
+Added later from the same library: pistol_380 (Bersa .380), pistol_38 (Smith & Wesson 642), smg_ppsh (PPSh-41),
+  shotgun_pump (Mossberg), rifle_3006 (Springfield 1917, used pitched down for the .50), rifle_sks (SKS),
+  distant_shotgun (Benelli Nova mid distance), distant_762 (AK-47 mid distance).

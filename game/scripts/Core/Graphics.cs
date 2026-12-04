@@ -74,12 +74,16 @@ public static class Graphics
     {
         Load();
         var upscale = RenderScale < 0.99f;
-        vp.Scaling3DMode = upscale ? Viewport.Scaling3DModeEnum.Fsr2 : Viewport.Scaling3DModeEnum.Bilinear;
+        // Temporal anti-aliasing is what removes the "pixelated" look: grass blades, leaves, fences and power lines
+        // stop crawling and stair-stepping. High/Ultra run FSR 2 even at 100 % scale (its native-AA mode, with
+        // sharpening so the image stays crisp); Medium uses the engine's cheaper TAA; Low keeps FXAA.
+        var temporal = upscale || Preset >= Quality.High;
+        vp.Scaling3DMode = temporal ? Viewport.Scaling3DModeEnum.Fsr2 : Viewport.Scaling3DModeEnum.Bilinear;
         vp.Scaling3DScale = RenderScale;
-        // FSR 2 does its own temporal anti-aliasing; otherwise MSAA on the higher presets, FXAA on the lower ones.
-        vp.Msaa3D = upscale || Preset <= Quality.Medium ? Viewport.Msaa.Disabled : Viewport.Msaa.Msaa2X;
-        vp.ScreenSpaceAA = !upscale && Preset <= Quality.Medium ? Viewport.ScreenSpaceAAEnum.Fxaa : Viewport.ScreenSpaceAAEnum.Disabled;
-        vp.UseTaa = false;
+        vp.FsrSharpness = upscale ? 0.25f : 0.4f;   // lower = sharper (0..2)
+        vp.Msaa3D = Viewport.Msaa.Disabled;         // FSR 2 resolves edges itself; MSAA would only cost frames
+        vp.ScreenSpaceAA = Preset == Quality.Low && !temporal ? Viewport.ScreenSpaceAAEnum.Fxaa : Viewport.ScreenSpaceAAEnum.Disabled;
+        vp.UseTaa = !temporal && Preset == Quality.Medium;
         vp.UseDebanding = Preset >= Quality.High;
         vp.MeshLodThreshold = Preset switch { Quality.Low => 4f, Quality.Medium => 2f, Quality.High => 1f, _ => 0.75f };
         vp.AnisotropicFilteringLevel = Preset >= Quality.High ? Viewport.AnisotropicFiltering.Anisotropy16X : Viewport.AnisotropicFiltering.Anisotropy4X;

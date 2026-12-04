@@ -25,4 +25,5 @@ local/
 # Third-party art: Poly Haven downloads and generated LODs are rebuilt by tools/*.mjs; Mixamo files must not be redistributed
 game/assets/ph/
 game/assets/generated/
+game/assets/ext/
 game/assets/characters/mixamo/

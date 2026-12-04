@@ -68,10 +68,13 @@ public partial class ItemIcons : SubViewport
         {
             if (_queue.Count == 0) return;
             _current = _queue.Dequeue();
-            var model = GroundItems.Build(_current, "icon");
+            // "veh:<type>" asks for a vehicle (staff panel); anything else is an item definition.
+            var model = _current.StartsWith("veh:") && Ashkarrow.Net.VehicleSpecs.All.ContainsKey(_current[4..])
+                ? Ashkarrow.Net.Vehicle.Preview(_current[4..])
+                : GroundItems.Build(_current, "icon");
             model.Rotation = Vector3.Zero;
             _stage.AddChild(model);
-            Frame(model);
+            Frame(model, ItemRules.Weapons.ContainsKey(_current), _current.StartsWith("veh:"));
             _frames = 3;   // let the meshes upload and render before reading back
             return;
         }
@@ -84,7 +87,7 @@ public partial class ItemIcons : SubViewport
         _current = null;
     }
 
-    void Frame(Node3D model)
+    void Frame(Node3D model, bool weapon, bool vehicle)
     {
         var box = new Aabb();
         var first = true;
@@ -96,10 +99,11 @@ public partial class ItemIcons : SubViewport
             first = false;
         }
         var center = box.GetCenter();
-        var dir = new Vector3(0.55f, 0.75f, 1f).Normalized();
+        // Weapons from the side (how a gun is recognised), vehicles three-quarter front, the rest from above.
+        var dir = (weapon ? new Vector3(0.05f, 0.22f, 1f) : vehicle ? new Vector3(0.9f, 0.45f, 1f) : new Vector3(0.55f, 0.75f, 1f)).Normalized();
         _camera.Position = center + dir * 5;
         _camera.LookAt(center, Vector3.Up);
-        _camera.Size = Mathf.Max(box.Size.Length() * 0.92f, 0.05f);
+        _camera.Size = Mathf.Max(weapon ? Mathf.Max(Mathf.Max(box.Size.X, box.Size.Y), box.Size.Z) * 0.72f : box.Size.Length() * (vehicle ? 0.62f : 0.92f), 0.05f);
     }
 }
 

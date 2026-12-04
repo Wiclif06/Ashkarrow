@@ -53,7 +53,7 @@ public static class Outfit
             if (Garments.TryGetValue(def, out var g))
                 foreach (var mi in meshes)
                     if (Shell(mi, def, g) is { } shell) made.Add(shell);
-            if (def == "mil_backpack") made.Add(Backpack(owner, skeleton));
+            if (ItemRules.BagRoom.ContainsKey(def)) made.Add(Backpack(owner, skeleton, def));
             if (def == "cloth_cap") made.Add(Brim(owner, skeleton, def));
         }
         return made;
@@ -185,8 +185,82 @@ public static class Outfit
 
     static StandardMaterial3D Cloth(Color c, float rough = 0.9f) => new() { AlbedoColor = c, Roughness = rough };
 
-    static Node3D Backpack(Node3D owner, Skeleton3D skeleton) =>
-        Attach(owner, skeleton, "Spine2", Props.Backpack(new Color(0.27f, 0.3f, 0.2f), worn: true), new Vector3(0, -0.05f, 0.1f));
+    static StandardMaterial3D? _strap, _leather;
+    static StandardMaterial3D Strap => _strap ??= new StandardMaterial3D { AlbedoColor = new Color(0.12f, 0.12f, 0.1f), Roughness = 0.95f };
+    static StandardMaterial3D Leather => _leather ??= new StandardMaterial3D { AlbedoColor = new Color(0.16f, 0.1f, 0.06f), Roughness = 0.7f };
+
+    /// <summary>
+    /// A weapon carried on the body (see ServerPlayer.Look): a rifle slung across the back with the muzzle up over
+    /// the right shoulder (outside the backpack if one is worn) on a sling; a pistol muzzle-down in a leather thigh
+    /// holster on the right; a knife or tool hanging from the left of the belt (long ones go across the back instead).
+    /// </summary>
+    public static Node3D? Slung(Node3D owner, Skeleton3D skeleton, string place, string weaponId, string? bag)
+    {
+        if (WeaponModels.For(weaponId) is not { } look) return null;
+        var prop = new Node3D { Name = "Slung" };
+        var mesh = new MeshInstance3D { Mesh = look.Mesh, VisibilityRangeEnd = 90 };
+        prop.AddChild(mesh);
+        var box = look.Mesh.GetAabb();
+        var bagDepth = bag is null ? 0f : 0.2f * Props.BagLook(bag).Size + 0.04f;
+        var melee = ItemRules.Weapons.TryGetValue(WeaponModels.Base(weaponId), out var w) && w.Mode == FireMode.Melee;
+        var longMelee = melee && box.End.Y > 0.75f;
+        Basis basis;
+        Vector3 at;
+        string bone;
+        if (place == Cargo.Shoulder || longMelee)
+        {
+            // Flat on the back, diagonal. Rifles point the muzzle up past the right shoulder; long tools the other way.
+            var angle = Mathf.DegToRad(longMelee ? -25f : 62f);
+            basis = longMelee ? new Basis(Vector3.Back, angle) : new Basis(Vector3.Back, angle);
+            var centre = longMelee ? new Vector3(0, box.End.Y * 0.45f, 0) : box.GetCenter();
+            mesh.Position = -centre;
+            at = new Vector3(0, 0.02f, 0.13f + bagDepth + (longMelee ? 0.02f : 0));
+            bone = "Spine2";
+            if (!melee)
+            {
+                // Sling: from the stock across the chest to the muzzle end, drawn as a strap over the back.
+                var a = new Vector3(box.Position.X + 0.08f, box.Position.Y + box.Size.Y * 0.5f, 0) - centre;
+                var b = new Vector3(box.End.X - 0.12f, box.Position.Y + box.Size.Y * 0.55f, 0) - centre;
+                var sling = new MeshInstance3D
+                {
+                    Mesh = new BoxMesh { Size = new Vector3(a.DistanceTo(b), 0.028f, 0.004f) }, MaterialOverride = Strap,
+                    Position = (a + b) / 2 + new Vector3(0, -0.04f, -0.03f), VisibilityRangeEnd = 60,
+                };
+                prop.AddChild(sling);
+            }
+        }
+        else if (place == Cargo.Holster)
+        {
+            // Muzzle down, slide forward, grip back and up, flat against the outside of the right thigh.
+            basis = new Basis(new Vector3(0, -1, 0), new Vector3(0, 0, -1), new Vector3(1, 0, 0));
+            mesh.Position = Vector3.Zero;
+            at = new Vector3(0.1f, -0.13f, 0.0f);
+            bone = "RightUpLeg";
+            var holster = new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(box.End.X * 0.95f, box.Size.Y * 0.75f, box.Size.Z + 0.016f) }, MaterialOverride = Leather,
+                Position = new Vector3(box.End.X * 0.5f + 0.01f, box.Position.Y + box.Size.Y * 0.55f, box.GetCenter().Z), VisibilityRangeEnd = 60,
+            };
+            prop.AddChild(holster);
+        }
+        else
+        {
+            // Handle up at the belt on the left hip, head or blade hanging down, edge forward.
+            basis = new Basis(new Vector3(0, 0, -1), new Vector3(0, -1, 0), new Vector3(-1, 0, 0)) * new Basis(Vector3.Back, Mathf.DegToRad(10));
+            mesh.Position = new Vector3(0, -0.04f, 0);
+            at = new Vector3(-0.19f, -0.04f, 0.02f);
+            bone = "Hips";
+        }
+        // Children of the prop keep their placement; the prop itself takes the orientation in the body frame.
+        var holder = new Node3D();
+        holder.AddChild(prop);
+        prop.Basis = basis;
+        return Attach(owner, skeleton, bone, holder, at);
+    }
+
+    static Node3D Backpack(Node3D owner, Skeleton3D skeleton, string def) => def == "bag_waist"
+        ? Attach(owner, skeleton, "Hips", Props.WaistPack(worn: true), new Vector3(0, 0.02f, -0.12f))
+        : Attach(owner, skeleton, "Spine2", Props.Bag(def, worn: true), new Vector3(0, -0.05f, 0.1f));
 
     static Node3D Brim(Node3D owner, Skeleton3D skeleton, string def)
     {

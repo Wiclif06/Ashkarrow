@@ -11,6 +11,7 @@ public static class Sfx
     static readonly Dictionary<string, AudioStreamWav> Cache = new();
 
     public const string WorldBus = "World";
+    public const string MuffledBus = "Muffled";
 
     /// <summary>Audio routing: world sounds go through an outdoor reverb; the master bus has a limiter so
     /// gunfire never clips.</summary>
@@ -22,7 +23,14 @@ public static class Sfx
         AudioServer.SetBusName(idx, WorldBus);
         AudioServer.SetBusSend(idx, "Master");
         AudioServer.AddBusEffect(idx, new AudioEffectReverb { RoomSize = 0.7f, Damping = 0.55f, Spread = 1f, Wet = 0.18f, Dry = 0.92f, PredelayMsec = 40 });
-        AudioServer.AddBusEffect(0, new AudioEffectLimiter { CeilingDb = -0.5f, ThresholdDb = -3f });
+        // Suppressed shots: a hard low-pass so only the dull "thup" and the action noise remain.
+        var m = AudioServer.BusCount;
+        AudioServer.AddBus();
+        AudioServer.SetBusName(m, MuffledBus);
+        AudioServer.SetBusSend(m, WorldBus);
+        AudioServer.AddBusEffect(m, new AudioEffectLowPassFilter { CutoffHz = 1500, Resonance = 0.5f });
+        // Gunshots are driven hot into this: it keeps them from clipping while letting them sound as loud as they are.
+        AudioServer.AddBusEffect(0, new AudioEffectHardLimiter { CeilingDb = -0.3f, PreGainDb = 0, Release = 0.12f });
     }
 
     public static AudioStreamWav Get(string name)
@@ -34,6 +42,10 @@ public static class Sfx
             "shot" => Gun(crack: 0.02f, body: 0.12f, thump: 62f, tail: 0.45f, seconds: 0.9f),
             "shot_heavy" => Gun(crack: 0.03f, body: 0.22f, thump: 45f, tail: 0.8f, seconds: 1.4f),
             "shotgun" => Gun(crack: 0.015f, body: 0.25f, thump: 50f, tail: 0.6f, seconds: 1.2f),
+            "thunder_near" => Thunder(9f, near: true, seed: 11),
+            "thunder_near2" => Thunder(8f, near: true, seed: 23),
+            "thunder_far" => Thunder(10f, near: false, seed: 37),
+            "thunder_far2" => Thunder(11f, near: false, seed: 53),
             "groan" => Groan(1.6f, 82f),
             "groan_low" => Groan(2.0f, 64f),
             "slash" => Make(0.22f, (t, r) => Noise(r) * Mathf.Pow(Mathf.Sin(Mathf.Clamp(t / 0.16f, 0, 1) * Mathf.Pi), 3) * 0.55f, lowpass: 0.5f),
@@ -63,6 +75,36 @@ public static class Sfx
                  + Mathf.Sin(Mathf.Tau * thump * t * (1f - t * 0.6f)) * Env(t, 0.001f, 0.09f) * 0.9f
                  + lp2 * Env(t, 0.02f, tail) * 4f;
         }, lowpass: 0.85f);
+    }
+
+    /// <summary>Thunder: a close strike opens with a ripping crack, then rolling rumble made of several overlapping
+    /// swells (sound from different parts of the bolt arriving at different times) that slowly dies away.</summary>
+    static AudioStreamWav Thunder(float seconds, bool near, int seed)
+    {
+        var rnd = new Random(seed);
+        var count = near ? 7 : 5;
+        var at = new float[count]; var width = new float[count]; var amp = new float[count];
+        for (var i = 0; i < count; i++)
+        {
+            at[i] = i == 0 ? (near ? 0.05f : 0.6f) : (float)(rnd.NextDouble() * seconds * 0.55);
+            width[i] = (float)(0.25 + rnd.NextDouble() * (near ? 0.9 : 1.6));
+            amp[i] = (float)(0.45 + rnd.NextDouble() * 0.55);
+        }
+        float lp1 = 0, lp2 = 0, lp3 = 0;
+        return Make(seconds, (t, r) =>
+        {
+            var n = Noise(r);
+            lp1 += 0.10f * (n - lp1);
+            lp2 += 0.022f * (n - lp2);
+            lp3 += 0.006f * (n - lp3);
+            var swell = 0f;
+            for (var i = 0; i < count; i++) { var x = (t - at[i]) / width[i]; swell += amp[i] * Mathf.Exp(-x * x); }
+            swell += Env(t, 0.4f, seconds * 0.3f) * 0.5f;
+            var fade = Mathf.Clamp((seconds - t) / 1.5f, 0, 1);
+            var crack = near ? n * Env(t, 0.003f, 0.06f) * 0.9f + lp1 * Env(t, 0.01f, 0.35f) * 4f : 0f;
+            var rumble = lp2 * swell * (near ? 6f : 4.5f) + lp3 * swell * 14f + lp1 * swell * (near ? 1.2f : 0.3f);
+            return (crack + rumble) * fade;
+        }, lowpass: near ? 0.55f : 0.22f);
     }
 
     /// <summary>Guttural voice: sawtooth with wandering pitch, rough amplitude and breath, heavily darkened.</summary>
@@ -101,6 +143,79 @@ public static class Sfx
         return new AudioStreamWav { Format = AudioStreamWav.FormatEnum.Format16Bits, MixRate = Rate, Stereo = false, Data = data };
     }
 
+    static readonly AudioStreamWav?[] Coughs = new AudioStreamWav?[3];
+
+    /// <summary>
+    /// A fit of coughing, synthesised: each cough is a sharp burst of breath noise shaped by two throat resonances,
+    /// with a rough voiced buzz under it, decaying fast; two or three of them in a row, each weaker.
+    /// </summary>
+    static AudioStreamWav CoughStream(int variant)
+    {
+        const int rate = 22050;
+        var rng = new RandomNumberGenerator { Seed = (ulong)(7919 + variant * 104729) };
+        var count = 2 + variant % 2;
+        var total = (int)(rate * (0.32f * count + 0.15f));
+        var samples = new float[total];
+        var t0 = 0;
+        for (var c = 0; c < count; c++)
+        {
+            var len = (int)(rate * rng.RandfRange(0.2f, 0.28f));
+            var gain = 1f - c * 0.22f;
+            var f1 = rng.RandfRange(420, 560) * (1 + variant * 0.04f);
+            var f2 = rng.RandfRange(1250, 1700);
+            // Two band-pass resonators (biquad, constant 0 dB peak) on white noise.
+            (float b0, float a1, float a2) Bp(float f, float q)
+            {
+                var w = Mathf.Tau * f / rate; var alpha = Mathf.Sin(w) / (2 * q); var a0 = 1 + alpha;
+                return (alpha / a0, -2 * Mathf.Cos(w) / a0, (1 - alpha) / a0);
+            }
+            var (b0a, a1a, a2a) = Bp(f1, 2.2f);
+            var (b0b, a1b, a2b) = Bp(f2, 3f);
+            float xa1 = 0, xa2 = 0, ya1 = 0, ya2 = 0, yb1 = 0, yb2 = 0;
+            var phase = 0f;
+            var f0 = rng.RandfRange(105, 135);
+            for (var i = 0; i < len && t0 + i < total; i++)
+            {
+                var t = i / (float)rate;
+                var env = Mathf.Min(1, t / 0.006f) * Mathf.Exp(-t / (0.045f + 0.05f * (1 - c * 0.3f)));
+                var x = rng.RandfRange(-1, 1);
+                var ya = b0a * x - b0a * xa2 - a1a * ya1 - a2a * ya2;
+                var yb = b0b * x - b0b * xa2 - a1b * yb1 - a2b * yb2;
+                xa2 = xa1; xa1 = x; ya2 = ya1; ya1 = ya; yb2 = yb1; yb1 = yb;
+                phase += (f0 * (1 - t * 0.6f) + rng.RandfRange(-8, 8)) / rate;
+                var buzz = (phase % 1f) * 2 - 1;
+                samples[t0 + i] += gain * env * (ya * 2.6f + yb * 1.4f + buzz * 0.18f * Mathf.Exp(-t / 0.05f));
+            }
+            t0 += len + (int)(rate * rng.RandfRange(0.07f, 0.13f));
+        }
+        var peak = 0.001f;
+        foreach (var v in samples) peak = Mathf.Max(peak, Mathf.Abs(v));
+        var data = new byte[total * 2];
+        for (var i = 0; i < total; i++)
+        {
+            var v = (short)(Mathf.Clamp(samples[i] / peak * 0.9f, -1, 1) * 32767);
+            data[i * 2] = (byte)(v & 0xff);
+            data[i * 2 + 1] = (byte)((v >> 8) & 0xff);
+        }
+        return new AudioStreamWav { Format = AudioStreamWav.FormatEnum.Format16Bits, MixRate = rate, Stereo = false, Data = data };
+    }
+
+    /// <summary>Someone coughing at <paramref name="pos"/> (feverish): carries ~30 m. Pitch 1 = male voice, higher = female.</summary>
+    public static void Cough(Node parent, Vector3 pos, float pitch)
+    {
+        var v = GD.RandRange(0, Coughs.Length - 1);
+        var stream = Coughs[v] ??= CoughStream(v);
+        var p = new AudioStreamPlayer3D
+        {
+            Stream = stream, VolumeDb = 2, PitchScale = pitch * (float)GD.RandRange(0.95, 1.05), MaxDistance = 32, UnitSize = 5,
+            Bus = WorldBus, AttenuationFilterCutoffHz = 4000, AttenuationFilterDb = -12,
+        };
+        parent.AddChild(p);
+        p.GlobalPosition = pos;
+        p.Finished += p.QueueFree;
+        p.Play();
+    }
+
     /// <summary>Plays a positional one-shot that frees itself.</summary>
     public static void PlayAt(Node parent, string name, Vector3 pos, float volumeDb = 0, float pitch = 1, float maxDistance = 120)
     {
@@ -113,6 +228,117 @@ public static class Sfx
         p.GlobalPosition = pos;
         p.Finished += p.QueueFree;
         p.Play();
+    }
+
+    // ------------------------------------------------------------------ recorded gunshots (The Free Firearm Sound Library, CC0)
+
+    const string Guns = "res://assets/audio/guns/";
+    static readonly Dictionary<string, AudioStream?> GunCache = new();
+
+    static AudioStream? GunStream(string file)
+    {
+        var path = Guns + file + ".wav";
+        if (!GunCache.TryGetValue(path, out var s))
+            GunCache[path] = s = ResourceLoader.Exists(path) ? GD.Load<AudioStream>(path) : null;
+        return s;
+    }
+
+    public static bool GunLoaded(string file) => GunStream(file) is not null;
+
+    /// <summary>Real gunshot. Close by you hear the full recording; far away a muffled distant take that arrives
+    /// late (sound travels ~343 m/s), so a sniper 300 m off is seen before it is heard.</summary>
+    /// <summary>
+    /// A recorded gunshot. Unsuppressed fire is LOUD: the clip is driven ~12 dB into the master limiter (real shots
+    /// are 150–165 dB; the limiter squeezes the transient so the body and echo come through at full level), carries
+    /// for hundreds of metres, and briefly ducks the rain/wind like your ears do. A suppressed shot is the same weapon
+    /// through a low-pass "can": a muffled crack roughly 25 dB quieter that fades out within ~70 m.
+    /// </summary>
+    public static void PlayGun(Node parent, string sound, Vector3 pos, Vector3 listener, bool suppressed = false)
+    {
+        var dist = pos.DistanceTo(listener);
+        var heavy = sound is "sniper" or "sniper_heavy" or "shotgun" or "shotgun_pump" or "rifle_762" or "rifle_3006" or "rifle_sks";
+        var pistol = sound.StartsWith("pistol") || sound.StartsWith("smg");
+        var shotgun = sound.StartsWith("shotgun");
+        // Far-field take of the same family: pistol, shotgun, 7.62 / full-power rifle, or 5.56.
+        var farName = pistol ? "distant_pistol" : shotgun ? "distant_shotgun" : heavy ? "distant_762" : "distant_rifle";
+        var near = GunStream(sound);
+        if (near is null) { PlayAt(parent, sound == "shotgun" ? "shotgun" : heavy ? "shot_heavy" : "shot", pos, heavy ? 8 : 5, (float)GD.RandRange(0.93, 1.07), 600); return; }
+        var pitch = (float)GD.RandRange(0.96, 1.04);
+        if (suppressed)
+        {
+            if (dist > 75) return;
+            var q = new AudioStreamPlayer3D
+            {
+                Stream = near, VolumeDb = pistol ? -9 : -6, MaxDb = 0, PitchScale = pitch * 1.12f, MaxDistance = 75, UnitSize = 5,
+                Bus = MuffledBus, AttenuationFilterCutoffHz = 2500, AttenuationFilterDb = -18,
+            };
+            parent.AddChild(q);
+            q.GlobalPosition = pos;
+            q.Finished += q.QueueFree;
+            q.Play();
+            return;
+        }
+        // How far a shot carries (open ground): pistols ~1 km, rifles ~1.4 km, full-power rifles and shotguns ~2 km.
+        var range = heavy ? 2000f : pistol ? 1000f : 1400f;
+        if (dist > range) return;
+        if (dist < 25) Deafen(parent, Mathf.Lerp(heavy ? 16f : 12f, 4f, dist / 25f));
+        if (dist < 120)
+        {
+            var p = new AudioStreamPlayer3D
+            {
+                // The .50 uses the .30-06 recording pitched down: a deeper, longer boom.
+                Stream = near, VolumeDb = heavy ? 15 : pistol ? 11 : 13, MaxDb = 24, PitchScale = pitch * (sound == "rifle_3006" ? 0.82f : 1f), MaxDistance = 600, UnitSize = 40,
+                Bus = WorldBus, AttenuationFilterCutoffHz = 9000, AttenuationFilterDb = -8,
+            };
+            parent.AddChild(p);
+            p.GlobalPosition = pos;
+            p.Finished += p.QueueFree;
+            p.Play();
+            // The pressure wave: the same shot an octave down under it, the chest thump of a rifle or shotgun.
+            if (!pistol)
+            {
+                var thump = new AudioStreamPlayer3D { Stream = near, VolumeDb = heavy ? 8 : 4, MaxDb = 18, PitchScale = pitch * 0.55f, MaxDistance = 300, UnitSize = 30, Bus = WorldBus };
+                parent.AddChild(thump);
+                thump.GlobalPosition = pos;
+                thump.Finished += thump.QueueFree;
+                thump.Play();
+            }
+            // Echo off the surroundings: the far-field take arriving a moment later from the same place.
+            if ((GunStream(farName) ?? GunStream(pistol ? "distant_pistol" : "distant_rifle")) is { } echo)
+            {
+                var e = new AudioStreamPlayer3D { Stream = echo, VolumeDb = heavy ? 2 : -2, MaxDb = 12, PitchScale = pitch, MaxDistance = 900, UnitSize = 60, Bus = WorldBus };
+                parent.AddChild(e);
+                e.GlobalPosition = pos;
+                e.Finished += e.QueueFree;
+                parent.GetTree().CreateTimer(0.09 + dist / 900f).Timeout += () => { if (GodotObject.IsInstanceValid(e)) e.Play(); };
+            }
+            return;
+        }
+        // Distant: the far-field recording, darker with range, delayed by the speed of sound — still clearly audible.
+        var far = GunStream(farName) ?? GunStream(pistol ? "distant_pistol" : "distant_rifle") ?? near;
+        var fall = Mathf.Clamp((dist - 120) / (range - 120), 0, 1);
+        var d = new AudioStreamPlayer3D
+        {
+            Stream = far, VolumeDb = (heavy ? 18 : 14) - fall * 14, MaxDb = 24, PitchScale = pitch * (heavy ? 0.9f : 1f) * (sound == "rifle_3006" ? 0.86f : 1f), MaxDistance = range + 100,
+            UnitSize = 160, AttenuationModel = AudioStreamPlayer3D.AttenuationModelEnum.Logarithmic,
+            Bus = WorldBus, AttenuationFilterCutoffHz = 3000, AttenuationFilterDb = -18,
+        };
+        parent.AddChild(d);
+        d.GlobalPosition = pos;
+        d.Finished += d.QueueFree;
+        parent.GetTree().CreateTimer(dist / 343f).Timeout += () => { if (GodotObject.IsInstanceValid(d)) d.Play(); };
+    }
+
+    static Tween? _duck;
+    /// <summary>A close gunshot leaves the ears "closed" for a moment: rain, wind and other weather sounds dip and come back.</summary>
+    static void Deafen(Node parent, float db)
+    {
+        var bus = AudioServer.GetBusIndex("Weather");
+        if (bus < 0) return;
+        _duck?.Kill();
+        AudioServer.SetBusVolumeDb(bus, -db);
+        _duck = parent.GetTree().CreateTween();
+        _duck.TweenMethod(Callable.From<float>(v => AudioServer.SetBusVolumeDb(bus, v)), -db, 0f, 1.8f).SetEase(Tween.EaseType.In).SetTrans(Tween.TransitionType.Quad);
     }
 
     // ------------------------------------------------------------------ recorded zombie voices (OpenGameArt, CC0)

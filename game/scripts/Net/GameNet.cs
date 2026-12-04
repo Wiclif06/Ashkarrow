@@ -57,6 +57,9 @@ public partial class GameNet : Node
     public void SetWorn(string itemId, bool on) => Server?.OnSetWorn(Sender(), itemId, on);
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void MoveToCompartment(string itemId, string compartment) => Server?.OnMoveToCompartment(Sender(), itemId, compartment);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
     public void DropItem(string itemId) => Server?.OnDrop(Sender(), itemId);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
@@ -82,6 +85,21 @@ public partial class GameNet : Node
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
     public void Chat(string text) => Server?.OnChat(Sender(), text);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void StaffRequest(string json) => Server?.OnStaff(Sender(), json);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void EnterVehicle(int id) => Server?.OnEnterVehicle(Sender(), id);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void ExitVehicle() => Server?.OnExitVehicle(Sender());
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void VehicleCrash(int id, float dv) => Server?.OnVehicleCrash(Sender(), id, dv);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
+    public void VehicleMove(int id, Vector3 pos, Quaternion rot, Vector3 vel) => Server?.OnVehicleMove(Sender(), id, pos, rot, vel);
 
     // ---------------------------------------------------------------- server → client
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
@@ -161,4 +179,22 @@ public partial class GameNet : Node
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void Kicked(string reason) => Client?.OnRejected(reason);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void StaffData(string json) => Client?.OnStaffData(json);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void VehicleSpawned(int id, string type, Vector3 pos, Quaternion rot, Color paint) => Client?.OnVehicleSpawned(id, type, pos, rot, paint);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void VehicleRemoved(int id) => Client?.OnVehicleRemoved(id);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void VehicleDriver(int id, int peer) => Client?.OnVehicleDriver(id, peer);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void VehicleDamage(int id, float damage) => Client?.OnVehicleDamage(id, damage);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
+    public void VehicleStates(int[] ids, float[] data) => Client?.OnVehicleStates(ids, data);
 }

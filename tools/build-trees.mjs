@@ -16,6 +16,11 @@ const out = join(root, "game", "assets", "generated", "trees");
 
 const sources = [
   { id: "fir_tree_01", twig: "twig", trunk: /trunk/, drop: [], lods: [{ keep: 0.11, scale: 2.15, segments: 14, keepBranches: true }, { keep: 0.036, scale: 4.9, segments: 8, keepBranches: false, tilt: 0.75 }, { keep: 0.0032, scale: 12.5, segments: 6, keepBranches: false, tilt: 0.9 }] },
+  // Broadleaf shade tree (squares, fields): leaf cards thinned like the needles, small branches thinned by island,
+  // the scanned trunk kept and simplified by vertex clustering on the far LODs.
+  { id: "island_tree_02", twig: "leaves", trunk: null, branch: "branches", drop: [], lods: [
+    { keep: 0.22, scale: 1.45, branchKeep: 0.18, cluster: 0 }, { keep: 0.025, scale: 3.1, branchKeep: 0.06, cluster: 0.05 },
+    { keep: 0.006, scale: 5.6, branchKeep: 0, cluster: 0.16 }] },
   { id: "fir_sapling", twig: "twigs", trunk: null, drop: [], lods: [{ keep: 0.08, scale: 1.8, segments: 0, keepBranches: true }, { keep: 0.02, scale: 3.2, segments: 0, keepBranches: true }] },
 ];
 
@@ -114,6 +119,26 @@ function extract(g, bin, prim, { keepIsland = null, scale = 1, tilt = 0 } = {}) 
   return { P, N, U, I, material: prim.material };
 }
 
+/** Simplifies a mesh by snapping vertices to a grid of the given cell size and dropping collapsed triangles. */
+function cluster(p, cell) {
+  if (!cell) return p;
+  const key = new Map(), P = [], N = [], U = [], I = [], remap = [];
+  for (let v = 0; v < p.P.length / 3; v++) {
+    const k = Math.round(p.P[v * 3] / cell) + "," + Math.round(p.P[v * 3 + 1] / cell) + "," + Math.round(p.P[v * 3 + 2] / cell);
+    let i = key.get(k);
+    if (i === undefined) {
+      i = P.length / 3; key.set(k, i);
+      P.push(p.P[v * 3], p.P[v * 3 + 1], p.P[v * 3 + 2]); N.push(p.N[v * 3], p.N[v * 3 + 1], p.N[v * 3 + 2]); U.push(p.U[v * 2], p.U[v * 2 + 1]);
+    }
+    remap[v] = i;
+  }
+  for (let t = 0; t < p.I.length; t += 3) {
+    const a = remap[p.I[t]], b = remap[p.I[t + 1]], c = remap[p.I[t + 2]];
+    if (a !== b && b !== c && a !== c) I.push(a, b, c);
+  }
+  return { P, N, U, I, material: p.material };
+}
+
 /** Tapered cylinder approximating a scanned trunk, using its height and base radius. */
 function cylinder(g, bin, prim, segments) {
   const pos = reader(g, bin, prim.attributes.POSITION);
@@ -210,7 +235,8 @@ function writeGltf(src, prims, name) {
 
 await mkdir(join(out, "textures"), { recursive: true });
 for (const f of barkTextures) await copyFile(join(root, "game", "assets", "ph", "textures", "bark_brown_02", f), join(out, "textures", f));
-for (const s of sources) {
+const only = process.argv[2];
+for (const s of sources.filter((x) => !only || x.id === only)) {
   const dir = join(raw, s.id);
   const g = JSON.parse(await readFile(join(dir, `${s.id}.gltf`), "utf8"));
   const bin = await readFile(join(dir, g.buffers[0].uri));
@@ -223,6 +249,8 @@ for (const s of sources) {
         const mat = g.materials[prim.material].name;
         if (mat.endsWith(s.twig)) prims.push(extract(g, bin, prim, { keepIsland: (r) => hash(r) < lod.keep, scale: lod.scale, tilt: lod.tilt ?? 0 }));
         else if (s.trunk && s.trunk.test(mat)) { if (lod.segments > 0) prims.push(cylinder(g, bin, prim, lod.segments)); }
+        else if (s.branch && mat.endsWith(s.branch)) { if (lod.branchKeep > 0) prims.push(extract(g, bin, prim, { keepIsland: (r) => hash(r * 3 + 1) < lod.branchKeep })); }
+        else if (s.branch) prims.push(cluster(extract(g, bin, prim), lod.cluster));
         else if (lod.keepBranches) prims.push(extract(g, bin, prim));
       }
       const name = `${variant}_lod${lodIndex}`;

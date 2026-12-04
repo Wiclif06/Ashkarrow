@@ -11,13 +11,13 @@ public partial class MainMenu : Control
     public Action<string>? OnJoin;
     public Action? OnQuit;
 
-    LineEdit _url = null!, _user = null!, _pass = null!, _ip = null!;
+    LineEdit _user = null!, _pass = null!;
     Label _status = null!;
     VBoxContainer _authBox = null!, _playBox = null!;
     Label _who = null!;
-    Button _hostBtn = null!;
+    Button _connectBtn = null!;
+    bool _canHost;
     CharacterSelect _picker = null!;
-    GraphicsPanel _gfx = null!;
 
     /// <summary>The survivor currently selected in the picker.</summary>
     public string SelectedCharacter => _picker.Selected;
@@ -25,6 +25,8 @@ public partial class MainMenu : Control
 
     public string BackendUrl { get; set; } = "http://localhost:5032";
     public string LastUser { get; set; } = "";
+    /// <summary>Game server joined by CONECTAR when this computer cannot host (ASHKARROW_SERVER, default this machine).</summary>
+    public string ServerAddress { get; set; } = "127.0.0.1";
 
     public override void _Ready()
     {
@@ -71,7 +73,6 @@ public partial class MainMenu : Control
         _authBox = new VBoxContainer();
         _authBox.AddThemeConstantOverride("separation", 8);
         left.AddChild(_authBox);
-        _url = Field(_authBox, "Servidor de contas", BackendUrl);
         _user = Field(_authBox, "Usuário", LastUser);
         _pass = Field(_authBox, "Senha", "");
         _pass.Secret = true;
@@ -90,42 +91,24 @@ public partial class MainMenu : Control
         whoRow.AddChild(_who);
         _playBox.AddChild(whoRow);
         _playBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 4) });
-        _hostBtn = Primary("JOGAR  ·  HOSPEDAR PARTIDA", () => OnHost?.Invoke());
-        _playBox.AddChild(_hostBtn);
-        _playBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 6) });
-        _playBox.AddChild(Caption("ENTRAR NO SERVIDOR DE UM AMIGO"));
-        var joinRow = new HBoxContainer();
-        joinRow.AddThemeConstantOverride("separation", 8);
-        _ip = InputField("127.0.0.1");
-        _ip.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        _ip.TextSubmitted += t => OnJoin?.Invoke(t.Trim());
-        joinRow.AddChild(_ip);
-        var join = Ghost("CONECTAR", () => OnJoin?.Invoke(_ip.Text.Trim()));
-        join.CustomMinimumSize = new Vector2(130, 42);
-        joinRow.AddChild(join);
-        _playBox.AddChild(joinRow);
+        _playBox.AddChild(Caption("ESCOLHA COM QUEM VOCÊ VAI NASCER"));
+        _playBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 2) });
+        _connectBtn = Primary("CONECTAR", Connect);
+        _connectBtn.CustomMinimumSize = new Vector2(ColumnWidth, 54);
+        _connectBtn.AddThemeFontSizeOverride("font_size", 18);
+        _playBox.AddChild(_connectBtn);
 
         _status = Ui.Label("", 13, Ui.Accent);
         _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _status.CustomMinimumSize = new Vector2(400, 0);
         left.AddChild(_status);
-        left.AddChild(new Control { CustomMinimumSize = new Vector2(0, 26) });
-        var bottom = new HBoxContainer();
-        bottom.AddThemeConstantOverride("separation", 26);
-        bottom.AddChild(TextButton("GRÁFICOS", () => _gfx.Visible = !_gfx.Visible));
-        bottom.AddChild(TextButton("SAIR", () => OnQuit?.Invoke()));
-        left.AddChild(bottom);
+    }
 
-        _gfx = new GraphicsPanel { Visible = false };
-        _gfx.SetAnchorsPreset(LayoutPreset.Center, true);
-        _gfx.OffsetLeft = -230; _gfx.OffsetRight = 230; _gfx.OffsetTop = -260; _gfx.OffsetBottom = 260;
-        _gfx.OnClose = () => _gfx.Visible = false;
-        AddChild(_gfx);
-
-        var ver = Ui.Label("protótipo · build de desenvolvimento", 11, new Color(1, 1, 1, 0.3f), HorizontalAlignment.Right);
-        ver.SetAnchorsPreset(LayoutPreset.BottomRight, true);
-        ver.OffsetLeft = -420; ver.OffsetTop = -36; ver.OffsetRight = -30; ver.OffsetBottom = -14;
-        AddChild(ver);
+    /// <summary>Hosts the match on a computer with the server key (run-local.ps1), otherwise joins the game server.</summary>
+    void Connect()
+    {
+        if (_canHost) OnHost?.Invoke();
+        else OnJoin?.Invoke(ServerAddress);
     }
 
     const float ColumnWidth = 380;
@@ -214,7 +197,7 @@ public partial class MainMenu : Control
     {
         if (_user.Text.Trim() == "" || _pass.Text == "") { SetStatus("Informe usuário e senha."); return; }
         SetStatus(register ? "Criando conta…" : "Entrando…");
-        OnAuth?.Invoke(_url.Text.Trim(), _user.Text.Trim(), _pass.Text, register);
+        OnAuth?.Invoke(BackendUrl, _user.Text.Trim(), _pass.Text, register);
     }
 
     public void SetStatus(string text) => _status.Text = text;
@@ -225,9 +208,8 @@ public partial class MainMenu : Control
         _playBox.Visible = true;
         _picker.PickerVisible = true;
         _who.Text = $"Conectado como {username}";
-        _hostBtn.Disabled = !canHost;
-        _hostBtn.TooltipText = canHost ? "" : "Este computador não tem a chave de servidor configurada (use run-local.ps1).";
-        SetStatus(canHost ? "" : "Para hospedar, inicie o jogo pelo script run-local.ps1.");
+        _canHost = canHost;
+        SetStatus("");
     }
 }
 

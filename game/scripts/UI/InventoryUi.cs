@@ -17,6 +17,8 @@ public partial class InventoryUi : Control
 {
     public Action<string>? OnUse, OnEquip, OnDrop;
     public Action<string, string>? OnTake, OnPut;
+    /// <summary>Move a carried item into a compartment (pockets, a worn piece's id, shoulder, holster, belt).</summary>
+    public Action<string, string>? OnMove;
     public Action<string, bool>? OnWear;
     public Action<string, string, bool>? OnPickUp;
     public Action<string>? OnNotice;
@@ -41,7 +43,11 @@ public partial class InventoryUi : Control
     readonly HashSet<string> _worn = new();
     readonly Dictionary<string, JsonElement> _items = new();
 
-    GridContainer _bag = null!, _ground = null!, _corpse = null!;
+    VBoxContainer _bag = null!;
+    GridContainer _ground = null!, _corpse = null!;
+    /// <summary>Drop targets: compartment id → its panel.</summary>
+    readonly Dictionary<string, Control> _compPanels = new();
+    public const float Cell = 50, Gap = 4;
     Control _bagZone = null!, _groundZone = null!, _dollZone = null!, _corpseZone = null!;
     Label _weightLabel = null!, _stats = null!, _corpseTitle = null!, _groundEmpty = null!;
     ProgressBar _weightBar = null!;
@@ -62,7 +68,7 @@ public partial class InventoryUi : Control
     bool _pressed;
     Control? _ghost;
 
-    public record Drag(string Kind, string Id, string Def, string Name, string Cid = "");   // Kind: bag, worn, ground, corpse
+    public record Drag(string Kind, string Id, string Def, string Name, string Cid = "", string Meta = "");   // Kind: bag, worn, ground, corpse
 
     public override void _Ready()
     {
@@ -115,7 +121,7 @@ public partial class InventoryUi : Control
         var right = Panel(root, 0);
         right.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         var rightCol = Col(right);
-        rightCol.AddChild(Header("MOCHILA", ""));
+        rightCol.AddChild(Header("INVENTÁRIO", "cada roupa e bolsa tem o seu compartimento · arraste entre eles"));
         var wrow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         wrow.AddThemeConstantOverride("separation", 10);
         _weightBar = Ui.Bar(Ui.Olive, 200, 6);
@@ -127,10 +133,12 @@ public partial class InventoryUi : Control
         rightCol.AddChild(wrow);
         _bagZone = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, MouseFilter = MouseFilterEnum.Pass };
         rightCol.AddChild(_bagZone);
-        _bag = new GridContainer { Columns = 5, SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
-        _bag.AddThemeConstantOverride("h_separation", 8);
-        _bag.AddThemeConstantOverride("v_separation", 8);
-        _bagZone.AddChild(_bag);
+        _bag = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
+        _bag.AddThemeConstantOverride("separation", 8);
+        var pad = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
+        pad.AddThemeConstantOverride("margin_right", 16);
+        _bagZone.AddChild(pad);
+        pad.AddChild(_bag);
         _details = new PanelContainer { CustomMinimumSize = new Vector2(0, 132), MouseFilter = MouseFilterEnum.Stop };
         _details.AddThemeStyleboxOverride("panel", Ui.Box(new Color(0.08f, 0.085f, 0.078f, 0.95f), Edge, 1, 12));
         _detailsBody = new VBoxContainer();
@@ -138,7 +146,7 @@ public partial class InventoryUi : Control
         _details.AddChild(_detailsBody);
         rightCol.AddChild(_details);
 
-        var help = Ui.Label("Arraste: corpo = vestir/segurar · mochila = tirar/pegar · chão = largar     Clique duplo: usar     Tab ou Esc: fechar", 12, new Color(1, 1, 1, 0.5f), HorizontalAlignment.Center);
+        var help = Ui.Label("Arraste: corpo = vestir/segurar · compartimento = guardar ali · chão = largar     Clique duplo: usar     Tab ou Esc: fechar", 12, new Color(1, 1, 1, 0.5f), HorizontalAlignment.Center);
         help.SetAnchorsPreset(LayoutPreset.BottomWide, true);
         help.OffsetTop = -46; help.OffsetBottom = -22;
         AddChild(help);
@@ -270,6 +278,7 @@ public partial class InventoryUi : Control
     {
         _items.Clear();
         _bag.QueueFreeChildren();
+        _compPanels.Clear();
         foreach (var s in _slots.Values) s.Set(null);
         if (_inventory is not { } inv) return;
         double warmth = 0, armor = 0;
@@ -286,20 +295,101 @@ public partial class InventoryUi : Control
                 continue;
             }
             if (id == _equipped) { _slots["Weapon"].Set(Info(it, "worn")); continue; }
-            _bag.AddChild(new ItemTile(Info(it, "bag"), it));
         }
-        if (_bag.GetChildCount() == 0)
-            _bag.AddChild(Ui.Label("Mochila vazia.", 12, Ui.Muted));
-        var weight = inv.GetProperty("weight").GetDouble();
-        var max = inv.GetProperty("maxWeight").GetDouble();
-        _weightBar.MaxValue = max;
-        _weightBar.Value = weight;
-        _weightLabel.Text = $"{weight:0.0} / {max:0} kg";
+        RenderCargo(inv);
         _stats.Text = $"Agasalho +{warmth:0.0} °C     Proteção {Math.Min(armor, 0.5) * 100:0}%";
-        _doll?.SetHeld(_equipped is { } e && _items.TryGetValue(e, out var held) ? held.GetProperty("definitionId").GetString()! : "");
+        _doll?.SetHeld(_equipped is { } e && _items.TryGetValue(e, out var held) ? held.GetProperty("definitionId").GetString()!
+            + (held.TryGetProperty("metadata", out var hm) && ItemRules.Suppressed(hm.ValueKind == System.Text.Json.JsonValueKind.String ? hm.GetString() : null) ? WeaponModels.SuppressedSuffix : "") : "");
         _doll?.SetOutfit(OutfitOf(_worn, _items));
         RenderCorpse();
         ShowDetails(_selected is { } sel && (sel.Kind is "bag" or "worn") && !_items.ContainsKey(sel.Id) ? null : _selected);
+    }
+
+    /// <summary>The carried items, compartment by compartment: weapon hangers, pockets, then every worn piece with room.</summary>
+    void RenderCargo(JsonElement inv)
+    {
+        if (!inv.TryGetProperty("cargo", out var cargo)) return;
+        var place = new Dictionary<string, string>();
+        foreach (var p in cargo.GetProperty("place").EnumerateObject()) place[p.Name] = p.Value.GetString()!;
+        var sizes = new Dictionary<string, int>();
+        foreach (var p in cargo.GetProperty("sizes").EnumerateObject()) sizes[p.Name] = p.Value.GetInt32();
+        var overflow = cargo.GetProperty("overflow").EnumerateArray().Select(o => o.GetString()!).ToHashSet();
+        int SizeOf(string id) => sizes.GetValueOrDefault(id, 1);
+        IEnumerable<JsonElement> In(string comp) => _items.Where(kv => place.GetValueOrDefault(kv.Key) == comp && !overflow.Contains(kv.Key))
+            .Select(kv => kv.Value).OrderByDescending(v => SizeOf(v.GetProperty("id").GetString()!));
+
+        var comps = cargo.GetProperty("compartments").EnumerateArray().ToList();
+        // Weapon hangers in one row.
+        var hangers = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        hangers.AddThemeConstantOverride("separation", 8);
+        _bag.AddChild(hangers);
+        foreach (var c in comps.Where(c => c.GetProperty("weapon").GetBoolean()))
+        {
+            var cid = c.GetProperty("id").GetString()!;
+            var shape = cid switch { Cargo.Shoulder => (4, 2), Cargo.Holster => (2, 1), _ => (1, 1) };
+            var panel = CompPanel(c.GetProperty("name").GetString()!.ToUpperInvariant(), "", null, out var flow, hanger: true);
+            panel.SizeFlagsHorizontal = cid == Cargo.Shoulder ? SizeFlags.ExpandFill : SizeFlags.Fill;
+            hangers.AddChild(panel);
+            _compPanels[cid] = panel;
+            var held = In(cid).FirstOrDefault();
+            if (held.ValueKind == JsonValueKind.Object) flow.AddChild(new ItemTile(Info(held, "bag"), held, shape.Item1, shape.Item2));
+            else flow.AddChild(new EmptyCell(shape.Item1, shape.Item2, cid switch { Cargo.Shoulder => "fuzil / escopeta", Cargo.Holster => "pistola", _ => "faca" }));
+        }
+        foreach (var c in comps.Where(c => !c.GetProperty("weapon").GetBoolean()))
+        {
+            var cid = c.GetProperty("id").GetString()!;
+            var cells = c.GetProperty("cells").GetInt32();
+            var used = c.GetProperty("used").GetInt32();
+            var def = c.GetProperty("def").ValueKind == JsonValueKind.String ? c.GetProperty("def").GetString() : null;
+            var panel = CompPanel(c.GetProperty("name").GetString()!.ToUpperInvariant(), $"{used} / {cells}", def, out var flow);
+            _bag.AddChild(panel);
+            _compPanels[cid] = panel;
+            foreach (var it in In(cid))
+            {
+                var (w, h) = Cargo.Shape(SizeOf(it.GetProperty("id").GetString()!));
+                flow.AddChild(new ItemTile(Info(it, "bag"), it, w, h));
+            }
+            for (var i = used; i < cells; i++) flow.AddChild(new EmptyCell(1, 1, ""));
+        }
+        if (overflow.Count > 0)
+        {
+            var panel = CompPanel("SEM LUGAR — largue ou vista algo com bolsos", "", null, out var flow, danger: true);
+            _bag.AddChild(panel);
+            foreach (var id in overflow.Where(_items.ContainsKey))
+            {
+                var (w, h) = Cargo.Shape(SizeOf(id));
+                flow.AddChild(new ItemTile(Info(_items[id], "bag"), _items[id], w, h));
+            }
+        }
+        var total = cargo.GetProperty("cells").GetInt32();
+        var usedCells = cargo.GetProperty("usedCells").GetInt32();
+        _weightBar.MaxValue = Math.Max(1, total);
+        _weightBar.Value = usedCells;
+        _weightLabel.Text = $"{usedCells} / {total} slots     {inv.GetProperty("weight").GetDouble():0.0} kg";
+    }
+
+    static PanelContainer CompPanel(string title, string count, string? def, out HFlowContainer flow, bool hanger = false, bool danger = false)
+    {
+        var p = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore };
+        p.AddThemeStyleboxOverride("panel", Ui.Box(danger ? new Color(0.16f, 0.05f, 0.04f, 0.9f) : new Color(0.075f, 0.08f, 0.072f, 0.95f),
+            danger ? Ui.Danger : new Color(1, 1, 1, 0.09f), 1, 8));
+        var v = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        v.AddThemeConstantOverride("separation", 6);
+        p.AddChild(v);
+        var head = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        head.AddThemeConstantOverride("separation", 6);
+        v.AddChild(head);
+        if (def is not null) head.AddChild(new ItemIcon { Definition = def, CustomMinimumSize = new Vector2(22, 22) });
+        var t = Ui.Label(title, hanger ? 10 : 12, danger ? Ui.Danger : hanger ? Ui.Muted : Ui.Text);
+        t.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        t.ClipText = true;
+        head.AddChild(t);
+        if (count != "") head.AddChild(Ui.Label(count, 12, Ui.Accent, HorizontalAlignment.Right));
+        flow = new HFlowContainer { MouseFilter = MouseFilterEnum.Ignore };
+        flow.AddThemeConstantOverride("h_separation", (int)Gap);
+        flow.AddThemeConstantOverride("v_separation", (int)Gap);
+        v.AddChild(flow);
+        return p;
     }
 
     void RenderCorpse()
@@ -327,7 +417,8 @@ public partial class InventoryUi : Control
     }
 
     static Drag Info(JsonElement it, string kind, string cid = "") =>
-        new(kind, it.GetProperty("id").GetString()!, it.GetProperty("definitionId").GetString()!, it.GetProperty("name").GetString()!, cid);
+        new(kind, it.GetProperty("id").GetString()!, it.GetProperty("definitionId").GetString()!, it.GetProperty("name").GetString()!, cid,
+            it.TryGetProperty("metadata", out var m) && m.ValueKind == System.Text.Json.JsonValueKind.String ? m.GetString()! : "");
 
     void ShowDetails(Drag? d)
     {
@@ -360,7 +451,9 @@ public partial class InventoryUi : Control
         if (ItemRules.Clothing.TryGetValue(d.Def, out var cd))
             lines.Add($"Veste: {ItemRules.SlotPt(cd.Slot)} · agasalho +{cd.Warmth:0.00} °C" + (cd.Armor > 0 ? $" · proteção {cd.Armor * 100:0}%" : "") + (cd.RainProof ? " · impermeável" : ""));
         if (ItemRules.Weapons.TryGetValue(d.Def, out var w))
-            lines.Add(w.Mode == FireMode.Melee ? $"Arma branca · dano {w.Damage:0}" : $"Dano {w.Damage:0} · pente {w.Magazine} · alcance {w.Range:0} m");
+            lines.Add(w.Mode == FireMode.Melee ? $"Arma branca · dano {w.Damage:0}" : $"Dano {w.Damage:0} · pente {w.Magazine} · alcance {w.Range:0} m"
+                + (ItemRules.Suppressed(d.Meta) ? " · com silenciador" : ItemRules.TakesSuppressor(d.Def) ? " · aceita silenciador" : ""));
+        if (d.Def == ItemRules.Suppressor) lines.Add("Rosqueia no cano de pistola, submetralhadora ou fuzil: o disparo fica bem mais baixo e os zumbis ouvem de perto só.");
         if (ItemRules.Consumables.TryGetValue(d.Def, out var fx))
             lines.Add(string.Join(" · ", new[] { fx.Hunger > 0 ? $"fome +{fx.Hunger:0}" : "", fx.Thirst > 0 ? $"sede +{fx.Thirst:0}" : "", fx.Health > 0 ? $"vida +{fx.Health:0}" : "",
                 fx.StopBleeding ? "para sangramento" : "", fx.FixFractures ? "imobiliza fratura" : "", fx.Infection < 0 ? "trata infecção" : "" }.Where(s => s != "")));
@@ -380,11 +473,15 @@ public partial class InventoryUi : Control
                 if (ItemRules.Clothing.ContainsKey(d.Def)) yield return ("Vestir", () => OnWear?.Invoke(d.Id, true));
                 else if (ItemRules.Weapons.ContainsKey(d.Def)) yield return ("Segurar", () => OnWear?.Invoke(d.Id, true));
                 else if (ItemRules.Consumables.ContainsKey(d.Def)) yield return ("Usar", () => OnUse?.Invoke(d.Id));
+                else if (d.Def == ItemRules.Suppressor) yield return ("Acoplar na arma", () => OnUse?.Invoke(d.Id));
+                else if (d.Def == "veh_repairkit") yield return ("Reparar veículo", () => OnUse?.Invoke(d.Id));
+                if (ItemRules.Suppressed(d.Meta)) yield return ("Tirar silenciador", () => OnUse?.Invoke("detach:" + d.Id));
                 if (_containerId is not null) yield return ("Guardar no corpo", () => OnPut?.Invoke(_containerId, d.Id));
                 yield return ("Largar", () => OnDrop?.Invoke(d.Id));
                 break;
             case "worn":
                 yield return (ItemRules.Weapons.ContainsKey(d.Def) ? "Guardar" : "Tirar", () => OnWear?.Invoke(d.Id, false));
+                if (ItemRules.Suppressed(d.Meta)) yield return ("Tirar silenciador", () => OnUse?.Invoke("detach:" + d.Id));
                 yield return ("Largar", () => OnDrop?.Invoke(d.Id));
                 break;
             case "ground":
@@ -449,9 +546,18 @@ public partial class InventoryUi : Control
     {
         foreach (var s in _slots.Values)
             if (s.Item is not null && s.GetGlobalRect().HasPoint(p)) return s.Item;
-        foreach (var grid in new[] { _bag, _ground, _corpse })
-            foreach (var c in grid.GetChildren())
-                if (c is ItemTile t && t.IsVisibleInTree() && t.GetGlobalRect().HasPoint(p)) return t.Item;
+        foreach (var grid in new Control[] { _bag, _ground, _corpse })
+            if (FindTile(grid, p) is { } hit) return hit;
+        return null;
+    }
+
+    static Drag? FindTile(Node n, Vector2 p)
+    {
+        foreach (var c in n.GetChildren())
+        {
+            if (c is ItemTile t) { if (t.IsVisibleInTree() && t.GetGlobalRect().HasPoint(p)) return t.Item; }
+            else if (FindTile(c, p) is { } hit) return hit;
+        }
         return null;
     }
 
@@ -483,7 +589,7 @@ public partial class InventoryUi : Control
     {
         switch (d.Kind)
         {
-            case "bag" when ItemRules.Consumables.ContainsKey(d.Def): OnUse?.Invoke(d.Id); break;
+            case "bag" when ItemRules.Consumables.ContainsKey(d.Def) || d.Def == "veh_repairkit": OnUse?.Invoke(d.Id); break;
             case "bag" when SlotOf(d.Def) is not null: OnWear?.Invoke(d.Id, true); break;
             case "worn": OnWear?.Invoke(d.Id, false); break;
             case "ground": OnPickUp?.Invoke(d.Cid, "", false); break;
@@ -507,6 +613,16 @@ public partial class InventoryUi : Control
                 case "bag": OnWear?.Invoke(d.Id, true); break;
                 case "ground": OnPickUp?.Invoke(d.Cid, "", true); break;
                 case "corpse": OnPickUp?.Invoke(d.Cid, d.Id, true); break;
+            }
+            return;
+        }
+        if (_compPanels.FirstOrDefault(kv => Over(kv.Value)) is { Value: not null } comp)
+        {
+            switch (d.Kind)
+            {
+                case "bag" or "worn": OnMove?.Invoke(d.Id, comp.Key); break;
+                case "ground": OnPickUp?.Invoke(d.Cid, "", false); break;
+                case "corpse": OnTake?.Invoke(d.Cid, d.Id); break;
             }
             return;
         }
@@ -538,10 +654,52 @@ public partial class InventoryUi : Control
     {
         public readonly Drag Item;
 
-        public ItemTile(Drag item, JsonElement? data)
+        /// <summary>Compact tile spanning w × h cells of a compartment.</summary>
+        void Cells(Drag item, JsonElement? data, int w, int h)
+        {
+            CustomMinimumSize = new Vector2(w * Cell + (w - 1) * Gap, h * Cell + (h - 1) * Gap);
+            var rarity = data?.GetProperty("rarity").GetString() ?? "Common";
+            AddThemeStyleboxOverride("panel", Ui.Box(new Color(0.12f, 0.125f, 0.115f, 0.97f), Ui.RarityColor(rarity) with { A = rarity == "Common" ? 0.25f : 0.75f }, 1, 4));
+            var icon = new ItemIcon { Definition = item.Def, SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
+            AddChild(icon);
+            if (w >= 2)
+            {
+                var name = Ui.Label(item.Name, 9, new Color(1, 1, 1, 0.75f));
+                name.ClipText = true;
+                name.SetAnchorsPreset(LayoutPreset.BottomWide, true);
+                name.OffsetTop = -14; name.OffsetLeft = 3; name.OffsetRight = -3;
+                icon.AddChild(name);
+            }
+            if (data is { } x)
+            {
+                var qty = x.GetProperty("quantity").GetInt32();
+                if (qty > 1)
+                {
+                    var badge = Ui.Label($"{qty}", 10, Ui.Accent, HorizontalAlignment.Right);
+                    badge.SetAnchorsPreset(LayoutPreset.TopRight, true);
+                    badge.OffsetLeft = -30; badge.OffsetRight = -3;
+                    icon.AddChild(badge);
+                }
+                var dur = x.GetProperty("durability").GetDouble();
+                if (dur < 100)
+                {
+                    var bar = new ColorRect { Color = dur > 50 ? Ui.Olive : dur > 20 ? Ui.Accent : Ui.Danger, MouseFilter = MouseFilterEnum.Ignore };
+                    bar.SetAnchorsPreset(LayoutPreset.BottomLeft, true);
+                    bar.OffsetTop = -2; bar.OffsetRight = (float)(dur / 100) * CustomMinimumSize.X;
+                    icon.AddChild(bar);
+                }
+            }
+        }
+
+        public ItemTile(Drag item, JsonElement? data, int w = 0, int h = 0)
         {
             Item = item;
             MouseFilter = MouseFilterEnum.Ignore;
+            if (w > 0)
+            {
+                Cells(item, data, w, h);
+                return;
+            }
             CustomMinimumSize = new Vector2(104, 124);
             var rarity = data?.GetProperty("rarity").GetString() ?? "Common";
             AddThemeStyleboxOverride("panel", Ui.Box(SlotBg, Ui.RarityColor(rarity) with { A = rarity == "Common" ? 0.18f : 0.7f }, 1, 6));
@@ -573,6 +731,18 @@ public partial class InventoryUi : Control
                     v.AddChild(bar);
                 }
             }
+        }
+    }
+
+    /// <summary>An empty cell (or an empty weapon hanger) in a compartment.</summary>
+    partial class EmptyCell : PanelContainer
+    {
+        public EmptyCell(int w, int h, string hint)
+        {
+            MouseFilter = MouseFilterEnum.Ignore;
+            CustomMinimumSize = new Vector2(w * Cell + (w - 1) * Gap, h * Cell + (h - 1) * Gap);
+            AddThemeStyleboxOverride("panel", Ui.Box(new Color(0.05f, 0.052f, 0.048f, 0.9f), new Color(1, 1, 1, 0.06f), 1, 4));
+            if (hint != "") AddChild(Ui.Label(hint, 10, new Color(1, 1, 1, 0.28f), HorizontalAlignment.Center));
         }
     }
 

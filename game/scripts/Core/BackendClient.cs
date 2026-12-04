@@ -30,9 +30,11 @@ public record MoveResult(Guid MovedItemId, Guid? RemainderItemId, int MovedQuant
 public record TraderPriceDto(string ItemDefinitionId, int BuyPrice, int SellPrice, bool Enabled);
 public record BalanceDto(Guid AccountId, long Wallet, long Bank);
 public record TradeResult(long Wallet, long Price, List<Guid> ItemIds);
-public record ItemDefinitionDto(string Id, string Name);
+public record ItemDefinitionDto(string Id, string Name, string Category = "", string Rarity = "Common");
 public record ConsumeResult(Guid ItemId, int ConsumedQuantity, int RemainingQuantity, string DefinitionId);
 public record DeathResult(Guid CharacterId, Guid CorpseContainerId, int ItemsDropped, Vec3 Position);
+public record StaffBanDto(Guid AccountId, string Username, string Reason, DateTime IssuedAt, DateTime? ExpiresAt);
+public record StaffBaseDto(Guid Id, string Name, string? Owner, Vec3 Position, double Radius, int Tier);
 public record SpawnedLoot(Guid SpawnPointId, Guid ItemId, string DefinitionId, int Quantity);
 public record DropResult(Guid ContainerId, Guid ItemId, Vec3 Position, DateTime ExpiresAt);
 public record SpawnPointDto(Guid Id, Guid ContainerId, string Region, int DangerTier, Vec3 Position, bool HasItems, string? ItemId = null, string? ItemName = null);
@@ -103,16 +105,39 @@ public class BackendClient
         Send<DropResult>(HttpMethod.Post, $"/server/items/{itemId}/drop", new { operationId = op, position = pos, actorCharacterId = actor });
     public Task<ConsumeResult> Consume(string op, Guid itemId, int qty, Guid? actor) =>
         Send<ConsumeResult>(HttpMethod.Post, "/server/items/consume", new { operationId = op, itemId, quantity = qty, actorCharacterId = actor });
+    public Task<BalanceDto> Reward(string op, Guid accountId, long amount, string reason) =>
+        Send<BalanceDto>(HttpMethod.Post, "/server/economy/reward", new { operationId = op, accountId, amount, reason });
+    public Task<ItemDto> Attach(string op, Guid weaponId, Guid accessoryId, Guid? actor) =>
+        Send<ItemDto>(HttpMethod.Post, $"/server/items/{weaponId}/attach", new { operationId = op, accessoryItemId = accessoryId, actorCharacterId = actor });
+    public Task<ItemDto> Detach(string op, Guid weaponId, Guid? actor) =>
+        Send<ItemDto>(HttpMethod.Post, $"/server/items/{weaponId}/detach", new { operationId = op, actorCharacterId = actor });
     public Task<List<TraderPriceDto>> TraderPrices() => Send<List<TraderPriceDto>>(HttpMethod.Get, "/server/trader-prices");
     public Task<List<ItemDefinitionDto>> ItemDefinitions() => Send<List<ItemDefinitionDto>>(HttpMethod.Get, "/server/items/definitions");
     public Task<BalanceDto> Balance(Guid accountId) => Send<BalanceDto>(HttpMethod.Get, $"/server/economy/balance/{accountId}");
-    public Task<TradeResult> Buy(string op, Guid characterId, string definitionId, int qty) =>
-        Send<TradeResult>(HttpMethod.Post, "/server/economy/buy", new { operationId = op, characterId, definitionId, quantity = qty });
+    public Task<TradeResult> Buy(string op, Guid characterId, string definitionId, int qty, string? market = null) =>
+        Send<TradeResult>(HttpMethod.Post, "/server/economy/buy", new { operationId = op, characterId, definitionId, quantity = qty, market });
+    public Task<bool> SetCapacity(Guid characterId, double maxWeight, int maxSlots) =>
+        Send<bool>(HttpMethod.Put, $"/server/characters/{characterId}/capacity", new { maxWeight, maxSlots });
     public Task<TradeResult> Sell(string op, Guid characterId, Guid itemId, int qty) =>
         Send<TradeResult>(HttpMethod.Post, "/server/economy/sell", new { operationId = op, characterId, itemId, quantity = qty });
     public Task<bool> UpsertSpawnPoints(object points) => Send<bool>(HttpMethod.Post, "/server/loot/spawn-points", points);
     public Task<List<SpawnPointDto>> SpawnPoints() => Send<List<SpawnPointDto>>(HttpMethod.Get, "/server/loot/spawn-points");
+    public Task<bool> ResetOnline() => Send<bool>(HttpMethod.Post, "/server/players/reset-online");
     public Task<List<SpawnedLoot>> LootTick(int max) => Send<List<SpawnedLoot>>(HttpMethod.Post, "/server/loot/tick", new { maxPoints = max });
     public Task<List<AdminCommandDto>> PendingCommands() => Send<List<AdminCommandDto>>(HttpMethod.Get, "/server/commands/pending");
     public Task<bool> AckCommand(Guid id, string result) => Send<bool>(HttpMethod.Post, $"/server/commands/{id}/ack", new { result });
+
+    // Staff panel (Owner only; the backend re-checks the role) ------------------------
+    /// <summary>Development backends only: put any item in a character's inventory (autotests).</summary>
+    public Task<bool> DevGive(Guid characterId, string def, int qty = 1) => Send<bool>(HttpMethod.Post, "/server/dev/give", new { characterId, definitionId = def, quantity = qty });
+    public Task<bool> StaffGive(Guid actor, string def, int qty) => Send<bool>(HttpMethod.Post, "/server/staff/give", new { actorAccountId = actor, definitionId = def, quantity = qty });
+    public Task<bool> StaffBan(Guid actor, Guid target, string reason, double? hours) =>
+        Send<bool>(HttpMethod.Post, "/server/staff/ban", new { actorAccountId = actor, targetAccountId = target, reason, hours });
+    public Task<bool> StaffUnban(Guid actor, string username) => Send<bool>(HttpMethod.Post, "/server/staff/unban", new { actorAccountId = actor, username });
+    public Task<List<StaffBanDto>> StaffBans() => Send<List<StaffBanDto>>(HttpMethod.Get, "/server/staff/bans");
+    public Task<List<StaffBaseDto>> StaffBases() => Send<List<StaffBaseDto>>(HttpMethod.Get, "/server/staff/bases");
+    public Task<bool> StaffClaimBase(Guid actor, string name, Vec3 pos) => Send<bool>(HttpMethod.Post, "/server/staff/bases", new { actorAccountId = actor, name, position = pos });
+    public Task<bool> StaffDeleteBase(Guid actor, Guid id) => Send<bool>(HttpMethod.Delete, $"/server/staff/bases/{id}?actorAccountId={actor}");
+    public Task<bool> StaffVehicle(Guid actor, string type, Vec3 pos, double yaw) =>
+        Send<bool>(HttpMethod.Post, "/server/staff/vehicles", new { actorAccountId = actor, type, position = pos, yaw });
 }

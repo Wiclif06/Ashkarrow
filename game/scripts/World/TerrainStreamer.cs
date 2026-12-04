@@ -57,7 +57,7 @@ public partial class TerrainStreamer : Node3D
                 mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, task.Result[i]);
                 var cx = tile.Item1 * WorldGen.FarTile + ox * WorldGen.NearTileSize;
                 var cz = tile.Item2 * WorldGen.FarTile + oz * WorldGen.NearTileSize;
-                parts[i] = new MeshInstance3D { Mesh = mesh, MaterialOverride = _material, Position = WorldGen.TileCenter(cx, cz, WorldGen.NearTileSize) };
+                parts[i] = new MeshInstance3D { Mesh = mesh, MaterialOverride = _material, Position = WorldGen.TileCenter(cx, cz, WorldGen.NearTileSize), CastShadow = GeometryInstance3D.ShadowCastingSetting.Off };
                 AddChild(parts[i]);
             }
             _near[tile] = parts;

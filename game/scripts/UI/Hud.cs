@@ -53,6 +53,7 @@ public partial class Hud : Control
         BuildVitals();
         BuildWeapon();
         BuildCrosshair();
+        BuildScope();
         BuildPrompt();
 
         _notices = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore, Alignment = BoxContainer.AlignmentMode.Begin };
@@ -197,6 +198,70 @@ public partial class Hud : Control
         _crosshair.AddChild(new ColorRect { Color = c, Size = new Vector2(2, 2), Position = new Vector2(-1, -1), MouseFilter = MouseFilterEnum.Ignore });
     }
 
+    ScopeView _scope = null!;
+    void BuildScope()
+    {
+        _scope = new ScopeView { MouseFilter = MouseFilterEnum.Ignore, Visible = false };
+        _scope.SetAnchorsPreset(LayoutPreset.FullRect, true);
+        AddChild(_scope);
+        MoveChild(_scope, 1);   // above the world, below the HUD text
+    }
+
+    public void SetScope(bool on) { if (_scope.Visible != on) _scope.Visible = on; }
+
+    /// <summary>
+    /// Looking through a rifle scope: black everywhere except a round eyepiece, a thin dark rim and a soft edge
+    /// shadow, with a duplex reticle (thick outer posts, fine centre cross) and a small centre dot.
+    /// </summary>
+    sealed partial class ScopeView : Control
+    {
+        public override void _Draw()
+        {
+            var size = Size;
+            var c = size / 2;
+            var r = Mathf.Min(size.X, size.Y) * 0.46f;
+            var black = new Color(0, 0, 0);
+            // Outside the eyepiece: a thick ring polygon fills everything beyond the circle.
+            const int n = 96;
+            var ring = new Vector2[n * 2 + 2];
+            var far = size.Length();
+            for (var i = 0; i <= n; i++)
+            {
+                var a = Mathf.Tau * i / n;
+                var d = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+                ring[i] = c + d * r;
+                ring[n * 2 + 1 - i] = c + d * far;
+            }
+            DrawColoredPolygon(ring, black);
+            // Soft shadow inside the rim (eye relief).
+            for (var k = 0; k < 14; k++)
+                DrawArc(c, r - k * 2.2f, 0, Mathf.Tau, n, new Color(0, 0, 0, 0.5f * (1 - k / 14f)), 2.6f, true);
+            DrawArc(c, r, 0, Mathf.Tau, n, new Color(0.05f, 0.05f, 0.05f), 3f, true);
+            // Duplex reticle.
+            var thin = new Color(0.02f, 0.02f, 0.02f, 0.95f);
+            var gap = r * 0.42f;
+            DrawLine(c - new Vector2(r, 0), c - new Vector2(gap, 0), thin, 5f);
+            DrawLine(c + new Vector2(gap, 0), c + new Vector2(r, 0), thin, 5f);
+            DrawLine(c + new Vector2(0, gap), c + new Vector2(0, r), thin, 5f);
+            DrawLine(c - new Vector2(0, r), c - new Vector2(0, gap), thin, 3f);
+            DrawLine(c - new Vector2(gap, 0), c + new Vector2(gap, 0), thin, 1.2f);
+            DrawLine(c - new Vector2(0, gap), c + new Vector2(0, gap), thin, 1.2f);
+            // Mil dots on the fine cross (range estimation).
+            for (var i = 1; i <= 4; i++)
+            {
+                var o = gap * i / 5f;
+                foreach (var p in new[] { new Vector2(o, 0), new Vector2(-o, 0), new Vector2(0, o) })
+                    DrawCircle(c + p, 1.8f, thin);
+            }
+            DrawCircle(c, 1.6f, new Color(0.85f, 0.1f, 0.05f));
+        }
+
+        public override void _Notification(int what)
+        {
+            if (what == NotificationResized) QueueRedraw();
+        }
+    }
+
     void BuildPrompt()
     {
         _promptBox = Pill(new Color(0.02f, 0.02f, 0.02f, 0.45f), 8, 5, 6);
@@ -231,9 +296,11 @@ public partial class Hud : Control
         if (s.GetProperty("armFracture").GetBoolean()) Chip("Braço fraturado", new Color(0.90f, 0.55f, 0.20f));
         var temp = s.GetProperty("temp").GetDouble();
         if (temp < 35.5) Chip($"Frio {temp:0.0}°C", new Color(0.40f, 0.62f, 0.92f));
+        if (s.TryGetProperty("fever", out var fv) && fv.GetDouble() > 0) Chip($"Febre {Mathf.Max(temp, 37.8):0.0}°C — tome dipirona", new Color(0.95f, 0.42f, 0.30f));
         if (s.GetProperty("hunger").GetDouble() < 15) Chip("Faminto", new Color(0.93f, 0.68f, 0.32f));
         if (s.GetProperty("thirst").GetDouble() < 15) Chip("Desidratado", new Color(0.42f, 0.70f, 0.95f));
-        if (s.GetProperty("invincible").GetBoolean()) Chip("Admin", new Color(0.66f, 0.50f, 0.90f));
+        if (s.TryGetProperty("invisible", out var inv) && inv.GetBoolean()) Chip(s.TryGetProperty("noclip", out var nc) && nc.GetBoolean() ? "Invisível · voo" : "Invisível", new Color(0.55f, 0.8f, 0.95f));
+        else if (s.GetProperty("invincible").GetBoolean()) Chip("Admin", new Color(0.66f, 0.50f, 0.90f));
 
         var weaponId = s.GetProperty("weapon").GetString() ?? "fists";
         _weapon.Text = weaponId == "fists" ? "" : s.GetProperty("weaponName").GetString()!.ToUpperInvariant();

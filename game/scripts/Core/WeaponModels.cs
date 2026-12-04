@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 
 namespace Ashkarrow.Core;
@@ -20,24 +21,302 @@ public static class WeaponModels
         /// <summary>Where the hand closes, relative to the model origin in first-person metres (forward, up, right).
         /// Zero for guns (the grip is at the origin); blades move the hand down onto the handle.</summary>
         public Vector3 GripShift { get; init; }
+
+        Vector2? _support;
+        /// <summary>Two-handed guns: where the support hand's wrist goes, in model units (forward along +X, up along +Y):
+        /// under the handguard, just below the bore line (measured from the muzzle's height).</summary>
+        public Vector2 Support => _support ??= SupportPoint(Mesh);
+    }
+
+    static Vector2 SupportPoint(Mesh gun)
+    {
+        var end = gun.GetAabb().End.X;
+        var bore = MuzzleY(gun, end);
+        return new Vector2(Mathf.Min(0.31f, end * 0.42f), bore - 0.05f);
     }
 
     static readonly Dictionary<string, Look?> Cache = new();
+
+    /// <summary>Model id of a weapon with a suppressor screwed on (sent to clients as "rifle_ranger+sup").</summary>
+    public const string SuppressedSuffix = "+sup";
+    public static string Base(string modelId) => modelId.EndsWith(SuppressedSuffix) ? modelId[..^SuppressedSuffix.Length] : modelId;
 
     public static Look? For(string weaponId)
     {
         if (string.IsNullOrEmpty(weaponId) || weaponId == "fists") return null;
         if (Cache.TryGetValue(weaponId, out var cached)) return cached;
+        if (weaponId.EndsWith(SuppressedSuffix)) return Cache[weaponId] = For(Base(weaponId)) is { } b ? WithSuppressor(b, Base(weaponId)) : null;
         return Cache[weaponId] = Build(weaponId);
+    }
+
+    /// <summary>
+    /// Adds a matte-black suppressor can on the muzzle: found from the model's own vertices (the front-most slice),
+    /// so it fits both the scanned pistol and the built rifles.
+    /// </summary>
+    static Look WithSuppressor(Look b, string id)
+    {
+        var src = b.Mesh;
+        var maxX = float.MinValue;
+        var verts = new List<Vector3>();
+        for (var s = 0; s < src.GetSurfaceCount(); s++)
+            foreach (var v in (Vector3[])src.SurfaceGetArrays(s)[(int)Mesh.ArrayType.Vertex]) { verts.Add(v); maxX = Mathf.Max(maxX, v.X); }
+        var front = verts.Where(v => v.X > maxX - 0.012f).ToList();
+        var y = front.Count > 0 ? front.Average(v => v.Y) : 0;
+        var z = front.Count > 0 ? front.Average(v => v.Z) : 0;
+        var pistol = id.StartsWith("pistol");
+        var len = pistol ? 0.13f : id.StartsWith("smg") ? 0.16f : 0.19f;
+        var r = pistol ? 0.0155f : 0.019f;
+        var can = new Kit()
+            .Tube(Suppressor, new Vector3(maxX + len / 2 - 0.006f, y, z), r, len, 18)
+            .Tube(Steel, new Vector3(maxX - 0.004f, y, z), r * 0.8f, 0.014f, 14)          // threaded collar
+            .Tube(Steel, new Vector3(maxX + len - 0.004f, y, z), r * 1.02f, 0.008f, 18)   // end cap
+            .Done();
+        var mesh = new ArrayMesh();
+        foreach (var m in new[] { src, can })
+            for (var s = 0; s < m.GetSurfaceCount(); s++)
+            {
+                mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, m.SurfaceGetArrays(s));
+                mesh.SurfaceSetMaterial(mesh.GetSurfaceCount() - 1, m.SurfaceGetMaterial(s));
+            }
+        return b with { Mesh = mesh };   // grip and support hand stay where they were on the bare gun
     }
 
     static readonly Vector3 HipPistol = new(0.17f, -0.17f, -0.36f);
     static readonly Vector3 HipRifle = new(0.15f, -0.17f, -0.24f);
 
+    /// <summary>
+    /// How a pack model becomes a held weapon. <paramref name="Src"/> is "ext:&lt;key&gt;" (tools/build-weapons.mjs) or
+    /// "ph:&lt;id&gt;" (Poly Haven). Rot turns the file's axes to barrel +X / top +Y (degrees about X, then Y, then Z);
+    /// Length is the real overall length in metres; Grip is where the hand closes, as fractions of the turned model's
+    /// box (guns: top-front of the pistol grip / wrist of the stock; blades and tools: height up the handle, centred on it).
+    /// </summary>
+    public record Spec(string Src, Vector3 Rot, float Length, Vector3 Grip, string[]? Exclude = null, Color? Tint = null, string? Extra = null);
+
+    static readonly Vector3 GunRot = new(0, -90, 0);
+    static readonly Vector3 Up = Vector3.Zero;
+
+    /// <summary>Every weapon in the game and the model it uses (several share a model with another finish or kit).</summary>
+    public static readonly Dictionary<string, Spec> Specs = new()
+    {
+        // pistols
+        ["pistol_vk9"] = new("ph:service_pistol", Up, 0.19f, new(0.22f, 0.39f, 0.5f)),
+        ["pistol_marrow45"] = new("ph:service_pistol", Up, 0.21f, new(0.22f, 0.39f, 0.5f), Tint: new Color(0.78f, 0.66f, 0.48f)),
+        ["pistol_makarov"] = new("ext:makarov", GunRot, 0.161f, new(0.22f, 0.39f, 0.5f), Exclude: ["Magazine"]),
+        ["pistol_luger"] = new("ext:luger", new(0, 90, 0), 0.222f, new(0.25f, 0.42f, 0.5f), Exclude: ["Clip"]),
+        // submachine guns
+        ["smg_rook"] = new("ext:greasegun", GunRot, 0.757f, new(0.24f, 0.57f, 0.5f)),
+        ["smg_suomi"] = new("ext:suomi", GunRot, 0.87f, new(0.38f, 0.5f, 0.5f)),
+        // assault rifles and machine gun
+        ["rifle_ranger"] = new("ext:m4a1", GunRot, 0.84f, new(0.31f, 0.52f, 0.5f)),
+        ["rifle_m4dmr"] = new("ext:m4a1", GunRot, 0.84f, new(0.31f, 0.52f, 0.5f), Exclude: ["Sight"], Tint: new Color(0.86f, 0.78f, 0.62f), Extra: "scope"),
+        ["rifle_kestrel"] = new("ext:ak47", GunRot, 0.88f, new(0.33f, 0.58f, 0.5f)),
+        ["rifle_akm"] = new("ext:ak47", GunRot, 0.88f, new(0.33f, 0.58f, 0.5f), Tint: new Color(0.42f, 0.4f, 0.38f), Extra: "reddot"),
+        ["lmg_rpk"] = new("ext:ak47", GunRot, 1.04f, new(0.33f, 0.58f, 0.5f), Tint: new Color(0.8f, 0.72f, 0.62f), Extra: "bipod"),
+        // bolt-action rifles
+        ["rifle_mosin"] = new("ph:bolt_action_rifle_7_62", Up, 1.23f, new(0.3f, 0.5f, 0.5f), Exclude: ["_scope", "_wrap", "bullet", "bolt_b"]),
+        ["rifle_mosin_pu"] = new("ph:bolt_action_rifle_7_62", Up, 1.23f, new(0.3f, 0.5f, 0.5f), Exclude: ["bullet", "bolt_b"], Extra: "pu"),
+        // shotguns
+        ["shotgun_brakk"] = new("ext:shotgun", GunRot, 1.0f, new(0.34f, 0.55f, 0.5f)),
+        ["shotgun_tactical"] = new("ext:shotgun", GunRot, 0.95f, new(0.34f, 0.55f, 0.5f), Tint: new Color(0.36f, 0.36f, 0.36f), Extra: "reddot"),
+        // sniper rifles
+        ["sniper_harrow"] = new("ext:sniper", new(0, -90, -7.5f), 1.09f, new(0.3f, 0.45f, 0.5f), Exclude: ["Magazine"]),
+        ["sniper_longwatch"] = new("ext:sniper", new(0, -90, -7.5f), 1.3f, new(0.3f, 0.45f, 0.5f), Exclude: ["Magazine"], Tint: new Color(0.45f, 0.45f, 0.42f), Extra: "brake"),
+        // blades, tools and clubs (standing along +Y)
+        ["melee_knife"] = new("ext:combat_knife", Up, 0.30f, new(0.5f, 0.2f, 0.5f)),
+        ["melee_dagger"] = new("ext:dagger", Up, 0.30f, new(0.5f, 0.2f, 0.5f)),
+        ["melee_kitchen"] = new("ext:kitchen_knife", new(0, 0, 90), 0.33f, new(0.5f, 0.17f, 0.5f)),
+        ["melee_kunai"] = new("ext:kunai", new(0, 0, -90), 0.26f, new(0.5f, 0.2f, 0.5f)),
+        ["melee_machete"] = new("ext:machete", new(0, 0, 90), 0.60f, new(0.5f, 0.12f, 0.5f)),
+        ["melee_katana"] = new("ext:katana", Up, 1.0f, new(0.5f, 0.12f, 0.5f)),
+        ["melee_axe"] = new("ext:fireaxe", Up, 0.90f, new(0.5f, 0.14f, 0.5f)),
+        ["melee_hatchet"] = new("ph:hatchet", new(0, 90, 0), 0.38f, new(0.5f, 0.2f, 0.5f)),
+        ["melee_tomahawk"] = new("ext:tomahawk", Up, 0.45f, new(0.5f, 0.18f, 0.5f)),
+        ["melee_tomahawk_tac"] = new("ext:tomahawk_modern", Up, 0.40f, new(0.5f, 0.18f, 0.5f)),
+        ["melee_bigaxe"] = new("ext:twohanded_axe", Up, 0.95f, new(0.5f, 0.12f, 0.5f)),
+        ["melee_hammer"] = new("ext:hammer", Up, 0.34f, new(0.5f, 0.2f, 0.5f)),
+        ["melee_sledge"] = new("ext:sledgehammer", Up, 0.90f, new(0.5f, 0.12f, 0.5f)),
+        ["melee_warhammer"] = new("ext:warhammer", Up, 0.80f, new(0.5f, 0.14f, 0.5f)),
+        ["melee_mace"] = new("ext:mace", Up, 0.70f, new(0.5f, 0.14f, 0.5f)),
+        ["melee_crowbar"] = new("ext:crowbar", new(0, -90, 90), 0.75f, new(0.5f, 0.3f, 0.5f)),
+        ["melee_tireiron"] = new("ext:tireiron", Up, 0.45f, new(0.5f, 0.2f, 0.5f)),
+        ["melee_pipe"] = new("ext:pipe", Up, 0.70f, new(0.5f, 0.14f, 0.5f)),
+        ["melee_bat"] = new("ext:nailbat", Up, 0.85f, new(0.5f, 0.12f, 0.5f)),
+        ["melee_baton"] = new("ext:baton", Up, 0.60f, new(0.5f, 0.14f, 0.5f)),
+        ["melee_shovel"] = new("ext:spade", new(-90, 0, 0), 1.0f, new(0.5f, 0.12f, 0.5f)),
+        ["melee_spear"] = new("ext:spear", Up, 1.6f, new(0.5f, 0.35f, 0.5f)),
+    };
+
+    /// <summary>The finished mesh of a spec (barrel +X, top +Y, grip at the origin), or null when its pack is missing.</summary>
+    static ArrayMesh? SpecMesh(Spec s)
+    {
+        Mesh? raw;
+        var melee = s.Src.StartsWith("ext:") && !IsGunModel(s.Src) || s.Src == "ph:hatchet";
+        if (s.Src.StartsWith("ext:"))
+        {
+            var key = s.Src[4..];
+            if (AssetLib.Model(ExtDir + key + "/model.fbx", s.Exclude ?? []) is not { } src) return null;
+            var mat = ExtMaterial(key, s.Tint);
+            var m = new ArrayMesh();
+            for (var i = 0; i < src.GetSurfaceCount(); i++)
+            {
+                m.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, src.SurfaceGetArrays(i));
+                m.SurfaceSetMaterial(i, mat);
+            }
+            raw = m;
+        }
+        else
+        {
+            var id = s.Src[3..];
+            raw = AssetLib.Model($"{P}{id}/{id}.gltf", s.Exclude ?? (id == "service_pistol" ? ["_b", "magazine", "bullet"] : []));
+            if (raw is null) return null;
+            if (s.Tint is { } tint) raw = Tinted(raw, tint);
+        }
+        var mesh = Fit(raw, s.Rot, s.Length, s.Grip, centreOnHandle: melee);
+        return s.Extra switch
+        {
+            "scope" => Mount(mesh, Scope(), 0.04f),
+            "reddot" => Mount(mesh, RedDot(), 0.02f),
+            "bipod" => Combine(mesh, Bipod()),
+            "brake" => WithBrake(mesh),
+            _ => mesh,
+        };
+    }
+
+    static bool IsGunModel(string src) => src is "ext:ak47" or "ext:m4a1" or "ext:luger" or "ext:makarov" or "ext:greasegun"
+        or "ext:suomi" or "ext:shotgun" or "ext:sniper" or "ext:flaregun";
+
+    /// <summary>Copy of a model with every material re-coloured (albedo multiplied), e.g. a tan-frame pistol.</summary>
+    static ArrayMesh Tinted(Mesh src, Color tint)
+    {
+        var m = new ArrayMesh();
+        for (var i = 0; i < src.GetSurfaceCount(); i++)
+        {
+            m.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, src.SurfaceGetArrays(i));
+            var mat = src.SurfaceGetMaterial(i) is StandardMaterial3D sm ? (StandardMaterial3D)sm.Duplicate() : new StandardMaterial3D();
+            mat.AlbedoColor *= tint;
+            m.SurfaceSetMaterial(i, mat);
+        }
+        return m;
+    }
+
+    static ArrayMesh Combine(params Mesh[] parts)
+    {
+        var mesh = new ArrayMesh();
+        foreach (var p in parts)
+            for (var s = 0; s < p.GetSurfaceCount(); s++)
+            {
+                mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, p.SurfaceGetArrays(s));
+                mesh.SurfaceSetMaterial(mesh.GetSurfaceCount() - 1, p.SurfaceGetMaterial(s));
+            }
+        return mesh;
+    }
+
+    static ArrayMesh Moved(Mesh src, Vector3 by) => Fit(src, Vector3.Zero, 0, Vector3.Zero, offset: by);
+
+    /// <summary>Highest point of the gun over the receiver (just ahead of the grip), where optics are mounted.</summary>
+    static float ReceiverTop(Mesh gun, float from, float to)
+    {
+        var top = 0f;
+        for (var s = 0; s < gun.GetSurfaceCount(); s++)
+            foreach (var v in gun.SurfaceGetArrays(s)[(int)Mesh.ArrayType.Vertex].AsVector3Array())
+                if (v.X > from && v.X < to && Mathf.Abs(v.Z) < 0.03f) top = Mathf.Max(top, v.Y);
+        return top;
+    }
+
+    /// <summary>Puts an optic (built with its base at the origin, centred on its mount) on top of the receiver.</summary>
+    static ArrayMesh Mount(ArrayMesh gun, Mesh optic, float forward) =>
+        Combine(gun, Moved(optic, new Vector3(forward + 0.06f, ReceiverTop(gun, -0.02f, 0.16f) - 0.004f, 0)));
+
+    static Mesh? _scope;
+    /// <summary>The rifle scope of the sniper model (real glass, turrets and rings), sized to a 32 cm 3-9x optic.</summary>
+    static Mesh Scope()
+    {
+        if (_scope is not null) return _scope;
+        var part = AssetLib.ModelPart(ExtDir + "sniper/model.fbx", "Scope");
+        if (part is null)
+            return _scope = new Kit().Tube(Polymer, new Vector3(0, 0.04f, 0), 0.02f, 0.3f).Tube(Lens, new Vector3(0.155f, 0.04f, 0), 0.022f, 0.006f).Done();
+        var m = new ArrayMesh();
+        for (var i = 0; i < part.GetSurfaceCount(); i++)
+        {
+            m.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, part.SurfaceGetArrays(i));
+            m.SurfaceSetMaterial(i, ExtMaterial("sniper"));
+        }
+        return _scope = Fit(m, new Vector3(0, -90, -7.5f), 0.32f, new Vector3(0.5f, 0f, 0.5f));
+    }
+
+    /// <summary>Open reflex (red-dot) sight: low base, a hood frame around a clear window, and the glowing dot.</summary>
+    static Mesh RedDot() => new Kit()
+        .Box(Polymer, new Vector3(0, 0.007f, 0), new Vector3(0.05f, 0.014f, 0.026f))
+        .Box(Polymer, new Vector3(0.012f, 0.029f, 0.0155f), new Vector3(0.02f, 0.032f, 0.004f))
+        .Box(Polymer, new Vector3(0.012f, 0.029f, -0.0155f), new Vector3(0.02f, 0.032f, 0.004f))
+        .Box(Polymer, new Vector3(0.012f, 0.045f, 0), new Vector3(0.02f, 0.004f, 0.035f))
+        .Box(Polymer, new Vector3(-0.012f, 0.018f, 0.009f), new Vector3(0.016f, 0.01f, 0.006f))   // brightness knob
+        .Box(DotGlass, new Vector3(0.02f, 0.029f, 0), new Vector3(0.0015f, 0.03f, 0.027f))
+        .Box(DotLed, new Vector3(0.019f, 0.031f, 0), new Vector3(0.001f, 0.0016f, 0.0016f))
+        .Done();
+
+    static Material? _dotGlass, _dotLed;
+    /// <summary>Red-dot window: almost clear, faintly tinted, so the target is seen through it.</summary>
+    static Material DotGlass => _dotGlass ??= new StandardMaterial3D
+    {
+        AlbedoColor = new Color(0.55f, 0.75f, 0.8f, 0.12f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Metallic = 0.2f, Roughness = 0.02f,
+    };
+    /// <summary>The projected dot, glowing red, unshaded so it reads in any light.</summary>
+    static Material DotLed => _dotLed ??= new StandardMaterial3D
+    {
+        AlbedoColor = new Color(1f, 0.08f, 0.05f), ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, EmissionEnabled = true, Emission = new Color(1f, 0.1f, 0.05f), EmissionEnergyMultiplier = 4f,
+    };
+
+    /// <summary>The RPK: the AK action on a longer, heavier barrel with a bipod folded under it (40-round magazine).</summary>
+    static Mesh Bipod() => new Kit()
+        .Box(Steel, new Vector3(0.45f, 0.0f, 0.018f), new Vector3(0.2f, 0.01f, 0.01f), 4)  // bipod legs folded along the barrel
+        .Box(Steel, new Vector3(0.45f, 0.0f, -0.018f), new Vector3(0.2f, 0.01f, 0.01f), 4)
+        .Done();
+
+    /// <summary>The .50: same action, heavier finish, long fluted barrel with a big two-port muzzle brake.</summary>
+    static ArrayMesh WithBrake(ArrayMesh gun)
+    {
+        var box = gun.GetAabb();
+        var end = box.End.X;
+        var y = MuzzleY(gun, end);
+        return Combine(gun, new Kit()
+            .Box(Steel, new Vector3(end + 0.045f, y, 0), new Vector3(0.09f, 0.042f, 0.05f))
+            .Box(Suppressor, new Vector3(end + 0.03f, y, 0), new Vector3(0.014f, 0.046f, 0.054f))
+            .Box(Suppressor, new Vector3(end + 0.065f, y, 0), new Vector3(0.014f, 0.046f, 0.054f))
+            .Done());
+    }
+
+    static float MuzzleY(Mesh gun, float end)
+    {
+        float sum = 0; var n = 0;
+        for (var s = 0; s < gun.GetSurfaceCount(); s++)
+            foreach (var v in gun.SurfaceGetArrays(s)[(int)Mesh.ArrayType.Vertex].AsVector3Array())
+                if (v.X > end - 0.01f) { sum += v.Y; n++; }
+        return n > 0 ? sum / n : 0;
+    }
+
     static Look? Build(string id)
     {
         var fpRot = new Vector3(0, 90, 0);
         var handRot = new Vector3(0, 0, 90);
+        if (Specs.TryGetValue(id, out var spec) && SpecMesh(spec) is { } built)
+        {
+            var size = built.GetAabb().Size.X;
+            if (ItemRules.Weapons.TryGetValue(id, out var w) && w.Mode == FireMode.Melee)
+            {
+                // Standing along +Y with the hand at the origin: shown like the old knife, cocked forward.
+                var height = built.GetAabb().End.Y;
+                return new Look(built, new Vector3(0, 90, -20), 1f, handRot, new Vector3(0, 0.03f, 0.02f), 1f,
+                    HipPistol + new Vector3(0, Mathf.Clamp(-height * 0.25f, -0.12f, 0), 0.02f), HipPistol, false, height)
+                {
+                    GripShift = new Vector3(0.02f, 0.02f, 0),
+                };
+            }
+            if (id.StartsWith("pistol"))
+                return new Look(built, fpRot, 1.15f, handRot, new Vector3(0, 0.07f, 0.03f), 1.1f, HipPistol, Ads(built, fpRot, 1.15f, 0.34f), false, size);
+            return new Look(built, fpRot, 1f, handRot, new Vector3(0, 0.02f, 0.02f), 1f, HipRifle, Ads(built, fpRot, 1f, 0.2f, spec.Extra), true, size);
+        }
+        // Fallbacks when the art packs are not installed (tools/fetch-assets.mjs, tools/build-weapons.mjs).
         if (id is "melee_knife" or "melee_machete")
         {
             var knife = AssetLib.Model($"{P}fish_knife/fish_knife.gltf") ?? new BoxMesh { Size = new Vector3(0.03f, 0.03f, 0.25f) };
@@ -49,7 +328,7 @@ public static class WeaponModels
                 GripShift = new Vector3(0.02f, -0.05f * fpScale + 0.02f, 0),
             };
         }
-        if (id == "melee_axe") return new Look(Axe(), new Vector3(0, 90, -25), 1f, handRot, new Vector3(0, 0.03f, 0.02f), 1f, HipPistol + new Vector3(0, 0.02f, 0.05f), HipPistol, false, 0.8f);
+        if (id.StartsWith("melee")) return new Look(Axe(), new Vector3(0, 90, -25), 1f, handRot, new Vector3(0, 0.03f, 0.02f), 1f, HipPistol + new Vector3(0, 0.02f, 0.05f), HipPistol, false, 0.8f);
         if (id.StartsWith("pistol"))
         {
             var gun = AssetLib.Model($"{P}service_pistol/service_pistol.gltf", "_b", "magazine", "bullet") ?? new BoxMesh { Size = new Vector3(0.22f, 0.12f, 0.05f) };
@@ -69,19 +348,171 @@ public static class WeaponModels
         return new Look(mesh, fpRot, 1f, handRot, new Vector3(0, 0.02f, 0.02f), 1f, HipRifle, Ads(mesh, fpRot, 1f, 0.2f), true, len);
     }
 
-    /// <summary>Aim-down-sights position: the middle of the top of the gun on the screen centre, a little below the eye.</summary>
-    static Vector3 Ads(Mesh mesh, Vector3 rotDeg, float scale, float distance)
+    /// <summary>Kind of optic on a weapon: "scope" (magnified, shown as a scope picture when aimed), "reddot" or null (iron sights).</summary>
+    public static string? Optic(string id) => id switch
+    {
+        _ when id.StartsWith("sniper_") => "scope",
+        "rifle_m4dmr" or "rifle_mosin_pu" => "scope",
+        _ => Specs.TryGetValue(id, out var s) && s.Extra == "reddot" ? "reddot" : null,
+    };
+
+    /// <summary>Field of view while looking through the scope (75° / magnification).</summary>
+    public static float ScopeFov(string id) => id switch
+    {
+        "sniper_longwatch" => 7.5f,   // 10x
+        "sniper_harrow" => 9.4f,      // 8x
+        "rifle_mosin_pu" => 21f,      // 3.5x PU
+        _ => 18.7f,                   // 4x
+    };
+
+    /// <summary>
+    /// Aim-down-sights position. The line of sight is found on the model itself: the highest points of the thin strip
+    /// along the top of the gun, at the front (front sight) and behind it (rear sight / receiver). The eye sits level
+    /// with the taller of the two, so nothing blocks the view and the front sight lands on the screen centre.
+    /// Red dot: the centre of the window. Scope: the centre of the tube (the scope picture takes over when aimed).
+    /// </summary>
+    static Vector3 Ads(Mesh mesh, Vector3 rotDeg, float scale, float distance, string? optic = null)
     {
         var box = mesh.GetAabb();
-        var sight = new Vector3(box.GetCenter().X * 0.35f, box.End.Y - 0.012f, box.GetCenter().Z);
+        var cz = box.GetCenter().Z;
+        var split = box.Position.X + box.Size.X * 0.7f;
+        float front = float.MinValue, rear = float.MinValue, top = float.MinValue;
+        for (var s = 0; s < mesh.GetSurfaceCount(); s++)
+            foreach (var v in mesh.SurfaceGetArrays(s)[(int)Mesh.ArrayType.Vertex].AsVector3Array())
+            {
+                if (Mathf.Abs(v.Z - cz) > 0.012f) continue;
+                top = Mathf.Max(top, v.Y);
+                if (v.X > split) front = Mathf.Max(front, v.Y);
+                else if (v.X > -0.06f) rear = Mathf.Max(rear, v.Y);
+            }
+        if (top == float.MinValue) top = front = rear = box.End.Y;
+        if (front == float.MinValue) front = top;
+        if (rear == float.MinValue) rear = top;
+        var eye = optic switch
+        {
+            "scope" or "pu" => ReceiverTop(mesh, -0.02f, 0.16f) - 0.024f,
+            "reddot" => ReceiverTop(mesh, -0.02f, 0.16f) - 0.016f,
+            _ => Mathf.Max(front, rear) + 0.0015f,
+        };
+        if (optic is "scope" or "pu") distance += 0.06f;
+        var sight = new Vector3(box.GetCenter().X * 0.35f, eye, cz);
         var basis = Basis.FromEuler(rotDeg * Mathf.Pi / 180f) * Basis.FromScale(Vector3.One * scale);
         var p = basis * sight;
-        return new Vector3(-p.X, -p.Y - 0.004f, -p.Z - distance);
+        return new Vector3(-p.X, -p.Y, -p.Z - distance);
+    }
+
+    // ------------------------------------------------------------------ scanned/modelled packs (tools/build-weapons.mjs)
+
+    public const string ExtDir = "res://assets/ext/weapons/";
+    static readonly Dictionary<string, StandardMaterial3D> ExtMats = new();
+
+    /// <summary>PBR material of a pack model (albedo, normal, roughness, metallic), optionally re-finished with a tint.</summary>
+    public static StandardMaterial3D ExtMaterial(string key, Color? tint = null, float roughnessBias = 0)
+    {
+        var id = $"{key}|{tint}|{roughnessBias}";
+        if (ExtMats.TryGetValue(id, out var m)) return m;
+        var dir = ExtDir + key + "/";
+        m = new StandardMaterial3D
+        {
+            AlbedoColor = tint ?? Colors.White, Roughness = 1 + roughnessBias, Metallic = 0,
+            TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
+            AlbedoTexture = AssetLib.Texture(dir + "albedo.png"),
+        };
+        if (AssetLib.Texture(dir + "normal.png") is { } n) { m.NormalEnabled = true; m.NormalTexture = n; }
+        if (AssetLib.Texture(dir + "roughness.png") is { } r) { m.RoughnessTexture = r; m.RoughnessTextureChannel = BaseMaterial3D.TextureChannel.Red; }
+        if (AssetLib.Texture(dir + "metallic.png") is { } mt) { m.Metallic = 1; m.MetallicTexture = mt; m.MetallicTextureChannel = BaseMaterial3D.TextureChannel.Red; }
+        if (AssetLib.Texture(dir + "emission.png") is { } e) { m.EmissionEnabled = true; m.EmissionTexture = e; m.EmissionEnergyMultiplier = 0.6f; }
+        return ExtMats[id] = m;
+    }
+
+    /// <summary>The pack model as authored (its own axes and units), all surfaces with the PBR material.</summary>
+    public static ArrayMesh? ExtRaw(string key, Color? tint = null)
+    {
+        if (AssetLib.Model(ExtDir + key + "/model.fbx") is not { } src) return null;
+        var mat = ExtMaterial(key, tint);
+        var mesh = new ArrayMesh();
+        for (var s = 0; s < src.GetSurfaceCount(); s++)
+        {
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, src.SurfaceGetArrays(s));
+            mesh.SurfaceSetMaterial(s, mat);
+        }
+        return mesh;
+    }
+
+    /// <summary>
+    /// Re-bakes a mesh: rotate (degrees, applied X then Y then Z), scale so its longest side is <paramref name="length"/>
+    /// metres, then move <paramref name="grip"/> (fractions of the rotated bounding box, 0..1 on each axis) to the origin.
+    /// </summary>
+    public static ArrayMesh Fit(Mesh src, Vector3 rotDeg, float length, Vector3 grip, bool centreOnHandle = false, Vector3? offset = null)
+    {
+        var r = rotDeg * Mathf.Pi / 180f;
+        var basis = new Basis(Vector3.Back, r.Z) * new Basis(Vector3.Up, r.Y) * new Basis(Vector3.Right, r.X);
+        var box = new Aabb();
+        var first = true;
+        for (var s = 0; s < src.GetSurfaceCount(); s++)
+            foreach (var v in src.SurfaceGetArrays(s)[(int)Mesh.ArrayType.Vertex].AsVector3Array())
+            {
+                var p = basis * v;
+                if (first) { box = new Aabb(p, Vector3.Zero); first = false; } else box = box.Expand(p);
+            }
+        var scale = length > 0 ? length / Mathf.Max(box.Size.X, Mathf.Max(box.Size.Y, box.Size.Z)) : 1;
+        var origin = length > 0 ? (box.Position + box.Size * grip) * scale : -(offset ?? Vector3.Zero);
+        if (centreOnHandle && length > 0)
+        {
+            // Blades and tools: centre on the handle itself (the head often sticks out to one side).
+            // Handles are long low-poly tubes, so take the median of the vertices from just under the grip to a
+            // quarter of the way up (the head is higher), which lands on the handle's axis.
+            var y = box.Position.Y + box.Size.Y * grip.Y;
+            var xs = new List<float>();
+            var zs = new List<float>();
+            for (var s = 0; s < src.GetSurfaceCount(); s++)
+                foreach (var v in src.SurfaceGetArrays(s)[(int)Mesh.ArrayType.Vertex].AsVector3Array())
+                {
+                    var p = basis * v;
+                    if (p.Y > y - box.Size.Y * 0.08f && p.Y < y + box.Size.Y * 0.25f) { xs.Add(p.X); zs.Add(p.Z); }
+                }
+            if (xs.Count > 0)
+            {
+                xs.Sort();
+                zs.Sort();
+                origin = new Vector3(xs[xs.Count / 2], y, zs[zs.Count / 2]) * scale;
+            }
+        }
+        var t = new Transform3D(basis.Scaled(Vector3.One * scale), -origin);
+        var mesh = new ArrayMesh();
+        for (var s = 0; s < src.GetSurfaceCount(); s++)
+        {
+            var a = src.SurfaceGetArrays(s);
+            var verts = a[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            for (var i = 0; i < verts.Length; i++) verts[i] = t * verts[i];
+            a[(int)Mesh.ArrayType.Vertex] = verts;
+            if (a[(int)Mesh.ArrayType.Normal].VariantType != Variant.Type.Nil)
+            {
+                var nr = a[(int)Mesh.ArrayType.Normal].AsVector3Array();
+                for (var i = 0; i < nr.Length; i++) nr[i] = (basis * nr[i]).Normalized();
+                a[(int)Mesh.ArrayType.Normal] = nr;
+            }
+            if (a[(int)Mesh.ArrayType.Tangent].VariantType != Variant.Type.Nil)
+            {
+                var tan = a[(int)Mesh.ArrayType.Tangent].AsFloat32Array();
+                for (var i = 0; i + 3 < tan.Length; i += 4)
+                {
+                    var v = (basis * new Vector3(tan[i], tan[i + 1], tan[i + 2])).Normalized();
+                    tan[i] = v.X; tan[i + 1] = v.Y; tan[i + 2] = v.Z;
+                }
+                a[(int)Mesh.ArrayType.Tangent] = tan;
+            }
+            // LODs were generated for the original vertex positions; rebuilding drops them (these meshes are small).
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, a);
+            mesh.SurfaceSetMaterial(s, src.SurfaceGetMaterial(s));
+        }
+        return mesh;
     }
 
     // ------------------------------------------------------------------ built models
 
-    static Material? _steel, _polymer, _wood, _olive, _glass;
+    static Material? _steel, _polymer, _wood, _olive, _glass, _can;
+    static Material Suppressor => _can ??= new StandardMaterial3D { AlbedoColor = new Color(0.05f, 0.05f, 0.055f), Metallic = 0.4f, Roughness = 0.62f };
     static Material Steel => _steel ??= new StandardMaterial3D { AlbedoColor = new Color(0.13f, 0.13f, 0.14f), Metallic = 0.85f, Roughness = 0.38f };
     static Material Polymer => _polymer ??= new StandardMaterial3D { AlbedoColor = new Color(0.07f, 0.07f, 0.075f), Roughness = 0.72f };
     static Material Wood => _wood ??= AssetLib.Surface("brown_planks_05", 0.12f, new Color(0.62f, 0.42f, 0.26f)) ?? new StandardMaterial3D { AlbedoColor = new Color(0.36f, 0.21f, 0.11f), Roughness = 0.55f };
@@ -106,6 +537,14 @@ public static class WeaponModels
         public Kit Box(Material mat, Vector3 center, Vector3 size, float rollDeg = 0)
         {
             Add(new BoxMesh { Size = size }, new Transform3D(new Basis(Vector3.Back, Mathf.DegToRad(rollDeg)), center), mat);
+            return this;
+        }
+
+        /// <summary>Cylinder across the gun (along Z).</summary>
+        public Kit TubeZ(Material mat, Vector3 center, float radius, float length, int sides = 14)
+        {
+            Add(new CylinderMesh { TopRadius = radius, BottomRadius = radius, Height = length, RadialSegments = sides, Rings = 1 },
+                new Transform3D(new Basis(Vector3.Right, Mathf.Pi / 2), center), mat);
             return this;
         }
 

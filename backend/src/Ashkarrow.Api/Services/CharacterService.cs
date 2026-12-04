@@ -24,7 +24,9 @@ public record AdminCommandDto(Guid Id, Guid TargetAccountId, string Type, string
 
 public record CharacterStateUpdate(
     Vec3 Position, double Yaw, double Health, double Hunger, double Thirst, double Energy, double Stamina,
-    double BodyTemperature, double BleedingRate, double Infection, Fracture Fractures);
+    double BodyTemperature, double BleedingRate, double Infection, Fracture Fractures,
+    // Set by the dedicated server when it moved the player itself since the last save (staff /tp, noclip flight).
+    bool Teleported = false);
 
 public record StateSaveResult(bool Accepted, bool PositionRejected, Vec3 Position, string? Reason);
 public record DeathResult(Guid CharacterId, Guid CorpseContainerId, int ItemsDropped, Vec3 Position);
@@ -70,7 +72,7 @@ public class CharacterService(GameDb db, TimeProvider clock, BanService bans, Au
 
     Character NewCharacter(Account account, Vec3 spawn)
     {
-        var container = new Container { Kind = ContainerKind.CharacterInventory, MaxWeight = 35, MaxSlots = 30, CreatedAt = Now };
+        var container = new Container { Kind = ContainerKind.CharacterInventory, MaxWeight = 20, MaxSlots = 12, CreatedAt = Now };
         var character = new Character
         {
             AccountId = account.Id, Name = account.Username, CreatedAt = Now, InventoryContainerId = container.Id,
@@ -99,6 +101,18 @@ public class CharacterService(GameDb db, TimeProvider clock, BanService bans, Au
     }
 
     /// <summary>Periodic autosave from the dedicated server. Rejects implausible position jumps.</summary>
+    /// <summary>The game server sets how much the character can carry (base pockets plus the backpack worn).</summary>
+    public async Task<bool> SetCapacityAsync(Guid characterId, double maxWeight, int maxSlots, CancellationToken ct)
+    {
+        if (maxWeight is < 1 or > 500 || maxSlots is < 1 or > 200) throw GameException.Invalid("invalid_capacity", "Invalid capacity.");
+        var c = await db.Characters.AsNoTracking().FirstOrDefaultAsync(x => x.Id == characterId, ct) ?? throw GameException.NotFound("Character");
+        var container = await db.Containers.FirstOrDefaultAsync(x => x.Id == c.InventoryContainerId, ct) ?? throw GameException.NotFound("Inventory");
+        container.MaxWeight = maxWeight;
+        container.MaxSlots = maxSlots;
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
     public async Task<StateSaveResult> SaveStateAsync(Guid characterId, CharacterStateUpdate s, CancellationToken ct)
     {
         var c = await db.Characters.FirstOrDefaultAsync(x => x.Id == characterId, ct) ?? throw GameException.NotFound("Character");
@@ -107,7 +121,7 @@ public class CharacterService(GameDb db, TimeProvider clock, BanService bans, Au
 
         var positionRejected = false;
         string? reason = null;
-        var teleportAllowed = c.TeleportAllowedUntil is { } until && until > Now;
+        var teleportAllowed = s.Teleported || c.TeleportAllowedUntil is { } until && until > Now;
         if (c.LastStateAt is { } last && !teleportAllowed)
         {
             var seconds = Math.Max((Now - last).TotalSeconds, 0.5);

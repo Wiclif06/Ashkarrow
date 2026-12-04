@@ -55,7 +55,7 @@ public class AppearanceAndClothingTests
         await Post<object>(server, "/server/loot/spawn-points", points);
         var spawned = await Post<List<SpawnedLoot>>(server, "/server/loot/tick", new { maxPoints = 100 });
         Assert.Equal(20, spawned.Count);
-        Assert.All(spawned, s => Assert.StartsWith("cloth_", s.DefinitionId));
+        Assert.All(spawned, s => Assert.True(s.DefinitionId.StartsWith("cloth_") || s.DefinitionId.StartsWith("bag_"), s.DefinitionId));   // clothes and bags (pochete, mochila escolar, de trilha)
         Assert.True(spawned.Select(s => s.DefinitionId).Distinct().Count() > 3);
     }
 

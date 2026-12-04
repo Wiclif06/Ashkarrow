@@ -10,7 +10,7 @@ public record WeaponDef(string ItemId, string Ammo, float Damage, int Magazine, 
 
 /// <summary>What using a consumable does to the character (applied by the server).</summary>
 public record ConsumableEffect(float Health = 0, float Hunger = 0, float Thirst = 0, float Energy = 0, float Infection = 0,
-    bool StopBleeding = false, bool FixFractures = false, float Stamina = 0);
+    bool StopBleeding = false, bool FixFractures = false, float Stamina = 0, bool CureFever = false);
 
 public record ClothingDef(string Slot, float Warmth, float Armor, bool RainProof = false);
 
@@ -18,17 +18,74 @@ public static class ItemRules
 {
     public static readonly Dictionary<string, WeaponDef> Weapons = new()
     {
-        ["pistol_vk9"] = new("pistol_vk9", "ammo_9mm", 26, 15, 0.22f, FireMode.Semi, 1, 0.010f, 1.4f, 120, 1.6f),
-        ["pistol_marrow45"] = new("pistol_marrow45", "ammo_45", 36, 8, 0.30f, FireMode.Semi, 1, 0.012f, 2.2f, 120, 1.8f),
-        ["smg_rook"] = new("smg_rook", "ammo_9mm", 21, 30, 0.075f, FireMode.Auto, 1, 0.025f, 0.9f, 150, 2.1f),
-        ["rifle_ranger"] = new("rifle_ranger", "ammo_556", 34, 30, 0.095f, FireMode.Auto, 1, 0.012f, 1.2f, 400, 2.4f),
-        ["rifle_kestrel"] = new("rifle_kestrel", "ammo_308", 52, 20, 0.14f, FireMode.Auto, 1, 0.010f, 2.0f, 500, 2.7f),
+        // pistols
+        ["pistol_vk9"] = new("pistol_vk9", "ammo_9mm", 26, 15, 0.22f, FireMode.Semi, 1, 0.01f, 1.4f, 120, 1.6f),
+        ["pistol_marrow45"] = new("pistol_marrow45", "ammo_45", 36, 8, 0.3f, FireMode.Semi, 1, 0.012f, 2.2f, 120, 1.8f),
+        ["pistol_makarov"] = new("pistol_makarov", "ammo_9mm", 24, 8, 0.24f, FireMode.Semi, 1, 0.012f, 1.6f, 100, 1.7f),
+        ["pistol_luger"] = new("pistol_luger", "ammo_9mm", 27, 8, 0.26f, FireMode.Semi, 1, 0.01f, 1.5f, 110, 1.9f),
+        // submachine guns
+        ["smg_rook"] = new("smg_rook", "ammo_45", 24, 30, 0.133f, FireMode.Auto, 1, 0.028f, 1f, 140, 2.4f),
+        ["smg_suomi"] = new("smg_suomi", "ammo_9mm", 21, 50, 0.067f, FireMode.Auto, 1, 0.024f, 0.8f, 160, 2.8f),
+        // assault rifles, marksman rifle and light machine gun
+        ["rifle_ranger"] = new("rifle_ranger", "ammo_556", 34, 30, 0.075f, FireMode.Auto, 1, 0.012f, 1.2f, 400, 2.4f),
+        ["rifle_m4dmr"] = new("rifle_m4dmr", "ammo_556", 40, 20, 0.18f, FireMode.Semi, 1, 0.004f, 1.4f, 600, 2.5f),
+        ["rifle_kestrel"] = new("rifle_kestrel", "ammo_762", 40, 30, 0.1f, FireMode.Auto, 1, 0.014f, 1.5f, 400, 2.6f),
+        ["rifle_akm"] = new("rifle_akm", "ammo_762", 40, 30, 0.1f, FireMode.Auto, 1, 0.013f, 1.4f, 400, 2.5f),
+        ["lmg_rpk"] = new("lmg_rpk", "ammo_762", 40, 40, 0.1f, FireMode.Auto, 1, 0.016f, 1.3f, 450, 4.5f),
+        // bolt-action rifles (one round per bolt cycle)
+        ["rifle_mosin"] = new("rifle_mosin", "ammo_308", 80, 5, 1.3f, FireMode.Semi, 1, 0.003f, 3.5f, 700, 3.4f),
+        ["rifle_mosin_pu"] = new("rifle_mosin_pu", "ammo_308", 80, 5, 1.3f, FireMode.Semi, 1, 0.0015f, 3.5f, 900, 3.4f),
+        // shotguns (pump action)
         ["shotgun_brakk"] = new("shotgun_brakk", "ammo_12g", 14, 6, 0.85f, FireMode.Semi, 8, 0.06f, 4.5f, 45, 3.2f),
-        ["sniper_harrow"] = new("sniper_harrow", "ammo_308", 88, 5, 1.1f, FireMode.Semi, 1, 0.002f, 5.0f, 800, 3.0f),
-        ["sniper_longwatch"] = new("sniper_longwatch", "ammo_50", 160, 5, 1.6f, FireMode.Semi, 1, 0.001f, 8.0f, 1200, 3.6f),
-        ["melee_knife"] = new("melee_knife", "", 32, 0, 0.42f, FireMode.Melee, 1, 0, 0.6f, 2.3f, 0),
-        ["melee_machete"] = new("melee_machete", "", 38, 0, 0.55f, FireMode.Melee, 1, 0, 0.8f, 2.4f, 0),
-        ["melee_axe"] = new("melee_axe", "", 48, 0, 0.8f, FireMode.Melee, 1, 0, 1.2f, 2.4f, 0),
+        ["shotgun_tactical"] = new("shotgun_tactical", "ammo_12g", 14, 8, 0.7f, FireMode.Semi, 8, 0.055f, 4.2f, 45, 3.6f),
+        // sniper rifles
+        ["sniper_harrow"] = new("sniper_harrow", "ammo_308", 88, 5, 1.1f, FireMode.Semi, 1, 0.002f, 5f, 800, 3f),
+        ["sniper_longwatch"] = new("sniper_longwatch", "ammo_50", 160, 5, 1.6f, FireMode.Semi, 1, 0.001f, 8f, 1200, 3.6f),
+        // blades
+        ["melee_knife"] = new("melee_knife", "", 32, 0, 0.42f, FireMode.Melee, 1, 0f, 0.6f, 2.3f, 0f),
+        ["melee_dagger"] = new("melee_dagger", "", 34, 0, 0.44f, FireMode.Melee, 1, 0f, 0.6f, 2.3f, 0f),
+        ["melee_kitchen"] = new("melee_kitchen", "", 28, 0, 0.42f, FireMode.Melee, 1, 0f, 0.5f, 2.2f, 0f),
+        ["melee_kunai"] = new("melee_kunai", "", 26, 0, 0.38f, FireMode.Melee, 1, 0f, 0.5f, 2.2f, 0f),
+        ["melee_machete"] = new("melee_machete", "", 38, 0, 0.55f, FireMode.Melee, 1, 0f, 0.8f, 2.4f, 0f),
+        ["melee_katana"] = new("melee_katana", "", 52, 0, 0.6f, FireMode.Melee, 1, 0f, 0.9f, 2.7f, 0f),
+        // axes
+        ["melee_axe"] = new("melee_axe", "", 48, 0, 0.8f, FireMode.Melee, 1, 0f, 1.2f, 2.6f, 0f),
+        ["melee_hatchet"] = new("melee_hatchet", "", 40, 0, 0.62f, FireMode.Melee, 1, 0f, 0.9f, 2.3f, 0f),
+        ["melee_tomahawk"] = new("melee_tomahawk", "", 42, 0, 0.62f, FireMode.Melee, 1, 0f, 0.9f, 2.4f, 0f),
+        ["melee_tomahawk_tac"] = new("melee_tomahawk_tac", "", 44, 0, 0.6f, FireMode.Melee, 1, 0f, 0.9f, 2.4f, 0f),
+        ["melee_bigaxe"] = new("melee_bigaxe", "", 60, 0, 1f, FireMode.Melee, 1, 0f, 1.5f, 2.7f, 0f),
+        // hammers, clubs and tools
+        ["melee_hammer"] = new("melee_hammer", "", 30, 0, 0.55f, FireMode.Melee, 1, 0f, 0.8f, 2.1f, 0f),
+        ["melee_sledge"] = new("melee_sledge", "", 62, 0, 1.1f, FireMode.Melee, 1, 0f, 1.6f, 2.6f, 0f),
+        ["melee_warhammer"] = new("melee_warhammer", "", 54, 0, 0.9f, FireMode.Melee, 1, 0f, 1.3f, 2.6f, 0f),
+        ["melee_mace"] = new("melee_mace", "", 50, 0, 0.85f, FireMode.Melee, 1, 0f, 1.2f, 2.5f, 0f),
+        ["melee_crowbar"] = new("melee_crowbar", "", 36, 0, 0.65f, FireMode.Melee, 1, 0f, 0.9f, 2.5f, 0f),
+        ["melee_tireiron"] = new("melee_tireiron", "", 30, 0, 0.55f, FireMode.Melee, 1, 0f, 0.8f, 2.3f, 0f),
+        ["melee_pipe"] = new("melee_pipe", "", 32, 0, 0.6f, FireMode.Melee, 1, 0f, 0.9f, 2.5f, 0f),
+        ["melee_bat"] = new("melee_bat", "", 40, 0, 0.7f, FireMode.Melee, 1, 0f, 1f, 2.6f, 0f),
+        ["melee_baton"] = new("melee_baton", "", 26, 0, 0.45f, FireMode.Melee, 1, 0f, 0.7f, 2.3f, 0f),
+        ["melee_shovel"] = new("melee_shovel", "", 38, 0, 0.8f, FireMode.Melee, 1, 0f, 1.1f, 2.7f, 0f),
+        ["melee_spear"] = new("melee_spear", "", 46, 0, 0.75f, FireMode.Melee, 1, 0f, 1f, 3, 0f),
+    };
+
+    /// <summary>Recorded gunshot per weapon (game/assets/audio/guns, CC0). The index travels in the shot effect.</summary>
+    public static readonly string[] GunSounds = ["pistol_9mm", "pistol_45", "smg", "rifle_556", "rifle_762", "shotgun", "sniper", "sniper_heavy",
+        "pistol_380", "pistol_38", "smg_ppsh", "shotgun_pump", "rifle_3006", "rifle_sks"];
+
+    public const string Suppressor = "att_suppressor";
+    /// <summary>Weapons that take a muzzle suppressor (same rule as the backend's InventoryService.AcceptsSuppressor).</summary>
+    public static bool TakesSuppressor(string def) =>
+        def.StartsWith("pistol_") || def.StartsWith("smg_") || def.StartsWith("rifle_") || def == "sniper_harrow";
+    public static bool Suppressed(string? metadata) => metadata?.Contains("suppressor") == true;
+
+    public static int GunSoundIndex(string weaponId) => weaponId switch
+    {
+        "pistol_vk9" => 0, "pistol_marrow45" => 1, "pistol_makarov" => 8, "pistol_luger" => 9,
+        "smg_rook" => 2, "smg_suomi" => 10,
+        "rifle_ranger" or "rifle_m4dmr" => 3, "rifle_kestrel" or "rifle_akm" => 4, "lmg_rpk" => 13,
+        "rifle_mosin" or "rifle_mosin_pu" => 7, "shotgun_brakk" => 5, "shotgun_tactical" => 11,
+        "sniper_harrow" => 6, "sniper_longwatch" => 12,
+        _ => weaponId.StartsWith("pistol") ? 0 : weaponId.StartsWith("shotgun") ? 5 : weaponId.StartsWith("sniper") ? 6 : 3,
     };
 
     /// <summary>Unarmed fallback.</summary>
@@ -47,6 +104,7 @@ public static class ItemRules
         ["med_antibiotics"] = new(Infection: -60),
         ["med_bloodbag"] = new(Health: 40),
         ["med_morphine"] = new(Health: 20, Stamina: 100, Energy: 15),
+        ["med_dipirona"] = new(Health: 2, CureFever: true),
     };
 
     /// <summary>Wearable items: one per slot. Warmth raises the body temperature the character settles at (°C);
@@ -68,8 +126,30 @@ public static class ItemRules
         ["cloth_gloves"] = new("Hands", 0.10f, 0.01f),
         ["mil_helmet"] = new("Head", 0.10f, 0.15f),
         ["mil_vest_l3"] = new("Vest", 0.10f, 0.30f),
-        ["mil_backpack"] = new("Back", 0f, 0f),
+        ["bag_waist"] = new("Back", 0f, 0f),
+        ["bag_school"] = new("Back", 0f, 0f),
+        ["bag_hiking"] = new("Back", 0.05f, 0f),
+        ["mil_backpack"] = new("Back", 0.05f, 0f),
+        ["bag_expedition"] = new("Back", 0.08f, 0f),
     };
+
+    /// <summary>What a character can carry with nothing on the back (pockets only).</summary>
+    public const float BaseCarryKg = 20f;
+    public const int BaseCarrySlots = 12;
+
+    /// <summary>Extra room each bag gives, by rarity: pochete (comum) → mochila cargueira (épica).</summary>
+    public static readonly Dictionary<string, (float Kg, int Slots)> BagRoom = new()
+    {
+        ["bag_waist"] = (6, 4),
+        ["bag_school"] = (12, 8),
+        ["bag_hiking"] = (22, 14),
+        ["mil_backpack"] = (32, 20),
+        ["bag_expedition"] = (45, 28),
+    };
+
+    /// <summary>Carry limit with the given bag on the back (or none).</summary>
+    public static (float Kg, int Slots) Capacity(string? backDef) =>
+        backDef is not null && BagRoom.TryGetValue(backDef, out var r) ? (BaseCarryKg + r.Kg, BaseCarrySlots + r.Slots) : (BaseCarryKg, BaseCarrySlots);
 
     public static string SlotPt(string slot) => slot switch
     {
@@ -83,15 +163,50 @@ public static class ItemRules
     public enum HitZone { Head, Body, Limb }
 
     /// <summary>
-    /// Firearm shots needed to kill from full health, whatever the gun: infected die to 1 head shot, 3 body shots or
-    /// 5 shots in the arms, legs, hands or feet; players to 1, 10 and 20. A shotgun blast counts as one shot.
+    /// Firearm shots needed to kill an infected from full health with a typical rifle (head, body, arms/legs).
+    /// Weaker guns need more, heavier ones fewer (see <see cref="ZombieShare"/>).
     /// </summary>
     public static int ShotsToKill(HitZone zone, bool player) => zone switch
     {
         HitZone.Head => 1,
-        HitZone.Body => player ? 10 : 3,
-        _ => player ? 20 : 5,
+        HitZone.Body => player ? 3 : 3,
+        _ => player ? 6 : 5,
     };
+
+    /// <summary>Damage a bullet's weight keeps at a distance: shot pellets lose it quickly (deadly up close, weak
+    /// past ~30 m), other rounds keep it to half their range and lose up to a quarter towards the end.</summary>
+    public static float Falloff(WeaponDef w, float distance) => w.Pellets > 1
+        ? System.Math.Clamp(1f - (distance - 6f) / 30f, 0.2f, 1f)
+        : 1f - 0.25f * System.Math.Clamp((distance - w.Range * 0.5f) / (w.Range * 0.5f), 0f, 1f);
+
+    /// <summary>Rounds that go through a combat helmet (rifle-calibre sniper and bolt-action rounds).</summary>
+    public static bool PiercesHelmet(WeaponDef w) => w.Damage >= 80;
+
+    /// <summary>
+    /// Damage to a player (100 health) from one trigger pull: <paramref name="pellets"/> of the gun's projectiles hit,
+    /// the best zone among them is <paramref name="zone"/>. A head shot kills outright unless a helmet stops it (then
+    /// the blow still hurts, and heavy rifle rounds go through anyway). Body hits are softened by the vest and the
+    /// clothes (<paramref name="bodyArmor"/>, 0..0.5); arms and legs take 60 %.
+    /// Typical shots to kill an unarmoured body: pistol 4, SMG 4-5, assault rifle 3, bolt-action/marksman 2,
+    /// .50 sniper 1, shotgun blast 1 point-blank (2-3 at 15 m).
+    /// </summary>
+    public static float PlayerDamage(WeaponDef w, HitZone zone, int pellets, float distance, bool helmet, double bodyArmor)
+    {
+        var raw = w.Damage * pellets * Falloff(w, distance);
+        return zone switch
+        {
+            HitZone.Head when !helmet || PiercesHelmet(w) => 1000f,
+            HitZone.Head => raw * 1.4f,
+            HitZone.Body => raw * (float)(1 - bodyArmor),
+            _ => raw * 0.6f,
+        };
+    }
+
+    /// <summary>Share of an infected's health taken by one trigger pull (head: all of it). A rifle round (34) takes a
+    /// third in the body; the rest scale with their damage.</summary>
+    public static float ZombieShare(WeaponDef w, HitZone zone, int pellets, float distance) => zone == HitZone.Head
+        ? 1f
+        : w.Damage * pellets * Falloff(w, distance) / 34f / ShotsToKill(zone, false);
 
     public static string Pt(string category) => category switch
     {

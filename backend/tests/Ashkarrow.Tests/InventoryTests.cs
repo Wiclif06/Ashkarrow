@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Ashkarrow.Api.Domain;
 using Ashkarrow.Api.Services;
+using Ashkarrow.Api.Endpoints;
 using static Ashkarrow.Tests.TestHost;
 
 namespace Ashkarrow.Tests;
@@ -69,6 +70,41 @@ public class InventoryTests
         await Post<MoveItemResult>(server, "/server/items/move", new MoveItemRequest(Op(), water.Id, c.InventoryContainerId, null, null, null, c.Id, null));
         Assert.Contains((await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}")).Items, i => i.Id == water.Id);
         Assert.False(await host.WithDb(db => db.Containers.AnyAsync(x => x.Id == drop.ContainerId)));
+    }
+
+    [Fact]
+    public async Task Suppressor_screws_onto_a_rifle_and_comes_back_off()
+    {
+        using var host = new TestHost();
+        var (_, c) = await host.PlayerAsync("silent");
+        var server = host.GameServer();
+        Guid gunId = default, supId = default, shotgunId = default;
+        await host.WithDb(async db =>
+        {
+            var gun = new ItemInstance { DefinitionId = "rifle_ranger", Quantity = 1, ContainerId = c.InventoryContainerId, Origin = "test", CreatedAt = DateTime.UtcNow };
+            var sup = new ItemInstance { DefinitionId = "att_suppressor", Quantity = 1, ContainerId = c.InventoryContainerId, Origin = "test", CreatedAt = DateTime.UtcNow };
+            var sg = new ItemInstance { DefinitionId = "shotgun_brakk", Quantity = 1, ContainerId = c.InventoryContainerId, Origin = "test", CreatedAt = DateTime.UtcNow };
+            db.Items.AddRange(gun, sup, sg);
+            await db.SaveChangesAsync();
+            gunId = gun.Id; supId = sup.Id; shotgunId = sg.Id;
+        });
+
+        // Shotguns take no suppressor.
+        await Expect(await server.PostAsJsonAsync($"/server/items/{shotgunId}/attach", new AttachRequest(Op(), supId, c.Id), JsonOpts), HttpStatusCode.BadRequest);
+
+        var op = Op();
+        var gun = await Post<ItemDto>(server, $"/server/items/{gunId}/attach", new AttachRequest(op, supId, c.Id));
+        var retry = await Post<ItemDto>(server, $"/server/items/{gunId}/attach", new AttachRequest(op, supId, c.Id));
+        Assert.Equal("suppressor", gun.Metadata);
+        Assert.Equal(gun.Version, retry.Version);   // retried attach applied once
+        var inv = await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}");
+        Assert.DoesNotContain(inv.Items, i => i.DefinitionId == "att_suppressor");
+
+        var off = await Post<ItemDto>(server, $"/server/items/{gunId}/detach", new DetachRequest(Op(), c.Id));
+        Assert.Null(off.Metadata);
+        inv = await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}");
+        Assert.Single(inv.Items, i => i.DefinitionId == "att_suppressor");
+        await Expect(await server.PostAsJsonAsync($"/server/items/{gunId}/detach", new DetachRequest(Op(), c.Id), JsonOpts), HttpStatusCode.BadRequest);
     }
 
     [Fact]
