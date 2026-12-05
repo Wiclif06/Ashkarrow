@@ -40,8 +40,10 @@ const textures = [
   // houses
   "clay_roof_tiles", "grey_roof_tiles", "red_slate_roof_tiles_01", "beige_wall_001", "blue_plaster_weathered",
   "brick_wall_001", "brown_planks_05", "broken_wall", "concrete_tile_facade",
+  // realistic ground: beach sand, grass, forest floor, rock
+  "coast_sand_01", "leafy_grass", "forest_leaves_02", "aerial_rocks_02",
 ];
-const hdris = ["overcast_soil_puresky"];
+const hdris = ["overcast_soil_puresky", "kloofendal_48d_partly_cloudy_puresky", "belfast_sunset_puresky"];
 
 async function api(id) {
   const r = await fetch(`https://api.polyhaven.com/files/${id}`);

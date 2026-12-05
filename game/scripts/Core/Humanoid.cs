@@ -304,6 +304,19 @@ public partial class Humanoid : Node3D
     /// (or the handlebars, leaning over the tank on a bike).</summary>
     public bool Seated { get; set; }
     public bool SeatedBike { get; set; }
+    /// <summary>Seated driver: steering wheel / handlebar turn (-1..1, + = left), the right hand on the ignition key
+    /// (0..1, turning it past 0.6) and the head folded away for the cockpit camera.</summary>
+    public float SeatSteer { get; set; }
+    public float KeyReach { get; set; }
+    public bool HideHead { get; set; }
+    /// <summary>Hurt leg (fracture or badly wounded): an uneven, limping gait.</summary>
+    public bool Limp { get; set; }
+    float _limpW, _land, _airT;
+    bool _wasAir;
+    /// <summary>World positions of the steering wheel grips and the ignition key (cars), when known.</summary>
+    public Vector3? GripLeft { get; set; }
+    public Vector3? GripRight { get; set; }
+    public Vector3? KeyAt { get; set; }
     /// <summary>Off the ground (jumping or falling): legs tuck up.</summary>
     public bool Airborne { get; set; }
     /// <summary>Vaulting or climbing over a wall: hands planted on the top, the legs swing over beside them.</summary>
@@ -348,6 +361,9 @@ public partial class Humanoid : Node3D
         // Feet follow the actual movement speed.
         var nominal = clips.TryGetValue(clip, out var c) ? c.Speed : 0;
         _anim.SpeedScale = nominal > 0 ? Mathf.Clamp(Speed / nominal, 0.5f, 1.8f) : 1f;
+        // A limp hurries off the bad leg: that half of the stride plays faster.
+        if (_limpW > 0.01f && clip == "walk" && _anim.CurrentAnimationLength > 0)
+            _anim.SpeedScale *= 1f + 0.8f * _limpW * Mathf.Max(0, Mathf.Sin((float)(_anim.CurrentAnimationPosition / _anim.CurrentAnimationLength) * Mathf.Tau));
         // Procedural stances on top of the clips: crouched at rest (hips down, knees bent, feet planted), legs tucked
         // in the air; lying flat on the belly when prone.
         if (_stance is not null)
@@ -357,6 +373,20 @@ public partial class Humanoid : Node3D
             _stance.Air = Mathf.MoveToward(_stance.Air, alive && Airborne && !Prone && !Vaulting && !Seated ? 1f : 0f, d * (Airborne ? 7f : 10f));
             _stance.Seat = Mathf.MoveToward(_stance.Seat, alive && Seated ? 1f : 0f, d * 6f);
             _stance.Bike = SeatedBike;
+            _stance.Steer = SeatSteer;
+            _stance.Key = KeyReach;
+            _stance.NoHead = HideHead && Seated;
+            // Landing: the longer the fall, the deeper the knees give.
+            if (Airborne) _airT += d;
+            if (_wasAir && !Airborne && !Seated && !Prone) _land = Mathf.Clamp(_airT * 1.4f, 0.3f, 1f);
+            if (!Airborne) _airT = 0;
+            _wasAir = Airborne;
+            _land = Mathf.MoveToward(_land, 0, d * 3.2f);
+            _stance.Land = alive ? Mathf.SmoothStep(0, 1, _land) : 0;
+            _limpW = Mathf.MoveToward(_limpW, alive && Limp && !Seated && !Prone ? 1f : 0f, d * 2f);
+            _stance.Limp = _limpW * Mathf.Clamp(Speed / 0.8f, 0, 1);
+            _stance.Run = alive && !Crouching && !Seated ? Mathf.SmoothStep(3.8f, 5.6f, Speed) : 0;
+            _stance.Phase = _anim.CurrentAnimationLength > 0 ? (float)(_anim.CurrentAnimationPosition / _anim.CurrentAnimationLength) : 0;
         }
         _proneW = Mathf.MoveToward(_proneW, Prone && !Dead && !_zombie ? 1f : 0f, d * 3f);
         var p = Mathf.SmoothStep(0, 1, _proneW);
@@ -383,8 +413,8 @@ public partial class Humanoid : Node3D
     public partial class StancePose : SkeletonModifier3D
     {
         public Humanoid Owner = null!;
-        public float Crouch, Air, Prone, Crawl, Moving, Vault, VaultPhase, Seat;
-        public bool Bike;
+        public float Crouch, Air, Prone, Crawl, Moving, Vault, VaultPhase, Seat, Steer, Key, Limp, Run, Land, Phase;
+        public bool Bike, NoHead;
         int _hips = -1, _spine = -1, _neck = -1, _head = -1, _lu = -1, _ll = -1, _lf = -1, _ru = -1, _rl = -1, _rf = -1;
         int _la = -1, _lfa = -1, _lh = -1, _ra = -1, _rfa = -1, _rh = -1;
 
@@ -405,7 +435,7 @@ public partial class Humanoid : Node3D
 
         public override void _ProcessModificationWithDelta(double delta)
         {
-            if (Crouch < 0.005f && Air < 0.005f && Prone < 0.005f && Vault < 0.005f && Seat < 0.005f) return;
+            if (Crouch < 0.005f && Air < 0.005f && Prone < 0.005f && Vault < 0.005f && Seat < 0.005f && Limp < 0.005f && Run < 0.005f && Land < 0.005f) return;
             var sk = GetSkeleton();
             if (sk is null || _hips < 0 || _lu < 0 || _ll < 0 || _lf < 0 || _ru < 0 || _rl < 0 || _rf < 0) return;
             var toSkel = sk.GlobalTransform.AffineInverse() * Owner.GlobalTransform;
@@ -438,15 +468,52 @@ public partial class Humanoid : Node3D
                 if (_la >= 0 && _lfa >= 0 && _lh >= 0 && _ra >= 0 && _rfa >= 0 && _rh >= 0)
                 {
                     var hipMid = (lHip + rHip) / 2;
+                    // The wheel's column leans back towards the driver; the hands turn round it with the steering.
+                    var wheelC = hipMid + fwd * legLen * 0.52f + up * legLen * 0.52f;
+                    var column = (fwd * 0.45f + up).Normalized();
+                    var key = Bike ? 0 : Mathf.Clamp(Key, 0, 1);
                     foreach (var (arm, fore, hand, side) in new[] { (_la, _lfa, _lh, -1f), (_ra, _rfa, _rh, 1f) })
                     {
                         var sh = sk.GetBoneGlobalPose(arm).Origin;
-                        var grip = Bike
-                            ? hipMid + fwd * legLen * 0.72f + up * legLen * 0.16f + right * side * legLen * 0.32f
-                            : hipMid + fwd * legLen * 0.52f + up * legLen * 0.52f + right * side * legLen * 0.2f;
+                        Vector3 grip;
+                        if (Bike)
+                        {
+                            // Handlebars swing about the head stock: one grip forward, the other back.
+                            grip = hipMid + fwd * legLen * (0.72f - side * Steer * 0.12f) + up * legLen * 0.16f + right * side * legLen * 0.32f;
+                        }
+                        else if ((side < 0 ? Owner.GripLeft : Owner.GripRight) is { } gw)
+                        {
+                            // The real rim and key of this car.
+                            var inv = sk.GlobalTransform.AffineInverse();
+                            grip = inv * gw;
+                            if (side > 0 && key > 0 && Owner.KeyAt is { } kw)
+                                grip = grip.Lerp(inv * kw, Mathf.SmoothStep(0, 1, Mathf.Min(key * 1.6f, 1)));
+                        }
+                        else
+                        {
+                            var rim = right * side * legLen * 0.2f;
+                            grip = wheelC + new Basis(column, Steer * 1.6f) * rim;
+                            // The right hand leaves the wheel for the key on the right of the column.
+                            if (side > 0 && key > 0)
+                                grip = grip.Lerp(wheelC + right * legLen * 0.3f - up * legLen * 0.16f + fwd * legLen * 0.04f, Mathf.SmoothStep(0, 1, Mathf.Min(key * 1.6f, 1)));
+                        }
                         var handNow = sk.GetBoneGlobalPose(hand).Origin;
                         ArmPose.Solve(sk, arm, fore, hand, handNow.Lerp(grip, s), sh - up * legLen * 0.5f + right * side * legLen * 0.35f);
+                        if (side > 0 && key > 0.6f)
+                        {
+                            // Turning the key: the wrist rolls clockwise.
+                            var hg = sk.GetBoneGlobalPose(hand);
+                            hg.Basis = new Basis(new Quaternion(fwd, -1.1f * (key - 0.6f) / 0.4f)) * hg.Basis;
+                            sk.SetBoneGlobalPose(hand, hg);
+                        }
                     }
+                }
+                if (NoHead && _head >= 0)
+                {
+                    // Cockpit camera sits where the eyes are: fold the head (and hair, hat) away.
+                    var hd = sk.GetBoneGlobalPose(_head);
+                    hd.Basis = hd.Basis.Scaled(Vector3.One * 0.01f);
+                    sk.SetBoneGlobalPose(_head, hd);
                 }
                 return;
             }
@@ -487,6 +554,24 @@ public partial class Humanoid : Node3D
                 Leg(sk, _lu, _ll, _lf, lFoot, lFoot.Origin + lift + side + ahead, fwd, legLen);
                 Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin + lift * 0.85f + side * 1.15f + ahead * 0.8f, fwd, legLen);
                 return;
+            }
+
+            // Gait on top of the clips. Sprint: the body leans into the run, head up. Landing: the knees soak up the
+            // drop (hips sink, torso folds forward, feet stay planted). Limp: the body drops and lurches over the
+            // bad leg while it carries the weight, and shifts towards the good one.
+            if (Run > 0.005f || Limp > 0.005f || Land > 0.005f)
+            {
+                var inj = Mathf.Max(0, Mathf.Sin(Phase * Mathf.Tau));
+                var hp = sk.GetBoneGlobalPose(_hips);
+                var drop = legLen * (0.09f * Land + 0.05f * Limp * inj - 0.07f * Run);
+                hp.Origin += -up * drop - right * legLen * 0.04f * Limp;
+                sk.SetBoneGlobalPose(_hips, hp);
+                if (_spine >= 0)
+                {
+                    Bend(sk, _spine, right, -0.07f * Run - 0.14f * Land);
+                    Bend(sk, _spine, fwd, 0.13f * Limp * (inj - 0.3f));
+                }
+                if (_neck >= 0) Bend(sk, _neck, right, 0.05f * Run + 0.08f * Land);
             }
 
             // Kneel (crouch at rest): hips drop to knee height, the left foot steps forward flat on the ground and

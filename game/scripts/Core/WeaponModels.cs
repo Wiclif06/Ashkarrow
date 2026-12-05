@@ -37,17 +37,124 @@ public static class WeaponModels
 
     static readonly Dictionary<string, Look?> Cache = new();
 
-    /// <summary>Model id of a weapon with a suppressor screwed on (sent to clients as "rifle_ranger+sup").</summary>
+    /// <summary>Model id of a weapon with a suppressor screwed on (sent to clients as "rifle_ranger+sup"). Other
+    /// accessories follow the same pattern: "rifle_ranger+sup+acog+vgrip+light" (see ItemRules.ViewId).</summary>
     public const string SuppressedSuffix = "+sup";
-    public static string Base(string modelId) => modelId.EndsWith(SuppressedSuffix) ? modelId[..^SuppressedSuffix.Length] : modelId;
+    public static string Base(string modelId) { var i = modelId.IndexOf('+'); return i < 0 ? modelId : modelId[..i]; }
+    public static string[] Mods(string modelId) => modelId.Split('+').Skip(1).ToArray();
+    public static bool Has(string modelId, string mod) => Mods(modelId).Contains(mod);
 
     public static Look? For(string weaponId)
     {
         if (string.IsNullOrEmpty(weaponId) || weaponId == "fists") return null;
         if (Cache.TryGetValue(weaponId, out var cached)) return cached;
-        if (weaponId.EndsWith(SuppressedSuffix)) return Cache[weaponId] = For(Base(weaponId)) is { } b ? WithSuppressor(b, Base(weaponId)) : null;
+        if (weaponId.Contains('+')) return Cache[weaponId] = WithMods(Base(weaponId), Mods(weaponId));
         return Cache[weaponId] = Build(weaponId);
     }
+
+    static readonly string[] OpticMods = ["reddot", "holo", "acog", "scope8"];
+
+    /// <summary>The bare gun rebuilt with an optic on its rail (iron sights removed), then muzzle, grip and rail kit added.</summary>
+    static Look? WithMods(string id, string[] mods)
+    {
+        var optic = mods.FirstOrDefault(m => OpticMods.Contains(m));
+        Look? look;
+        if (optic is not null && Specs.TryGetValue(id, out var spec))
+        {
+            var exclude = spec.Src == "ext:m4a1" ? (spec.Exclude ?? []).Append("Sight").ToArray() : spec.Exclude;
+            look = Build(id, spec with { Exclude = exclude, Extra = optic });
+        }
+        else look = For(id);
+        if (look is null) return null;
+        if (mods.Contains("sup")) look = WithSuppressor(look, id);
+        if (mods.Contains("vgrip") || mods.Contains("agrip")) look = WithGrip(look, mods.Contains("agrip"));
+        if (mods.Contains("laser") || mods.Contains("light")) look = WithRail(look, mods.Contains("light"), id.StartsWith("pistol"));
+        return look;
+    }
+
+    /// <summary>Lowest point of the gun around <paramref name="x"/> (the underside of the handguard there).</summary>
+    static float UnderSide(Mesh gun, float x)
+    {
+        var low = float.MaxValue;
+        for (var s = 0; s < gun.GetSurfaceCount(); s++)
+            foreach (var v in gun.SurfaceGetArrays(s)[(int)Mesh.ArrayType.Vertex].AsVector3Array())
+                if (Mathf.Abs(v.X - x) < 0.025f && Mathf.Abs(v.Z) < 0.035f) low = Mathf.Min(low, v.Y);
+        return low == float.MaxValue ? 0 : low;
+    }
+
+    /// <summary>Left side of the gun around <paramref name="x"/> (most negative Z, the side facing the screen centre).</summary>
+    static float LeftSide(Mesh gun, float x, float y)
+    {
+        var side = 0f;
+        for (var s = 0; s < gun.GetSurfaceCount(); s++)
+            foreach (var v in gun.SurfaceGetArrays(s)[(int)Mesh.ArrayType.Vertex].AsVector3Array())
+                if (Mathf.Abs(v.X - x) < 0.03f && Mathf.Abs(v.Y - y) < 0.03f) side = Mathf.Min(side, v.Z);
+        return side;
+    }
+
+    /// <summary>Foregrip under the handguard, where the support hand closes (vertical post or angled wedge).</summary>
+    static Look WithGrip(Look b, bool angled)
+    {
+        var sp = b.Support;
+        var top = UnderSide(b.Mesh, sp.X);
+        var k = new Kit().Box(Polymer, new Vector3(sp.X, top - 0.006f, 0), new Vector3(0.06f, 0.012f, 0.026f));   // rail clamp
+        if (angled) k.Box(Polymer, new Vector3(sp.X - 0.01f, top - 0.026f, 0), new Vector3(0.085f, 0.03f, 0.024f), -28);
+        else k.TubeY(Polymer, new Vector3(sp.X, top - 0.06f, 0), 0.0145f, 0.1f).TubeY(Steel, new Vector3(sp.X, top - 0.112f, 0), 0.016f, 0.008f);
+        return b with { Mesh = Combine(b.Mesh, k.Done()) };
+    }
+
+    /// <summary>Side-rail kit: a laser module (with its red aperture) or a tactical flashlight.</summary>
+    static Look WithRail(Look b, bool light, bool pistol)
+    {
+        var end = b.Mesh.GetAabb().End.X;
+        var x = pistol ? end * 0.62f : Mathf.Min(0.36f, end * 0.5f);
+        var y = pistol ? UnderSide(b.Mesh, x) - 0.012f : MuzzleY(b.Mesh, end) - 0.005f;
+        var z = pistol ? 0 : LeftSide(b.Mesh, x, y) - 0.016f;
+        var k = new Kit();
+        if (light)
+        {
+            k.Tube(Polymer, new Vector3(x, y, z), 0.0135f, 0.11f).Tube(Steel, new Vector3(x + 0.05f, y, z), 0.016f, 0.03f)
+             .Tube(LightLens, new Vector3(x + 0.0655f, y, z), 0.0135f, 0.002f);
+        }
+        else
+        {
+            k.Box(Polymer, new Vector3(x, y, z), new Vector3(0.07f, 0.024f, 0.028f))
+             .Tube(LaserLens, new Vector3(x + 0.036f, y + 0.004f, z), 0.004f, 0.003f)
+             .Tube(Lens, new Vector3(x + 0.036f, y - 0.005f, z), 0.005f, 0.003f);
+        }
+        return b with { Mesh = Combine(b.Mesh, k.Done()) };
+    }
+
+    /// <summary>Where the rail kit's beam leaves the gun (model units), for the laser dot and flashlight cone.</summary>
+    public static Vector3 RailMuzzle(Look b, bool pistol)
+    {
+        var end = b.Mesh.GetAabb().End.X;
+        var x = pistol ? end * 0.62f : Mathf.Min(0.36f, end * 0.5f);
+        var y = pistol ? UnderSide(b.Mesh, x) - 0.012f : MuzzleY(b.Mesh, end) - 0.005f;
+        var z = pistol ? 0 : LeftSide(b.Mesh, x, y) - 0.016f;
+        return new Vector3(x + 0.07f, y, z);
+    }
+
+    /// <summary>An accessory on its own (ground model / icon), with its base on Y=0 and the barrel axis along +X.</summary>
+    public static Mesh? AccessoryMesh(string def) => def switch
+    {
+        "att_suppressor" => new Kit().Tube(Suppressor, new Vector3(0, 0.016f, 0), 0.0155f, 0.13f, 18).Tube(Steel, new Vector3(-0.065f, 0.016f, 0), 0.0125f, 0.014f).Done(),
+        "att_suppressor_556" => new Kit().Tube(Suppressor, new Vector3(0, 0.019f, 0), 0.019f, 0.17f, 18).Tube(Steel, new Vector3(-0.085f, 0.019f, 0), 0.015f, 0.014f).Done(),
+        "att_suppressor_762" => new Kit().Tube(Suppressor, new Vector3(0, 0.021f, 0), 0.021f, 0.2f, 18).Tube(Steel, new Vector3(-0.1f, 0.021f, 0), 0.016f, 0.016f).Tube(Steel, new Vector3(0.1f, 0.021f, 0), 0.0215f, 0.008f, 18).Done(),
+        "att_reddot" => RedDot(),
+        "att_holo" => Holo(),
+        "att_acog" => Acog(),
+        "att_scope8" => Scope(),
+        "att_vgrip" => new Kit().Box(Polymer, new Vector3(0, 0.006f, 0), new Vector3(0.06f, 0.012f, 0.026f)).TubeY(Polymer, new Vector3(0, -0.048f, 0), 0.0145f, 0.1f).Done(),
+        "att_agrip" => new Kit().Box(Polymer, new Vector3(0, 0.006f, 0), new Vector3(0.06f, 0.012f, 0.026f)).Box(Polymer, new Vector3(-0.01f, -0.014f, 0), new Vector3(0.085f, 0.03f, 0.024f), -28).Done(),
+        "att_laser" => new Kit().Box(Polymer, new Vector3(0, 0.012f, 0), new Vector3(0.07f, 0.024f, 0.028f)).Tube(LaserLens, new Vector3(0.036f, 0.016f, 0), 0.004f, 0.003f).Tube(Lens, new Vector3(0.036f, 0.007f, 0), 0.005f, 0.003f).Done(),
+        "att_flashlight" => new Kit().Tube(Polymer, new Vector3(0, 0.0135f, 0), 0.0135f, 0.11f).Tube(Steel, new Vector3(0.05f, 0.016f, 0), 0.016f, 0.03f).Tube(LightLens, new Vector3(0.0655f, 0.016f, 0), 0.0135f, 0.002f).Done(),
+        _ => null,
+    };
+
+    static Material? _laserLens, _lightLens;
+    static Material LaserLens => _laserLens ??= new StandardMaterial3D { AlbedoColor = new Color(1, 0.1f, 0.05f), ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded };
+    static Material LightLens => _lightLens ??= new StandardMaterial3D { AlbedoColor = new Color(0.95f, 0.95f, 0.85f), EmissionEnabled = true, Emission = new Color(1, 1, 0.9f), EmissionEnergyMultiplier = 0.6f, Roughness = 0.05f };
 
     /// <summary>
     /// Adds a matte-black suppressor can on the muzzle: found from the model's own vertices (the front-most slice),
@@ -176,6 +283,9 @@ public static class WeaponModels
         {
             "scope" => Mount(mesh, Scope(), 0.04f),
             "reddot" => Mount(mesh, RedDot(), 0.02f),
+            "holo" => Mount(mesh, Holo(), 0.02f),
+            "acog" => Mount(mesh, Acog(), 0.0f),
+            "scope8" => Mount(mesh, Scope(), 0.04f),
             "bipod" => Combine(mesh, Bipod()),
             "brake" => WithBrake(mesh),
             _ => mesh,
@@ -255,6 +365,29 @@ public static class WeaponModels
         .Box(DotLed, new Vector3(0.019f, 0.031f, 0), new Vector3(0.001f, 0.0016f, 0.0016f))
         .Done();
 
+    /// <summary>Holographic sight: squared hood over a wide window, battery box behind, the reticle ring glowing.</summary>
+    static Mesh Holo() => new Kit()
+        .Box(Polymer, new Vector3(-0.005f, 0.008f, 0), new Vector3(0.09f, 0.016f, 0.032f))
+        .Box(Polymer, new Vector3(-0.035f, 0.024f, 0), new Vector3(0.035f, 0.02f, 0.03f))             // battery housing
+        .Box(Polymer, new Vector3(0.02f, 0.034f, 0.0175f), new Vector3(0.05f, 0.038f, 0.004f))
+        .Box(Polymer, new Vector3(0.02f, 0.034f, -0.0175f), new Vector3(0.05f, 0.038f, 0.004f))
+        .Box(Polymer, new Vector3(0.02f, 0.0545f, 0), new Vector3(0.05f, 0.004f, 0.039f))
+        .Box(DotGlass, new Vector3(0.04f, 0.034f, 0), new Vector3(0.0015f, 0.036f, 0.032f))
+        .Box(DotLed, new Vector3(0.039f, 0.035f, 0), new Vector3(0.001f, 0.0022f, 0.0022f))
+        .Done();
+
+    /// <summary>4x prism scope (ACOG-like): short fat body, objective bell, eyepiece and the top fibre strip.</summary>
+    static Mesh Acog() => new Kit()
+        .Box(Polymer, new Vector3(0.015f, 0.007f, 0), new Vector3(0.06f, 0.014f, 0.024f))
+        .Box(Polymer, new Vector3(0.015f, 0.02f, 0), new Vector3(0.05f, 0.014f, 0.02f))
+        .Tube(Polymer, new Vector3(0.015f, 0.034f, 0), 0.0155f, 0.085f, 18)
+        .Tube(Polymer, new Vector3(0.07f, 0.034f, 0), 0.019f, 0.03f, 18)
+        .Tube(Lens, new Vector3(0.0855f, 0.034f, 0), 0.017f, 0.002f, 18)
+        .Tube(Polymer, new Vector3(-0.04f, 0.034f, 0), 0.0145f, 0.028f, 18)
+        .Tube(Lens, new Vector3(-0.0545f, 0.034f, 0), 0.012f, 0.002f, 18)
+        .Box(DotLed, new Vector3(0.02f, 0.0505f, 0), new Vector3(0.04f, 0.0015f, 0.0025f))
+        .Done();
+
     static Material? _dotGlass, _dotLed;
     /// <summary>Red-dot window: almost clear, faintly tinted, so the target is seen through it.</summary>
     static Material DotGlass => _dotGlass ??= new StandardMaterial3D
@@ -295,11 +428,11 @@ public static class WeaponModels
         return n > 0 ? sum / n : 0;
     }
 
-    static Look? Build(string id)
+    static Look? Build(string id, Spec? with = null)
     {
         var fpRot = new Vector3(0, 90, 0);
         var handRot = new Vector3(0, 0, 90);
-        if (Specs.TryGetValue(id, out var spec) && SpecMesh(spec) is { } built)
+        if ((with ?? (Specs.TryGetValue(id, out var sp0) ? sp0 : null)) is { } spec && SpecMesh(spec) is { } built)
         {
             var size = built.GetAabb().Size.X;
             if (ItemRules.Weapons.TryGetValue(id, out var w) && w.Mode == FireMode.Melee)
@@ -349,7 +482,15 @@ public static class WeaponModels
     }
 
     /// <summary>Kind of optic on a weapon: "scope" (magnified, shown as a scope picture when aimed), "reddot" or null (iron sights).</summary>
-    public static string? Optic(string id) => id switch
+    public static string? Optic(string viewId)
+    {
+        var mods = Mods(viewId);
+        if (mods.Contains("acog") || mods.Contains("scope8")) return "scope";
+        if (mods.Contains("reddot") || mods.Contains("holo")) return "reddot";
+        return BaseOptic(Base(viewId));
+    }
+
+    static string? BaseOptic(string id) => id switch
     {
         _ when id.StartsWith("sniper_") => "scope",
         "rifle_m4dmr" or "rifle_mosin_pu" => "scope",
@@ -357,7 +498,9 @@ public static class WeaponModels
     };
 
     /// <summary>Field of view while looking through the scope (75° / magnification).</summary>
-    public static float ScopeFov(string id) => id switch
+    public static float ScopeFov(string viewId) => Has(viewId, "scope8") ? 9.4f : Has(viewId, "acog") ? 18.7f : BaseScopeFov(Base(viewId));
+
+    static float BaseScopeFov(string id) => id switch
     {
         "sniper_longwatch" => 7.5f,   // 10x
         "sniper_harrow" => 9.4f,      // 8x
@@ -390,11 +533,14 @@ public static class WeaponModels
         if (rear == float.MinValue) rear = top;
         var eye = optic switch
         {
-            "scope" or "pu" => ReceiverTop(mesh, -0.02f, 0.16f) - 0.024f,
+            "scope" or "pu" or "scope8" => ReceiverTop(mesh, -0.02f, 0.16f) - 0.024f,
+            "acog" => ReceiverTop(mesh, -0.02f, 0.16f) - 0.017f,
             "reddot" => ReceiverTop(mesh, -0.02f, 0.16f) - 0.016f,
+            "holo" => ReceiverTop(mesh, -0.02f, 0.16f) - 0.019f,
             _ => Mathf.Max(front, rear) + 0.0015f,
         };
-        if (optic is "scope" or "pu") distance += 0.06f;
+        if (optic is "scope" or "pu" or "scope8" or "acog") distance += 0.06f;
+        if (optic is "holo") distance += 0.05f;
         var sight = new Vector3(box.GetCenter().X * 0.35f, eye, cz);
         var basis = Basis.FromEuler(rotDeg * Mathf.Pi / 180f) * Basis.FromScale(Vector3.One * scale);
         var p = basis * sight;
@@ -545,6 +691,13 @@ public static class WeaponModels
         {
             Add(new CylinderMesh { TopRadius = radius, BottomRadius = radius, Height = length, RadialSegments = sides, Rings = 1 },
                 new Transform3D(new Basis(Vector3.Right, Mathf.Pi / 2), center), mat);
+            return this;
+        }
+
+        /// <summary>Cylinder standing along Y.</summary>
+        public Kit TubeY(Material mat, Vector3 center, float radius, float length, int sides = 14)
+        {
+            Add(new CylinderMesh { TopRadius = radius, BottomRadius = radius, Height = length, RadialSegments = sides, Rings = 1 }, new Transform3D(Basis.Identity, center), mat);
             return this;
         }
 

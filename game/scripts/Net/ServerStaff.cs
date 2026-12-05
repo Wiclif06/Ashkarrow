@@ -21,6 +21,8 @@ public class ServerVehicle
     public int Driver;
     /// <summary>Engine damage 0–1: smoke from 0.5, dead at 1. Only a repair kit brings it back to 0.</summary>
     public float Damage;
+    /// <summary>Blew up: a charred wreck that cannot be driven.</summary>
+    public bool Burnt;
 }
 
 /// <summary>
@@ -299,19 +301,22 @@ public partial class ServerGame
             _net.RpcId(peer, GameNet.MethodName.VehicleSpawned, v.Id, v.Type, v.Pos, v.Rot, v.Paint);
             if (v.Driver != 0) _net.RpcId(peer, GameNet.MethodName.VehicleDriver, v.Id, v.Driver);
             if (v.Damage > 0) _net.RpcId(peer, GameNet.MethodName.VehicleDamage, v.Id, v.Damage);
+            if (v.Burnt) _net.RpcId(peer, GameNet.MethodName.VehicleBurnt, v.Id);
         }
     }
 
     /// <summary>Adds engine damage, tells everyone (smoke) and warns the driver when it starts smoking or dies.</summary>
     void DamageVehicle(ServerVehicle v, float amount)
     {
-        if (amount <= 0 || v.Damage >= 1) return;
+        if (amount <= 0 || v.Burnt) return;
         var before = v.Damage;
-        v.Damage = Mathf.Min(1, v.Damage + amount);
+        v.Damage = Mathf.Min(ExplodeAt, v.Damage + amount);
+        if (v.Damage >= ExplodeAt) { ExplodeVehicle(v); return; }
         _net.Rpc(GameNet.MethodName.VehicleDamage, v.Id, v.Damage);
         if (v.Driver != 0 && _players.TryGetValue(v.Driver, out var d))
         {
-            if (before < 1 && v.Damage >= 1) Notice(d, "O motor morreu! Só um kit de reparo resolve.");
+            if (before < BurnAt && v.Damage >= BurnAt) Notice(d, "FOGO NO MOTOR! Saia do veículo antes que exploda!");
+            else if (before < 1 && v.Damage >= 1) Notice(d, "O motor morreu! Só um kit de reparo resolve.");
             else if (before < 0.5f && v.Damage >= 0.5f) Notice(d, "O motor está fumaçando — use um kit de reparo.");
         }
     }
@@ -404,7 +409,7 @@ public partial class ServerGame
     public void OnEnterVehicle(int peer, int id)
     {
         if (!_players.TryGetValue(peer, out var p) || !p.Alive || p.Vehicle != 0) return;
-        if (!_vehicles.TryGetValue(id, out var v) || v.Driver != 0 || v.Pos.DistanceTo(p.Pos) > 7.5f) return;
+        if (!_vehicles.TryGetValue(id, out var v) || v.Driver != 0 || v.Burnt || v.Pos.DistanceTo(p.Pos) > 7.5f) return;
         v.Driver = peer;
         p.Vehicle = id;
         GD.Print($"[server] {p.Name} drives vehicle {id}");

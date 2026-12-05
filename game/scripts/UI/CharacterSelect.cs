@@ -60,7 +60,7 @@ public partial class CharacterSelect : Control
         var frame = new SubViewportContainer { Stretch = true, MouseFilter = MouseFilterEnum.Ignore };
         frame.SetAnchorsPreset(LayoutPreset.FullRect, true);
         AddChild(frame);
-        _viewport = new SubViewport { OwnWorld3D = true, Msaa3D = Viewport.Msaa.Msaa4X, Size = new Vector2I(1600, 900) };
+        _viewport = new SubViewport { OwnWorld3D = true, TransparentBg = true, Msaa3D = Viewport.Msaa.Msaa4X, Size = new Vector2I(1600, 900) };
         frame.AddChild(_viewport);
         BuildStage();
 
@@ -123,7 +123,7 @@ public partial class CharacterSelect : Control
             BackgroundMode = Godot.Environment.BGMode.Color, BackgroundColor = new Color(0.035f, 0.038f, 0.04f),
             AmbientLightSource = Godot.Environment.AmbientSource.Color, AmbientLightColor = new Color(0.45f, 0.50f, 0.55f), AmbientLightEnergy = 0.35f,
             TonemapMode = Godot.Environment.ToneMapper.Agx, TonemapExposure = 1.05f,
-            FogEnabled = true, FogLightColor = new Color(0.07f, 0.075f, 0.08f), FogDensity = 0.16f, FogSkyAffect = 0,
+            FogEnabled = false, FogLightColor = new Color(0.07f, 0.075f, 0.08f), FogDensity = 0.16f, FogSkyAffect = 0,
             GlowEnabled = true, GlowIntensity = 0.4f, GlowBloom = 0.05f,
             SsaoEnabled = true,
         };
@@ -142,11 +142,13 @@ public partial class CharacterSelect : Control
         var fill = new OmniLight3D { LightEnergy = 0.5f, OmniRange = 6, LightColor = new Color(0.8f, 0.6f, 0.45f), Position = new Vector3(-2.5f, 1.0f, 2.0f) };
         _viewport.AddChild(fill);
 
-        var floor = new MeshInstance3D
+        // The world photo shows through the transparent viewport: the survivor stands on a soft pool of shadow.
+        var floorMat = new StandardMaterial3D
         {
-            Mesh = new PlaneMesh { Size = new Vector2(40, 40) },
-            MaterialOverride = AssetLib.Surface("brushed_concrete", 1.2f, new Color(0.22f, 0.22f, 0.22f)) ?? new StandardMaterial3D { AlbedoColor = new Color(0.10f, 0.105f, 0.10f), Roughness = 0.95f },
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha, AlbedoColor = new Color(0.02f, 0.02f, 0.02f, 0.85f), Roughness = 1,
+            AlbedoTexture = new GradientTexture2D { Gradient = new Gradient { Offsets = [0f, 0.6f, 1f], Colors = [Colors.White, new Color(1, 1, 1, 0.5f), new Color(1, 1, 1, 0)] }, Fill = GradientTexture2D.FillEnum.Radial, FillFrom = new Vector2(0.5f, 0.5f), FillTo = new Vector2(1f, 0.5f), Width = 128, Height = 128 },
         };
+        var floor = new MeshInstance3D { Mesh = new PlaneMesh { Size = new Vector2(4.5f, 4.5f) }, MaterialOverride = floorMat, Position = new Vector3(0, 0.002f, 0) };
         _viewport.AddChild(floor);
 
         // Drifting ash.

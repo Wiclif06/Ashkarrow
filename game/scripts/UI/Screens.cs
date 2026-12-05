@@ -28,12 +28,52 @@ public partial class MainMenu : Control
     /// <summary>Game server joined by CONECTAR when this computer cannot host (ASHKARROW_SERVER, default this machine).</summary>
     public string ServerAddress { get; set; } = "127.0.0.1";
 
+    Control _photoHolder = null!;
+    TextureRect? _photo, _fog;
+    double _t;
+
+    public override void _Process(double delta)
+    {
+        _t += delta;
+        var s = _photoHolder.Size;
+        if (_photo is not null)
+        {
+            var zoom = 1.06f + 0.04f * Mathf.Sin((float)_t * 0.06f);
+            _photo.Size = s * zoom;
+            _photo.Position = -(s * (zoom - 1)) * new Vector2(0.5f + 0.35f * Mathf.Sin((float)_t * 0.045f), 0.5f);
+        }
+        if (_fog is not null)
+        {
+            _fog.Size = s + new Vector2(512, 0);
+            _fog.Position = new Vector2(-Mathf.PosMod((float)_t * 14f, 512f), 0);
+        }
+    }
+
     public override void _Ready()
     {
         SetAnchorsPreset(LayoutPreset.FullRect, true);
         var bg = new ColorRect { Color = new Color(0.025f, 0.028f, 0.028f) };
         bg.SetAnchorsPreset(LayoutPreset.FullRect, true);
         AddChild(bg);
+        // A photo of the world, slowly drifting, graded dark so the survivor and the menu stand out.
+        _photoHolder = new Control { ClipContents = true, MouseFilter = MouseFilterEnum.Ignore };
+        _photoHolder.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        AddChild(_photoHolder);
+        if (LoadingScreen.Backdrop() is { } tex)
+        {
+            _photo = new TextureRect { Texture = tex, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered, MouseFilter = MouseFilterEnum.Ignore, Modulate = new Color(0.8f, 0.8f, 0.79f) };
+            _photoHolder.AddChild(_photo);
+        }
+        AddChild(LoadingScreen.Shade(new Color(0.01f, 0.01f, 0.01f), 0.0f, 0.1f, 0.85f, vertical: true));
+        AddChild(LoadingScreen.Vignette(0.75f));
+        // Drifting ash and fog over the photo.
+        var fog = new TextureRect
+        {
+            Texture = new NoiseTexture2D { Width = 512, Height = 256, Seamless = true, Noise = new FastNoiseLite { Frequency = 0.012f, FractalOctaves = 4 }, ColorRamp = new Gradient { Offsets = [0.35f, 1f], Colors = [new Color(1, 1, 1, 0), new Color(0.8f, 0.82f, 0.85f, 0.16f)] } },
+            StretchMode = TextureRect.StretchModeEnum.Tile, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _fog = fog;
+        _photoHolder.AddChild(fog);
 
         // The survivor, lit in a dark space, fills the screen behind the menu.
         _picker = new CharacterSelect();
@@ -97,6 +137,11 @@ public partial class MainMenu : Control
         _connectBtn.CustomMinimumSize = new Vector2(ColumnWidth, 54);
         _connectBtn.AddThemeFontSizeOverride("font_size", 18);
         _playBox.AddChild(_connectBtn);
+
+        var footer = Ui.Label("Ashkarrow · build de desenvolvimento  ·  servidor local", 11, new Color(1, 1, 1, 0.35f));
+        footer.SetAnchorsAndOffsetsPreset(LayoutPreset.BottomLeft);
+        footer.OffsetLeft = 120; footer.OffsetTop = -40; footer.OffsetBottom = -20; footer.OffsetRight = 700;
+        AddChild(footer);
 
         _status = Ui.Label("", 13, Ui.Accent);
         _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;

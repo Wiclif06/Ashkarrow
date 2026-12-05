@@ -74,9 +74,9 @@ public class ServerPlayer
             .Select(kv => (kv.Value, Item: Items.FirstOrDefault(i => i.Id == kv.Key)))
             .Where(x => x.Item is not null && ItemRules.Weapons.ContainsKey(x.Item.DefinitionId))
             .OrderBy(x => x.Value)
-            .Select(x => $"@{x.Value}:{x.Item!.DefinitionId}{(ItemRules.Suppressed(x.Item.Metadata) ? WeaponModels.SuppressedSuffix : "")}"))) : "";
+            .Select(x => $"@{x.Value}:{ItemRules.ViewId(x.Item!.DefinitionId, x.Item.Metadata)}"))) : "";
     public string HeldWeapon => Alive && EquippedItem is { } held && ItemRules.Weapons.ContainsKey(held.DefinitionId)
-        ? held.DefinitionId + (ItemRules.Suppressed(held.Metadata) ? WeaponModels.SuppressedSuffix : "") : "";
+        ? ItemRules.ViewId(held.DefinitionId, held.Metadata) : "";
     public ItemDto? EquippedItem => Equipped is { } id ? Items.FirstOrDefault(i => i.Id == id) : null;
     public WeaponDef Weapon => EquippedItem is { } it && ItemRules.Weapons.TryGetValue(it.DefinitionId, out var w) ? w : ItemRules.Fists;
 
@@ -224,6 +224,7 @@ public partial class ServerGame : Node3D
             _net.RpcId(peer, GameNet.MethodName.Welcome, JsonSerializer.Serialize(welcome, Json));
             _net.Rpc(GameNet.MethodName.PlayerInfo, peer, p.Name, p.Model);
             SendVehiclesTo(peer);
+            SendExplosivesTo(peer);
             SendPrivate(p);
             SendInventory(p);
             if (!p.Alive) _net.RpcId(peer, GameNet.MethodName.Died, "Você estava morto ao entrar.");
@@ -563,12 +564,13 @@ public partial class ServerGame : Node3D
         var shotVehicles = new Dictionary<ServerVehicle, bool>();
         for (var i = 0; i < w.Pellets; i++)
         {
-            var d = (dir + new Vector3(_rng.RandfRange(-1, 1), _rng.RandfRange(-1, 1), _rng.RandfRange(-1, 1)) * w.Spread * (p.Sprint ? 2.5f : 1f)).Normalized();
+            var d = (dir + new Vector3(_rng.RandfRange(-1, 1), _rng.RandfRange(-1, 1), _rng.RandfRange(-1, 1)) * w.Spread * (p.Sprint ? 2.5f : 1f) * ItemRules.HipSpreadFactor(p.HeldWeapon)).Normalized();
             var query = PhysicsRayQueryParameters3D.Create(origin, origin + d * w.Range, WorldGen.LayerWorld | HitboxLayer | Zombie.Layer,
                 new Godot.Collections.Array<Rid> { p.Hitbox.GetRid() });
             var hit = space.IntersectRay(query);
             // Vehicles stop bullets (their bodies are not physics objects on the server: boxes tested here).
             var hitT = hit.Count == 0 ? w.Range : origin.DistanceTo((Vector3)hit["position"]);
+            if (w.Mode != FireMode.Melee) ShotExplosives(origin, d, RayVehicle(origin, d, hitT) is { } vx ? vx.T : hitT, w.Damage, p);
             if (RayVehicle(origin, d, hitT) is { } vh)
             {
                 var vat = origin + d * vh.T;
@@ -815,11 +817,16 @@ public partial class ServerGame : Node3D
 
     public async void OnUseItem(int peer, string itemIdText)
     {
-        if (itemIdText.StartsWith("detach:")) { await Suppressor(peer, itemIdText[7..], attach: false); return; }
+        if (itemIdText.StartsWith("detach:"))
+        {
+            var rest = itemIdText[7..].Split(':');
+            await Accessory(peer, rest[0], attach: false, rest.Length > 1 ? rest[1] : null);
+            return;
+        }
         if (!_players.TryGetValue(peer, out var p) || !p.Alive || p.Busy || !Guid.TryParse(itemIdText, out var itemId)) return;
         var item = p.Items.FirstOrDefault(i => i.Id == itemId);
         if (item is null) return;
-        if (item.DefinitionId == ItemRules.Suppressor) { await Suppressor(peer, itemIdText, attach: true); return; }
+        if (ItemRules.Attachments.ContainsKey(item.DefinitionId)) { await Accessory(peer, itemIdText, attach: true); return; }
         if (item.DefinitionId == "veh_repairkit") { await RepairVehicle(p, item); return; }
         if (ItemRules.Weapons.ContainsKey(item.DefinitionId)) { OnEquip(peer, itemIdText); return; }
         if (ItemRules.Clothing.TryGetValue(item.DefinitionId, out var cloth)) { ToggleWear(p, item, cloth); return; }
@@ -856,27 +863,43 @@ public partial class ServerGame : Node3D
     /// Screws the suppressor onto the held weapon (or the first one that takes it), or unscrews it. Takes a couple of
     /// seconds like any handling; the backend keeps it in the weapon's metadata so it survives drops and deaths.
     /// </summary>
-    async Task Suppressor(int peer, string idText, bool attach)
+    /// <summary>Mounts an accessory on the gun in the hands (or the first gun it fits), or takes one off a gun.</summary>
+    async Task Accessory(int peer, string idText, bool attach, string? token = null)
     {
         if (!_players.TryGetValue(peer, out var p) || !p.Alive || p.Busy || !Guid.TryParse(idText, out var id)) return;
         ItemDto? gun;
+        ItemRules.AttachmentDef? att = null;
         if (attach)
         {
-            gun = p.Items.FirstOrDefault(i => i.Id == p.Equipped && ItemRules.TakesSuppressor(i.DefinitionId) && !ItemRules.Suppressed(i.Metadata))
-                  ?? p.Items.FirstOrDefault(i => ItemRules.TakesSuppressor(i.DefinitionId) && !ItemRules.Suppressed(i.Metadata));
-            if (gun is null) { Notice(p, "Nenhuma arma no inventário aceita silenciador (pistola, submetralhadora ou fuzil)."); return; }
+            var acc = p.Items.FirstOrDefault(i => i.Id == id);
+            if (acc is null || !ItemRules.Attachments.TryGetValue(acc.DefinitionId, out att)) return;
+            var a = att;
+            bool Free(ItemDto g) => ItemRules.Fits(g.DefinitionId, a.Id) && !ItemRules.Tokens(g.Metadata).Any(t => ItemRules.ByToken(t)?.Slot == a.Slot);
+            gun = p.Items.FirstOrDefault(i => i.Id == p.Equipped && Free(i)) ?? p.Items.FirstOrDefault(Free);
+            if (gun is null)
+            {
+                Notice(p, p.Items.Any(i => ItemRules.Fits(i.DefinitionId, a.Id))
+                    ? $"{a.Name}: a arma compatível já tem um acessório nesse encaixe. Tire o atual primeiro."
+                    : $"{a.Name}: nenhuma arma compatível no inventário ({a.Hint}).");
+                return;
+            }
         }
-        else gun = p.Items.FirstOrDefault(i => i.Id == id && ItemRules.Suppressed(i.Metadata));
+        else
+        {
+            gun = p.Items.FirstOrDefault(i => i.Id == id && ItemRules.Tokens(i.Metadata).Any());
+            if (gun is not null && token is not null && !ItemRules.Tokens(gun.Metadata).Contains(token)) gun = null;
+        }
         if (gun is null) return;
         p.Busy = true;
         try
         {
-            _net.RpcId(peer, GameNet.MethodName.Effect, 12, p.Pos, p.Pos);   // click of the thread
+            _net.RpcId(peer, GameNet.MethodName.Effect, 12, p.Pos, p.Pos);   // click of the thread / rail clamp
             await ToSignal(GetTree().CreateTimer(1.6), SceneTreeTimer.SignalName.Timeout);
             if (!_players.ContainsKey(peer) || !p.Alive) return;
             if (attach) await _api.Attach(BackendClient.NewOp(), gun.Id, id, p.CharacterId);
-            else await _api.Detach(BackendClient.NewOp(), gun.Id, p.CharacterId);
-            Notice(p, attach ? $"Silenciador acoplado: {gun.Name}" : $"Silenciador removido: {gun.Name}");
+            else await _api.Detach(BackendClient.NewOp(), gun.Id, p.CharacterId, token);
+            var name = attach ? att!.Name : token is null ? "Silenciador" : ItemRules.ByToken(token)?.Name ?? token;
+            Notice(p, attach ? $"{name} acoplado: {gun.Name}" : $"{name} removido: {gun.Name}");
         }
         catch (BackendException e) { Notice(p, e.Message); }
         finally { p.Busy = false; }
@@ -1534,7 +1557,7 @@ public partial class ServerGame : Node3D
         if (_now >= _nextLootPoll) { _nextLootPoll = _now + 20; _ = RefreshLoot(broadcast: true); }
         if (_now >= _nextCommands) { _nextCommands = _now + 4; _ = ProcessAdminCommands(); }
         if (_now >= _nextSettings) { _nextSettings = _now + 60; _ = RefreshSettings(); }
-        if (_now >= _nextZombieRespawn) { _nextZombieRespawn = _now + 15; RecycleZombies(); }
+        if (_now >= _nextZombieRespawn) { _nextZombieRespawn = _now + 15; RecycleZombies(); TickExplosives(); }
 
         foreach (var p in _players.Values.Where(p => p.Alive && _now >= p.NextSave).ToList())
         {
@@ -1639,6 +1662,7 @@ public partial class ServerGame : Node3D
             bleeding = p.Bleeding, infection = p.Infection, fever = p.Fever, legFracture = p.LegFracture, armFracture = p.ArmFracture,
             alive = p.Alive, equipped = item?.Id, weapon = w.ItemId, weaponName = item?.Name ?? "Mãos",
             suppressed = w.Mode != FireMode.Melee && ItemRules.Suppressed(item?.Metadata),
+            view = w.Mode != FireMode.Melee && item is not null ? ItemRules.ViewId(item.DefinitionId, item.Metadata) : w.ItemId,
             mag = item is null ? 0 : Mag(p, item), magSize = w.Magazine, reserve,
             reloading = _now < p.ReloadUntil, invincible = p.Invincible, invisible = p.Invisible, noclip = p.Noclip, admin = p.IsAdmin,
             warmth = p.Warmth, armor = p.Armor,
@@ -1687,7 +1711,7 @@ public partial class ServerGame : Node3D
             ids[i] = p.Peer;
             data[i * 6] = p.Pos.X; data[i * 6 + 1] = p.Pos.Y; data[i * 6 + 2] = p.Pos.Z;
             data[i * 6 + 3] = p.Yaw; data[i * 6 + 4] = p.Pitch;
-            data[i * 6 + 5] = (p.Alive ? 1 : 0) | (p.Sprint ? 2 : 0) | (p.Crouch ? 4 : 0) | (p.Aim ? 8 : 0) | (p.Prone ? 16 : 0) | (p.Airborne ? 32 : 0) | (p.Vault ? 64 : 0);
+            data[i * 6 + 5] = (p.Alive ? 1 : 0) | (p.Sprint ? 2 : 0) | (p.Crouch ? 4 : 0) | (p.Aim ? 8 : 0) | (p.Prone ? 16 : 0) | (p.Airborne ? 32 : 0) | (p.Vault ? 64 : 0) | (p.LegFracture || p.Alive && p.Health < 25 ? 128 : 0);
         }
         _net.Rpc(GameNet.MethodName.Players, ids, data);
         foreach (var p in _players.Values)

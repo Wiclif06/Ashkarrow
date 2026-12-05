@@ -84,10 +84,13 @@ public partial class ClientGame
         {
             _driving = v;
             v.SetLocalDriver(true);
+            v.Hint = text => _hud.Notice(text);
             _me.Seat = v.Seat;
             _hud.Notice(v.Spec.Kind == "heli"
-                ? $"{v.Spec.Name}: o rotor leva alguns segundos para girar. Espaço sobe, Ctrl/C desce, W/S inclina para frente/trás, A/D gira, F sai (só no chão)."
-                : $"{v.Spec.Name}: W/S acelera e freia, A/D vira, Espaço freio de mão, F para sair.");
+                ? $"{v.Spec.Name}: G liga a turbina; o rotor leva alguns segundos para girar. Espaço sobe, Ctrl/C desce, W/S inclina, A/D gira, F sai (só no chão)."
+                : v.Manual
+                    ? $"{v.Spec.Name}: segure G para girar a chave. Câmbio manual: Shift embreagem, Q/E marcha (R-N-1-5), W acelera, S freia, Espaço freio de mão."
+                    : $"{v.Spec.Name}: segure G para girar a chave. W acelera, S freia, Espaço freio de mão.");
         }
         else if (_driving == v) StopDriving();
     }
@@ -100,7 +103,7 @@ public partial class ClientGame
         if (_me is null) return;
         _me.Seat = null;
         // Step out on the driver's side, on whatever is there (road, kerb, roof of a car park).
-        var side = v.GlobalPosition - v.GlobalBasis.X * (v.Spec.Width / 2 + 0.9f);
+        var side = v.GlobalPosition + v.GlobalBasis.X * (v.Spec.Width / 2 + 0.9f) * (v.Spec.Kind == "heli" ? -1 : 1);
         var space = GetWorld3D().DirectSpaceState;
         var hit = space.IntersectRay(PhysicsRayQueryParameters3D.Create(side + Vector3.Up * 3, side + Vector3.Down * 6, Ashkarrow.World.WorldGen.LayerWorld, new Godot.Collections.Array<Rid> { v.GetRid() }));
         var ground = hit.Count > 0 ? (Vector3)hit["position"] : side with { Y = _world?.Height(side.X, side.Z) ?? side.Y };
@@ -148,10 +151,13 @@ public partial class ClientGame
                 _vehicleSend = 0.05;
                 ToServer(GameNet.MethodName.VehicleMove, v.Id, v.GlobalPosition, v.Quaternion, v.LinearVelocity);
             }
-            var state = v.Damage >= 1 ? "   ·   MOTOR MORTO" : v.Damage >= 0.5f ? "   ·   motor fumaçando" : "";
-            _hud.SetPrompt(v.Spec.Kind == "heli" ? $"{v.Kmh:0} km/h   ·   {v.AboveGround():0} m de altura{state}   ·   [F] Sair" : $"{v.Kmh:0} km/h{state}   ·   [F] Sair");
+            // Speed, revs and gear live in the HUD's instrument cluster, not over the car.
+            _hud.SetDash(new UI.DashState(v.Spec.Kind, v.Kmh, v.Rpm, Vehicle.Redline, v.GearLabel, v.Manual, v.EngineRunning, v.Crank,
+                v.Clutch, v.Handbrake, v.Damage, v.Spec.Kind == "heli" ? v.AboveGround() : 0, v.RotorSpeed));
         }
-        else if (CanAct() && NearVehicle() is { } near && !_inv.IsOpen)
+        else _hud.SetDash(null);
+        _hud.Mini.Speed = _driving is { } dr ? dr.LinearVelocity.Length() : 0;
+        if (_driving is null && CanAct() && NearVehicle() is { } near && !_inv.IsOpen)
             _hud.SetPrompt($"[F] {(near.Spec.Kind == "heli" ? "Pilotar" : "Dirigir")} {near.Spec.Name.ToLowerInvariant()}{(near.Damage >= 0.5f ? "   ·   danificado: use um kit de reparo" : "")}");
     }
 

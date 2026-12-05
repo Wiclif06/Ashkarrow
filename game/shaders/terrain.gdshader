@@ -15,6 +15,14 @@ uniform sampler2D rock_normal : hint_normal, filter_linear_mipmap_anisotropic, r
 uniform sampler2D rock_rough : hint_roughness_r, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D road_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D road_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D lush_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable, hint_default_black;
+uniform sampler2D lush_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D leaves_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable, hint_default_black;
+uniform sampler2D leaves_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D sand_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable, hint_default_black;
+uniform sampler2D sand_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D sand_rough : hint_roughness_r, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform bool has_extra = false;
 uniform sampler2D road_mask : filter_linear_mipmap, repeat_disable;
 uniform float world_size = 2048.0;
 uniform float tile = 0.22;          // texture repeats per metre
@@ -83,11 +91,26 @@ void fragment() {
 	vec3 alb = tex2(grass_albedo, uv, m) * vec3(0.60, 0.76, 0.46);
 	// Lush meadow patches between the drier ones.
 	float lush = smoothstep(0.4, 0.7, fbm(wpos.xz * 0.008 + 31.0));
-	alb = mix(alb, alb * vec3(0.78, 1.0, 0.72), lush);
 	vec3 nrm = tex2(grass_normal, uv, m);
+	if (has_extra) {
+		// Real green meadow (leafy grass scan) in the lush patches, graded to match the dry grass.
+		vec3 lg = tex2(lush_albedo, uv * 1.3, m) * vec3(0.72, 0.82, 0.62);
+		alb = mix(alb, lg, lush * 0.85);
+		nrm = mix(nrm, tex2(lush_normal, uv * 1.3, m), lush * 0.85);
+	} else {
+		alb = mix(alb, alb * vec3(0.78, 1.0, 0.72), lush);
+	}
 	float rgh = tex2(grass_rough, uv, m).r;
-	alb = mix(alb, tex2(forest_albedo, uv * 1.4, m), forest);
-	nrm = mix(nrm, tex2(forest_normal, uv * 1.4, m), forest);
+	vec3 fa = tex2(forest_albedo, uv * 1.4, m);
+	vec3 fn = tex2(forest_normal, uv * 1.4, m);
+	if (has_extra) {
+		// Fallen leaves and needles over part of the forest floor.
+		float lv = smoothstep(0.4, 0.62, fbm(wpos.xz * 0.06 + 51.0));
+		fa = mix(fa, tex2(leaves_albedo, uv * 1.1, m), lv);
+		fn = mix(fn, tex2(leaves_normal, uv * 1.1, m), lv);
+	}
+	alb = mix(alb, fa, forest);
+	nrm = mix(nrm, fn, forest);
 	rgh = mix(rgh, tex2(forest_rough, uv * 1.4, m).r, forest);
 	alb = mix(alb, tex2(mud_albedo, uv * 1.6, m), mud);
 	nrm = mix(nrm, tex2(mud_normal, uv * 1.6, m), mud);
@@ -104,11 +127,19 @@ void fragment() {
 	if (sand > 0.001) {
 		float ripple = 0.5 + 0.5 * sin(dot(wpos.xz, vec2(0.9, 0.5)) * 3.0 + fbm(wpos.xz * 0.3) * 6.0);
 		vec3 sandc = vec3(0.40, 0.335, 0.235) * (0.82 + 0.26 * fbm(wpos.xz * 0.7)) * (0.9 + 0.2 * fbm(wpos.xz * 0.03 + 7.0)) * (0.95 + 0.05 * ripple);
+		vec3 sandn = mix(vec3(0.5, 0.5, 1.0), tex2(mud_normal, uv * 2.0, m), 0.25);
+		float sandr = 0.85;
+		if (has_extra) {
+			// Photographed beach sand (Poly Haven coast_sand_01), warmed a little, with the large ripples on top.
+			sandc = tex2(sand_albedo, uv * 1.2, m) * vec3(1.02, 0.97, 0.88) * (0.92 + 0.12 * fbm(wpos.xz * 0.03 + 7.0)) * (0.96 + 0.04 * ripple);
+			sandn = tex2(sand_normal, uv * 1.2, m);
+			sandr = tex2(sand_rough, uv * 1.2, m).r;
+		}
 		float wet = 1.0 - smoothstep(water_level - 0.2, water_level + 0.9, wpos.y);
 		sandc = mix(sandc, sandc * vec3(0.55, 0.53, 0.5), wet);
 		alb = mix(alb, sandc, sand);
-		nrm = mix(nrm, mix(vec3(0.5, 0.5, 1.0), tex2(mud_normal, uv * 2.0, m), 0.25), sand);
-		rgh = mix(rgh, mix(0.85, 0.3, wet), sand);
+		nrm = mix(nrm, sandn, sand);
+		rgh = mix(rgh, mix(sandr, 0.3, wet), sand);
 		rock *= 1.0 - sand;
 	}
 

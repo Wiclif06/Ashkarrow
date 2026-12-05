@@ -195,6 +195,19 @@ public partial class GameNet : Node
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void VehicleDamage(int id, float damage) => Client?.OnVehicleDamage(id, damage);
 
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void VehicleBurnt(int id) => Client?.OnVehicleBurnt(id);
+
+    /// <summary>kind 0 LPG bottle, 1 propane, 2 fuel pump (index = explosive id), 3 vehicle (index = vehicle id).</summary>
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Explode(int kind, Vector3 pos, int index) => Client?.OnExplode(kind, pos, index);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void ExplosiveRestored(int index) => Client?.OnExplosiveRestored(index);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void ExplosivesGone(int[] ids) => Client?.OnExplosivesGone(ids);
+
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
     public void VehicleStates(int[] ids, float[] data) => Client?.OnVehicleStates(ids, data);
 }

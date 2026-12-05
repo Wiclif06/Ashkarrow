@@ -16,6 +16,8 @@ public partial class MapUi : Control
     const float MinZoom = 1, MaxZoom = 12;
 
     public bool IsOpen => Visible;
+    /// <summary>The rendered map (null until it is built), shared with the HUD minimap.</summary>
+    public Texture2D? Texture => _texture;
     /// <summary>Current position and yaw of the local player (null when there is none).</summary>
     public Func<(Vector3 Pos, float Yaw)?>? Player;
     /// <summary>Temporary waypoint (right click), world X/Z. Shown here, on the compass and as a light beam in the world.</summary>
@@ -323,7 +325,7 @@ public partial class MapUi : Control
         v.DrawRect(new Rect2(tl, br - tl), new Color(0, 0, 0, 0.35f), false, 1);
 
         // Grid squares A–J × 1–10, labelled along the edges of the view.
-        var grid = new Color(0.25f, 0.28f, 0.32f, 0.16f);
+        var grid = new Color(1, 1, 1, 0.10f);
         for (var k = 0; k <= 10; k++)
         {
             var g = -half + k * Cell;
@@ -364,8 +366,8 @@ public partial class MapUi : Control
                 if (!new Rect2(Vector2.Zero, v.Size).Grow(40).HasPoint(p)) continue;
                 if (!Free(p + new Vector2(0, -9), text, 10)) continue;
                 v.DrawCircle(p, 3.2f, Colors.White);
-                v.DrawCircle(p, 2.2f, new Color(0.35f, 0.38f, 0.42f));
-                Text(v, font, p + new Vector2(0, -9), text, 10, new Color(0.30f, 0.32f, 0.36f), true);
+                v.DrawCircle(p, 2.2f, new Color(0.15f, 0.16f, 0.18f));
+                Text(v, font, p + new Vector2(0, -9), text, 10, new Color(0.92f, 0.92f, 0.88f), true);
             }
 
         // Place names: cities big, towns medium, everything else small.
@@ -375,7 +377,14 @@ public partial class MapUi : Control
             var size = town is null ? 13 : town.City ? 22 : 18;
             var p = ToScreen(r.Center.X, r.Center.Z);
             if (town is null) p += new Vector2(0, -r.Radius * Scale - 6);
-            var color = r.DangerTier >= 4 ? new Color(0.72f, 0.16f, 0.10f) : Ink;
+            var color = r.DangerTier >= 4 ? new Color(1f, 0.45f, 0.35f) : Ink;
+            // The town's extent: a faint dashed ring at its edge, so you can see how big it is.
+            if (town is not null)
+            {
+                var rad = r.Radius * Scale;
+                for (var k = 0; k < 64; k += 2)
+                    v.DrawArc(ToScreen(r.Center.X, r.Center.Z), rad, Mathf.Tau * k / 64, Mathf.Tau * (k + 1) / 64, 4, new Color(1, 1, 1, 0.35f), 1.5f, true);
+            }
             Text(v, font, p, town is not null ? r.Name.ToUpperInvariant() : r.Name, size, color, true);
             if (town is not null) Text(v, font, p + new Vector2(0, size * 0.95f), town.City ? "cidade" : "vila", 10, Ink with { A = 0.6f }, true);
         }
@@ -419,9 +428,9 @@ public partial class MapUi : Control
         v.DrawRect(new Rect2(lg, new Vector2(154, 210)), new Color(0.07f, 0.075f, 0.08f, 0.82f));
         var rows = new (Color C, string T, int Kind)[]
         {
-            (new Color(0.99f, 0.86f, 0.56f), "Estrada", 0), (Colors.White, "Rua", 0), (new Color(0.70f, 0.66f, 0.64f), "Construção", 1),
-            (new Color(0.60f, 0.71f, 0.52f), "Floresta", 1), (new Color(0.84f, 0.86f, 0.75f), "Campo", 1),
-            (new Color(0.66f, 0.80f, 0.89f), "Água", 1), (Ui.Accent, "Você", 2), (TempColor, "Marcador", 2), (PinnedColor, "Marcador fixo", 2),
+            (new Color(0.30f, 0.30f, 0.31f), "Estrada", 0), (new Color(0.45f, 0.45f, 0.45f), "Rua", 0), (new Color(0.62f, 0.32f, 0.22f), "Telhados", 1),
+            (new Color(0.24f, 0.34f, 0.17f), "Floresta", 1), (new Color(0.52f, 0.56f, 0.34f), "Campo", 1),
+            (new Color(0.12f, 0.32f, 0.42f), "Água", 1), (Ui.Accent, "Você", 2), (TempColor, "Marcador", 2), (PinnedColor, "Marcador fixo", 2),
         };
         for (var i = 0; i < rows.Length; i++)
         {
@@ -459,14 +468,14 @@ public partial class MapUi : Control
         v.DrawCircle(p + new Vector2(0, -17), 2.6f, new Color(0.08f, 0.08f, 0.08f));
     }
 
-    static readonly Color Ink = new(0.16f, 0.17f, 0.19f);
+    static readonly Color Ink = new(0.97f, 0.96f, 0.92f);
 
     /// <summary>Centred text; on the light map dark ink with a white halo, on UI chrome light text with a dark outline.</summary>
     static void Text(Control v, Font font, Vector2 center, string text, int size, Color color, bool onMap = false)
     {
         var w = font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
         var at = center - new Vector2(w / 2, -size * 0.35f);
-        v.DrawStringOutline(font, at, text, HorizontalAlignment.Left, -1, size, onMap ? 5 : 4, onMap ? new Color(1, 1, 1, 0.85f) : new Color(0, 0, 0, 0.85f));
+        v.DrawStringOutline(font, at, text, HorizontalAlignment.Left, -1, size, onMap ? 6 : 4, new Color(0.03f, 0.035f, 0.03f, onMap ? 0.75f : 0.85f));
         v.DrawString(font, at, text, HorizontalAlignment.Left, -1, size, color);
     }
 

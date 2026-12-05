@@ -17,7 +17,7 @@ public record AckRequest(string Result);
 public record ConsumeRequest(string OperationId, Guid ItemId, int Quantity, Guid? ActorCharacterId);
 public record DurabilityRequest(double Durability);
 public record AttachRequest(string OperationId, Guid AccessoryItemId, Guid? ActorCharacterId);
-public record DetachRequest(string OperationId, Guid? ActorCharacterId);
+public record DetachRequest(string OperationId, Guid? ActorCharacterId, string? Accessory = null);
 public record LootTickRequest(int MaxPoints = 500);
 public record CreateBaseRequest(Guid OwnerAccountId, string Name, Vec3 Position);
 public record AddStructureRequest(Guid ActorAccountId, StructureKind Kind, Vec3 Position, double Yaw);
@@ -162,7 +162,7 @@ public static class ServerEndpoints
         s.MapPost("/items/{id:guid}/drop", (Guid id, DropItemRequest r, InventoryService inv, CancellationToken ct) => inv.DropAsync(id, r, ct));
         s.MapPost("/items/consume", (ConsumeRequest r, InventoryService inv, CancellationToken ct) => inv.ConsumeAsync(r.OperationId, r.ItemId, r.Quantity, r.ActorCharacterId, ct));
         s.MapPost("/items/{id:guid}/attach", (Guid id, AttachRequest r, InventoryService inv, CancellationToken ct) => inv.AttachAsync(r.OperationId, id, r.AccessoryItemId, r.ActorCharacterId, ct));
-        s.MapPost("/items/{id:guid}/detach", (Guid id, DetachRequest r, InventoryService inv, CancellationToken ct) => inv.DetachAsync(r.OperationId, id, r.ActorCharacterId, ct));
+        s.MapPost("/items/{id:guid}/detach", (Guid id, DetachRequest r, InventoryService inv, CancellationToken ct) => inv.DetachAsync(r.OperationId, id, r.ActorCharacterId, ct, r.Accessory));
         s.MapPut("/items/{id:guid}/durability", (Guid id, DurabilityRequest r, InventoryService inv, CancellationToken ct) => inv.SetDurabilityAsync(id, r.Durability, ct));
         s.MapPost("/loot/spawn-points", async (List<InventoryService.SpawnPointInput> points, InventoryService inv, CancellationToken ct) =>
             new { upserted = await inv.UpsertSpawnPointsAsync(points, ct) });

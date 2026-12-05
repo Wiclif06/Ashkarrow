@@ -49,6 +49,12 @@ public class WorldGen
     public List<Vector3> LampPositions { get; } = [];
     /// <summary>Signed buildings (police, hospital, market...): sign text, sign position and the direction it faces.</summary>
     public List<(string Text, Vector3 Pos, Vector3 Facing)> Landmarks { get; } = [];
+
+    /// <summary>Things that blow up when shot: LPG bottles behind houses ("gas"), the propane rack at gas stations
+    /// ("propane") and the fuel pumps ("pump"). Same list, same ids on the server and every client.</summary>
+    public record ExplosiveSpot(int Id, string Kind, Transform3D T, Color Paint, Mesh? Mesh);
+    public List<ExplosiveSpot> Explosives { get; } = [];
+    void AddExplosive(string kind, Transform3D t, Color paint, Mesh? mesh = null) => Explosives.Add(new(Explosives.Count, kind, t, paint, mesh));
     /// <summary>Every hinged door in the world (index = id), and the door nodes built for this world.</summary>
     public List<DoorDef> Doors { get; } = [];
     public Dictionary<int, Door> DoorNodes { get; } = new();
@@ -332,17 +338,21 @@ public class WorldGen
         var forest = new float[fn * fn];
         for (var j = 0; j < fn; j++)
             for (var i = 0; i < fn; i++) forest[j * fn + i] = ForestDensity(-Half + i * 2 * s, -Half + j * 2 * s);
-        // Clean topographic palette: pale fields, soft green woods, light blue water, warm grey built-up areas.
-        var grass = new Color(0.84f, 0.86f, 0.75f);
-        var woods = new Color(0.60f, 0.71f, 0.52f);
-        var woodsEdge = new Color(0.46f, 0.58f, 0.40f);
-        var rock = new Color(0.82f, 0.78f, 0.70f);
-        var water = new Color(0.66f, 0.80f, 0.89f);
-        var shore = new Color(0.42f, 0.60f, 0.74f);
-        var townGround = new Color(0.92f, 0.90f, 0.86f);
-        var contour = new Color(0.58f, 0.47f, 0.36f);
+        // Satellite-style palette: what the ground really is from above (meadow, dry grass, tree canopy, sand,
+        // rock, water by depth, built-up lots), with relief shading from the low sun.
+        var meadow = new Color(0.47f, 0.54f, 0.30f);
+        var dry = new Color(0.66f, 0.62f, 0.42f);
+        var canopy = new Color(0.20f, 0.30f, 0.15f);
+        var canopyLit = new Color(0.33f, 0.43f, 0.22f);
+        var sand = new Color(0.84f, 0.78f, 0.62f);
+        var rock = new Color(0.58f, 0.55f, 0.50f);
+        var shallow = new Color(0.30f, 0.55f, 0.58f);
+        var deep = new Color(0.07f, 0.20f, 0.33f);
+        var foam = new Color(0.80f, 0.85f, 0.82f);
+        var lot = new Color(0.62f, 0.60f, 0.54f);
         bool Wet(float hx) => hx < WaterLevel - 0.25f;
         float Forest(int xi, int yi) => forest[Math.Clamp(yi / 2, 0, fn - 1) * fn + Math.Clamp(xi / 2, 0, fn - 1)];
+        static float Hash(int x, int y) { var h = (uint)(x * 374761393 + y * 668265263); h = (h ^ (h >> 13)) * 1274126177; return (h & 0xffff) / 65535f; }
         for (var y = 0; y < n; y++)
         {
             var z = -Half + (y + 0.5f) * s;
@@ -353,10 +363,10 @@ public class WorldGen
                 Color c;
                 if (Wet(h))
                 {
-                    var depth = Mathf.Clamp((WaterLevel - h) / 6f, 0, 1);
-                    c = water.Darkened(depth * 0.18f);
-                    // A crisp darker line along the shore.
-                    if (!Wet(Height(wx + s, z)) || !Wet(Height(wx - s, z)) || !Wet(Height(wx, z + s)) || !Wet(Height(wx, z - s))) c = shore;
+                    var depth = Mathf.Clamp((WaterLevel - h) / 9f, 0, 1);
+                    c = shallow.Lerp(deep, Mathf.Sqrt(depth));
+                    // Breaking surf right along the shore.
+                    if (!Wet(Height(wx + s, z)) || !Wet(Height(wx - s, z)) || !Wet(Height(wx, z + s)) || !Wet(Height(wx, z - s))) c = c.Lerp(foam, 0.55f);
                 }
                 else
                 {
@@ -367,24 +377,26 @@ public class WorldGen
                         var d = new Vector2(wx - r.Center.X, z - r.Center.Z).Length();
                         if (d < r.Radius * 1.15f) { site = 1 - Mathf.SmoothStep(r.Radius * 0.85f, r.Radius * 1.15f, d); break; }
                     }
+                    // Grass that is greener in the hollows and drier on the tops, mottled.
+                    var mottle = _hills.GetNoise2D(wx * 2.7f, z * 2.7f) * 0.5f + 0.5f;
+                    c = meadow.Lerp(dry, Mathf.Clamp(mottle * 0.7f + (h - 20f) / 120f, 0, 1));
+                    c = c.Lerp(sand, CoastFactor(wx, z));
+                    c = c.Lerp(rock, Mathf.Clamp((h - 55f) / 50f, 0, 0.6f));
+                    c = c.Lerp(lot, 0.55f * site);
+                    // Woods: individual crowns (light tops, dark gaps) thinning out at the edge of the stand.
                     var f = Forest(x, y) * (1 - site);
-                    // Woods as flat areas with a soft darker rim, like a printed map.
-                    const float edge = 0.33f;
-                    var inWoods = f > edge;
-                    c = inWoods ? woods : grass;
-                    if (inWoods && (Forest(x + 2, y) * (1 - site) <= edge || Forest(x - 2, y) * (1 - site) <= edge || Forest(x, y + 2) * (1 - site) <= edge || Forest(x, y - 2) * (1 - site) <= edge))
-                        c = woodsEdge;
-                    else if (inWoods && ((x * 7 + y * 13) % 23 == 0) && f > 0.5f) c = woods.Darkened(0.12f);   // tree stipple
-                    c = c.Lerp(rock, Mathf.Clamp((h - 50f) / 60f, 0, 0.5f));
-                    c = c.Lerp(townGround, 0.85f * site);
-                    // Gentle hill shading.
+                    if (f > 0.12f)
+                    {
+                        var crown = Hash(x / 2, y / 2) * 0.6f + Hash(x, y) * 0.4f;
+                        var cover = Mathf.SmoothStep(0.12f, 0.5f, f);
+                        if (crown < 0.25f + 0.75f * cover)
+                            c = c.Lerp(canopy.Lerp(canopyLit, crown), Mathf.Clamp(cover * 1.1f, 0, 0.95f));
+                    }
+                    // Relief shading from the north-west.
                     var nrm = new Vector3(Height(wx - s, z) - Height(wx + s, z), 2 * s, Height(wx, z - s) - Height(wx, z + s)).Normalized();
-                    var shade = Mathf.Clamp(0.80f + 0.32f * (nrm.Dot(light) - 0.55f) * 2f, 0.72f, 1.06f);
+                    var shade = Mathf.Clamp(0.78f + 0.4f * (nrm.Dot(light) - 0.55f) * 2f, 0.62f, 1.12f);
                     c = new Color(c.R * shade, c.G * shade, c.B * shade);
-                    // Thin brown contours every 10 m, stronger every 50 m.
-                    var level = Mathf.Floor(h / 10f);
-                    if (site < 0.5f && (Mathf.Floor(Height(wx + s, z) / 10f) != level || Mathf.Floor(Height(wx, z + s) / 10f) != level))
-                        c = c.Lerp(contour, ((int)level % 5 == 0) ? 0.45f : 0.2f);
+                    c = c.Lerp(Colors.White, (Hash(x + 7, y + 3) - 0.5f) * 0.04f);   // a little grain
                 }
                 var o = (y * n + x) * 3;
                 px[o] = (byte)Mathf.Clamp(c.R * 255, 0, 255);
@@ -413,7 +425,7 @@ public class WorldGen
         }
 
         // Town squares: green lawns.
-        var park = new Color(0.66f, 0.78f, 0.55f);
+        var park = new Color(0.40f, 0.55f, 0.27f);
         foreach (var (pc, ph) in _parks)
         {
             int x0 = (int)((pc.X - ph + Half) / s), x1 = (int)((pc.X + ph + Half) / s);
@@ -426,44 +438,54 @@ public class WorldGen
                 }
         }
 
-        // Roads: grey casing first, then the surface on top: amber highways, white town streets.
+        // Roads as seen from the air: a pale kerb/verge, dark asphalt, a dashed centre line on the highways.
         var roadCount = _roads.Count;
-        foreach (var pass in new[] { 0, 1 })
+        foreach (var pass in new[] { 0, 1, 2 })
             for (var ri = 0; ri < roadCount + _streets.Count; ri++)
             {
                 var (a, b, width) = ri < roadCount ? _roads[ri] : _streets[ri - roadCount];
+                if (pass == 2 && ri >= roadCount) continue;
                 var len = a.DistanceTo(b);
                 var steps = Mathf.CeilToInt(len / (s * 0.5f));
-                var rad = Mathf.Max(width / s * 0.5f, 1.0f) + (pass == 0 ? 0.8f : 0);
-                var col = pass == 0 ? new Color(0.62f, 0.58f, 0.52f) : ri < roadCount ? new Color(0.99f, 0.86f, 0.56f) : new Color(1f, 1f, 0.99f);
+                var rad = pass == 2 ? 0.35f : Mathf.Max(width / s * 0.5f, 0.9f) + (pass == 0 ? 0.9f : 0);
+                var col = pass == 0 ? new Color(0.74f, 0.71f, 0.64f) : pass == 2 ? new Color(0.93f, 0.88f, 0.62f) : ri < roadCount ? new Color(0.30f, 0.30f, 0.31f) : new Color(0.36f, 0.36f, 0.36f);
                 for (var i = 0; i <= steps; i++)
                 {
+                    if (pass == 2 && (i / 6) % 2 == 1) continue;
                     var p = a.Lerp(b, i / (float)steps);
                     Plot(p.X, p.Y, rad, col);
                 }
             }
 
-        // Building footprints (houses, blocks, hangars…): rotated rectangles.
-        var roof = new Color(0.70f, 0.66f, 0.64f);
-        var roofShadow = new Color(0.62f, 0.60f, 0.57f);
+        // Roofs: terracotta tiles, grey fibre-cement, rusty tin or flat concrete (by building), each casting a
+        // shadow to the south-east and with its ridge line along the long side.
+        Color[] roofs = [new(0.62f, 0.32f, 0.22f), new(0.55f, 0.27f, 0.19f), new(0.50f, 0.50f, 0.48f), new(0.66f, 0.65f, 0.60f), new(0.45f, 0.34f, 0.26f), new(0.72f, 0.70f, 0.66f)];
         foreach (var pass in new[] { 0, 1 })
         foreach (var (c0, hw, hd, yaw) in _footprints)
         {
-            // A soft offset shadow under each roof lifts the buildings off the ground.
-            var c = pass == 0 ? c0 + new Vector3(s * 0.9f, 0, s * 0.9f) : c0;
-            var col = pass == 0 ? roofShadow : roof;
+            var c = pass == 0 ? c0 + new Vector3(2.2f, 0, 2.2f) : c0;
+            var roof = roofs[(int)(Hash((int)c0.X, (int)c0.Z) * roofs.Length) % roofs.Length];
             var ext = new Vector2(hw, hd).Length();
             int x0 = (int)((c.X - ext + Half) / s), x1 = (int)((c.X + ext + Half) / s);
             int y0 = (int)((c.Z - ext + Half) / s), y1 = (int)((c.Z + ext + Half) / s);
             var toLocal = new Basis(Vector3.Up, yaw).Transposed();
+            var ridgeAlongX = hw > hd;
             for (var yy = Math.Max(y0, 0); yy <= Math.Min(y1, n - 1); yy++)
                 for (var xx = Math.Max(x0, 0); xx <= Math.Min(x1, n - 1); xx++)
                 {
                     var l = toLocal * new Vector3(-Half + (xx + 0.5f) * s - c.X, 0, -Half + (yy + 0.5f) * s - c.Z);
                     if (Mathf.Abs(l.X) > hw + s * 0.3f || Mathf.Abs(l.Z) > hd + s * 0.3f) continue;
                     var o = (yy * n + xx) * 3;
-                    var edgeLine = pass == 1 && (Mathf.Abs(l.X) > hw - s * 0.7f || Mathf.Abs(l.Z) > hd - s * 0.7f);
-                    var cc = edgeLine ? col.Darkened(0.22f) : col;
+                    Color cc;
+                    if (pass == 0) cc = new Color(px[o] / 255f, px[o + 1] / 255f, px[o + 2] / 255f).Darkened(0.42f);
+                    else
+                    {
+                        // The two slopes of the roof catch the light differently; a fine dark eave line.
+                        var across = ridgeAlongX ? l.Z / hd : l.X / hw;
+                        cc = across < 0 ? roof.Lightened(0.12f) : roof.Darkened(0.1f);
+                        if (Mathf.Abs(across) < 0.08f) cc = roof.Lightened(0.2f);
+                        if (Mathf.Abs(l.X) > hw - s * 0.6f || Mathf.Abs(l.Z) > hd - s * 0.6f) cc = roof.Darkened(0.35f);
+                    }
                     px[o] = (byte)(cc.R * 255); px[o + 1] = (byte)(cc.G * 255); px[o + 2] = (byte)(cc.B * 255);
                 }
         }
@@ -647,6 +669,17 @@ public class WorldGen
         Set("rock_albedo", T + "rocky_terrain_02/rocky_terrain_02_diff.jpg");
         Set("rock_normal", T + "rocky_terrain_02/rocky_terrain_02_nor.jpg");
         Set("rock_rough", T + "rocky_terrain_02/rocky_terrain_02_rough.jpg");
+        if (AssetLib.Texture(T + "coast_sand_01/coast_sand_01_diff.jpg") is not null && AssetLib.Texture(T + "leafy_grass/leafy_grass_diff.jpg") is not null)
+        {
+            Set("lush_albedo", T + "leafy_grass/leafy_grass_diff.jpg");
+            Set("lush_normal", T + "leafy_grass/leafy_grass_nor.jpg");
+            Set("leaves_albedo", T + "forest_leaves_02/forest_leaves_02_diff.jpg");
+            Set("leaves_normal", T + "forest_leaves_02/forest_leaves_02_nor.jpg");
+            Set("sand_albedo", T + "coast_sand_01/coast_sand_01_diff.jpg");
+            Set("sand_normal", T + "coast_sand_01/coast_sand_01_nor.jpg");
+            Set("sand_rough", T + "coast_sand_01/coast_sand_01_rough.jpg");
+            mat.SetShaderParameter("has_extra", true);
+        }
         Set("road_albedo", T + "asphalt_02/asphalt_02_diff.jpg");
         Set("road_normal", T + "asphalt_02/asphalt_02_nor.jpg");
         mat.SetShaderParameter("road_mask", RoadMask());
@@ -1359,6 +1392,7 @@ public class WorldGen
             }
         }
         BoxT(X(0, top + rise + 0.08f, 0), new Vector3(w + 2 * overSide, 0.16f, 0.32f), roofMat, collide: false); // ridge cap
+        if (hasGas) AddExplosive("gas", new Transform3D(basis * new Basis(Vector3.Up, Mathf.PosMod(pos.X * 3.1f + pos.Z, 6f)), W(w * 0.28f, 0.02f, -d / 2 - 0.42f)), gasPaint);
         if (_visuals)
         {
             const float band = 0.62f, skin = 0.012f;
@@ -1375,7 +1409,6 @@ public class WorldGen
             }
             if (hasAc) Instance(Fixtures.AcUnit(), new Transform3D(basis * Face(false, 1), W(w / 2, floor + 1.95f, -d / 2 + 3.0f)), 110);
             if (hasMeter) Instance(Fixtures.MeterBox(), new Transform3D(basis, W(-door / 2 - 0.95f, floor + 1.15f, d / 2)), 80);
-            if (hasGas) Instance(Fixtures.GasCylinder(gasPaint), new Transform3D(basis * new Basis(Vector3.Up, vr.Randf() * 6f), W(w * 0.28f, 0.02f, -d / 2 - 0.42f)), 70);
             if (hasDish) Instance(Fixtures.SatelliteDish(), new Transform3D(basis * Face(false, -1), W(-w / 2, top - 0.45f, d / 2 - 0.9f)), 140);
         }
         if (_visuals)
@@ -3100,7 +3133,7 @@ public class WorldGen
             Box(ic + Vector3.Up * 0.12f, new Vector3(1.3f, 0.24f, 6.5f), 0, Plinth);
             foreach (var pz in new[] { -1.5f, 1.5f })
             {
-                if (_visuals) Instance(Fixtures.FuelPump(brand), new Transform3D(Basis.Identity, ic + new Vector3(0, 0.24f, pz)), 200);
+                AddExplosive("pump", new Transform3D(Basis.Identity, ic + new Vector3(0, 0.24f, pz)), brand);
                 Collider(SharedBox(new Vector3(0.9f, 1.9f, 0.6f)), new Transform3D(Basis.Identity, ic + new Vector3(0, 1.2f, pz)));
             }
             if (_visuals)
@@ -4036,7 +4069,11 @@ public class WorldGen
             var g = R(name).Center;
             Prop(car, g.X + 9, g.Z + 6, 0.1f, carBox, 450);
             for (var i = 0; i < 4; i++) Prop(jerry, g.X + 2 + i * 0.45f, g.Z - 2.2f, rng.RandfRange(-0.3f, 0.3f), null, 90);
-            for (var i = 0; i < 3; i++) Prop(propane, g.X - 2.6f + i * 0.4f, g.Z - 2.4f, 0, new Vector3(0.35f, 0.55f, 0.35f), 120);
+            for (var i = 0; i < 3; i++)
+            {
+                Prop(null, g.X - 2.6f + i * 0.4f, g.Z - 2.4f, 0, new Vector3(0.35f, 0.55f, 0.35f), 120);
+                AddExplosive("propane", new Transform3D(Basis.Identity, Ground(g.X - 2.6f + i * 0.4f, g.Z - 2.4f)), Colors.White, propane);
+            }
             for (var i = 0; i < 4; i++) Prop(barrel, g.X - 16 + (i % 2) * 0.62f, g.Z - 3 + (i / 2) * 0.62f, rng.Randf() * 3, new Vector3(0.56f, 0.9f, 0.56f), 180);
             for (var i = 0; i < 4; i++) Prop(tyre, g.X - 17.5f, g.Z + 2, 0, null, 120, 1, 0.3f + i * 0.17f);
         }

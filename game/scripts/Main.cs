@@ -87,7 +87,8 @@ public partial class Main : Node
         Key("move_forward", Godot.Key.W); Key("move_back", Godot.Key.S); Key("move_left", Godot.Key.A); Key("move_right", Godot.Key.D);
         Key("jump", Godot.Key.Space); Key("sprint", Godot.Key.Shift); Key("crouch", Godot.Key.Ctrl); Key("crouch", Godot.Key.C); Key("interact", Godot.Key.E);
         Key("inventory", Godot.Key.Tab); Key("reload", Godot.Key.R); Key("toggle_view", Godot.Key.V); Key("chat", Godot.Key.Enter);
-        Key("weapon_1", Godot.Key.Key1); Key("weapon_2", Godot.Key.Key2); Key("weapon_3", Godot.Key.Key3); Key("holster", Godot.Key.X); Key("map", Godot.Key.M); Key("vehicle", Godot.Key.F);
+        Key("weapon_1", Godot.Key.Key1); Key("weapon_2", Godot.Key.Key2); Key("weapon_3", Godot.Key.Key3); Key("holster", Godot.Key.X); Key("map", Godot.Key.M); Key("vehicle", Godot.Key.F); Key("light", Godot.Key.L);
+        Key("ignition", Godot.Key.G); Key("gear_up", Godot.Key.E); Key("gear_down", Godot.Key.Q);
         Mouse("fire", MouseButton.Left); Mouse("aim", MouseButton.Right);
     }
 
@@ -356,8 +357,13 @@ public partial class Main : Node
         await Wait(2.0);
         Shot("00c_character_female.png");
 
+        ShowLoading("Gerando o mundo…", 0.05f);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         var err = Host();
-        CharacterChoice.Saved = previousChoice;   // the test must not change the player's own pick
+        CharacterChoice.Saved = previousChoice;
+        await Wait(0.4);
+        Shot("00d_loading.png");   // the test must not change the player's own pick
         if (err is not null) { Log("FAIL host: " + err); Quit(); return; }
         for (var i = 0; i < 100 && _client is { Welcomed: false }; i++) await Wait(0.1);
         if (_client is not { Welcomed: true }) { Log("FAIL: no welcome"); Quit(); return; }
@@ -741,6 +747,64 @@ public partial class Main : Node
             Log("DONE");
             return;
         }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "andar")
+        {
+            // Gait seen from the side: sprint lean, jump and landing, and the limp with a broken leg.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            var basePos = new Vector3(600, 0, 600);
+            for (var i = 0; i < 60 && w.Height(basePos.X, basePos.Z) > 40; i++) basePos += new Vector3(37, 0, 23);
+            var p0 = new Vector3(basePos.X, w.Height(basePos.X, basePos.Z) + 0.1f, basePos.Z);
+            cq.DebugServerTeleport?.Invoke(p0);
+            me.Teleport(p0);
+            me.Rotation = Vector3.Zero;   // facing -Z
+            _server!.DebugInvincible(1, true);
+            if (!me.ThirdPerson) me.ToggleView();
+            await Wait(1.5);
+            var cam = new Camera3D { Fov = 45 };
+            AddChild(cam);
+            var follow = true;
+            async void Track()
+            {
+                while (follow && IsInstanceValid(cam))
+                {
+                    var at = me.GlobalPosition + Vector3.Up * 0.95f;
+                    cam.GlobalPosition = at + new Vector3(4.2f, 0.4f, -0.6f);
+                    cam.LookAt(at, Vector3.Up);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
+            }
+            cam.MakeCurrent();
+            Track();
+            _server.DebugClearZombies(me.GlobalPosition, 80);
+            Input.ActionPress("move_forward");
+            Input.ActionPress("sprint");
+            await Wait(1.2);
+            for (var k = 1; k <= 3; k++) { Shot($"anda_corrida_{k}.png"); await Wait(0.17); }
+            Input.ActionPress("jump");
+            await Wait(0.05);
+            Input.ActionRelease("jump");
+            await Wait(0.2);
+            Shot("anda_pulo_ar.png");
+            for (var i = 0; i < 90 && !me.IsOnFloor(); i++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await Wait(0.06);
+            Shot("anda_pulo_pouso.png");
+            Input.ActionRelease("sprint");
+            Input.ActionRelease("move_forward");
+            await Wait(1.0);
+            // Broken leg: a limp.
+            _server.Players[1].LegFracture = true;
+            await Wait(1.5);
+            Log($"leg fracture on client: {me.LegFracture}");
+            Input.ActionPress("move_forward");
+            await Wait(1.5);
+            for (var k = 1; k <= 4; k++) { Shot($"anda_manca_{k}.png"); await Wait(0.22); }
+            Input.ActionRelease("move_forward");
+            follow = false;
+            Log("DONE");
+            return;
+        }
         if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "pulo")
         {
             // Jump height, climbing a chest-high block, vaulting a waist-high wall, refusing a 2.4 m wall, and a real lot wall.
@@ -910,6 +974,7 @@ public partial class Main : Node
             Log($"driving={cq.Driving is not null}");
             if (cq.Driving is null) { Log("FAIL: could not enter the car"); Log("DONE"); return; }
             var c0 = car.GlobalPosition;
+            car.DebugStartEngine();
             Input.ActionPress("move_forward");
             await Wait(4.0);
             Log($"after 4 s of throttle: {car.Kmh:0} km/h, moved {car.GlobalPosition.DistanceTo(c0):0.0} m, up={car.GlobalBasis.Y.Y:0.00}");
@@ -1007,6 +1072,55 @@ public partial class Main : Node
                 cq.DebugDrop(id); await Wait(0.6);
             }
             Log(failures == 0 ? "all weapons drawn" : $"FAIL: {failures} weapons");
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "cabine")
+        {
+            // Driver's view of a sedan: the hand on the key, the cabin, steering, and the outside with the rider.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            var road = w.Roads.Where(r => r.Width > 6).OrderByDescending(r => r.A.DistanceTo(r.B)).First();
+            var a2 = road.A.Lerp(road.B, 0.3f);
+            var along = new Vector3(road.B.X - road.A.X, 0, road.B.Y - road.A.Y).Normalized();
+            var at = new Vector3(a2.X, w.Height(a2.X, a2.Y) + 0.15f, a2.Y);
+            var id = _server!.DebugSpawnVehicle(Godot.OS.GetEnvironment("ASH_CAR") is { Length: > 0 } ct ? ct : "Sedan", at, Mathf.Atan2(along.X, along.Z));
+            await Wait(1.5);
+            var v = cq.Vehicles[id];
+            var near = v.GlobalPosition + v.GlobalBasis.X * 2f + Vector3.Up * 0.5f;
+            cq.DebugServerTeleport?.Invoke(near);
+            me.Teleport(near);
+            await Wait(1.0);
+            cq.DebugToggleVehicle();
+            await Wait(1.5);
+            if (cq.Driving != v) { Log("FAIL: could not get in"); Log("DONE"); return; }
+            v.DebugSetCockpit(true);
+            await Wait(0.8);
+            Shot("cab_1_parado.png");
+            Input.ParseInputEvent(new InputEventAction { Action = "ignition", Pressed = true, Strength = 1 });
+            await Wait(0.5);
+            Shot("cab_2_chave.png");
+            for (var k = 0; k < 30 && !v.EngineRunning; k++) await Wait(0.1);
+            Input.ParseInputEvent(new InputEventAction { Action = "ignition", Pressed = false });
+            Log($"running={v.EngineRunning}");
+            Input.ActionPress("move_left");
+            await Wait(1.2);
+            Shot("cab_3_volante.png");
+            Input.ActionRelease("move_left");
+            v.DebugSetCockpit(false);
+            var cam = new Camera3D { Fov = 50 };
+            AddChild(cam);
+            var cc = v.GlobalPosition + Vector3.Up * 1.0f;
+            cam.GlobalPosition = cc + v.GlobalBasis * new Vector3(3.0f, 0.5f, 0.6f);
+            cam.LookAt(cc, Vector3.Up);
+            cam.MakeCurrent();
+            await Wait(0.6);
+            Shot("cab_4_fora.png");
+            cam.GlobalPosition = cc + v.GlobalBasis * new Vector3(0.9f, 1.2f, 2.6f);
+            cam.LookAt(cc + v.GlobalBasis * new Vector3(0.3f, -0.1f, 0.3f), Vector3.Up);
+            await Wait(0.5);
+            Shot("cab_5_parabrisa.png");
             Log("DONE");
             return;
         }
@@ -1117,9 +1231,45 @@ public partial class Main : Node
                     Shot($"veic_{t}_{tag}.png");
                 }
                 v.ChaseCam.MakeCurrent();
+                // The real controls: hold G to turn the key (seen from the driver's eyes), then for the manual car
+                // clutch in, first gear, and let the clutch out with the throttle.
+                void Tap(string action, bool down) => Input.ParseInputEvent(new InputEventAction { Action = action, Pressed = down, Strength = down ? 1 : 0 });
+                if (t == "Sedan") { v.DebugSetCockpit(true); await Wait(0.6); }
+                Log($"{t}: before the key running={v.EngineRunning} gear={v.GearLabel}");
+                Tap("ignition", true);
+                await Wait(0.45);
+                if (t == "Sedan") Shot("veic_Sedan_chave.png");
+                for (var k = 0; k < 30 && !v.EngineRunning; k++) await Wait(0.1);
+                Tap("ignition", false);
+                Log($"{t}: after the key running={v.EngineRunning} rpm={v.Rpm:0}");
+                if (!v.EngineRunning) Log($"FAIL: the {t} did not start with the key");
+                if (v.Manual)
+                {
+                    Tap("gear_up", true); await Wait(0.15); Tap("gear_up", false);
+                    Log($"{t}: shift without clutch -> gear {v.GearLabel}");
+                    if (v.GearLabel != "N") Log("FAIL: shifted without the clutch");
+                    Tap("sprint", true); await Wait(0.4);
+                    Tap("gear_up", true); await Wait(0.15); Tap("gear_up", false);
+                    Log($"{t}: with clutch -> gear {v.GearLabel}");
+                    if (v.GearLabel != "1") Log("FAIL: could not engage first gear");
+                }
+                await Wait(0.5);
+                if (t == "Sedan") { Shot("veic_Sedan_cabine.png"); v.DebugSetCockpit(false); }
                 var c0 = v.GlobalPosition;
                 Input.ActionPress("move_forward");
-                await Wait(3.0);
+                if (v.Manual) { await Wait(0.3); Tap("sprint", false); }
+                await Wait(2.7);
+                Log($"{t}: 3 s after pulling away {v.Kmh:0} km/h gear {v.GearLabel} rpm {v.Rpm:0} running={v.EngineRunning}");
+                if (v.Manual)
+                {
+                    // Second gear on the move.
+                    Tap("sprint", true); await Wait(0.3);
+                    Tap("gear_up", true); await Wait(0.15); Tap("gear_up", false);
+                    await Wait(0.2); Tap("sprint", false);
+                    Log($"{t}: shifted to {v.GearLabel}, rpm {v.Rpm:0}");
+                    if (v.GearLabel != "2") Log("FAIL: could not shift to second");
+                }
+                Shot($"veic_{t}_painel.png");
                 var yawA = Mathf.Atan2(v.GlobalBasis.Z.X, v.GlobalBasis.Z.Z);
                 Input.ActionPress("move_left");
                 var minUp = 1f;
@@ -1138,6 +1288,10 @@ public partial class Main : Node
                 Input.ActionPress("jump");
                 await Wait(3.0);
                 Input.ActionRelease("jump");
+                // Stopped in gear without the clutch: a manual stalls (a bike's automatic box does not).
+                Log($"{t}: stopped with the handbrake, running={v.EngineRunning}");
+                if (v.Manual && v.EngineRunning) Log("FAIL: the manual car did not stall when stopped in gear");
+                if (!v.Manual && !v.EngineRunning) Log("FAIL: the bike stalled");
                 cq.DebugToggleVehicle();
                 await Wait(1.5);
                 if (cq.Driving is not null) Log($"FAIL: could not leave the {t}");
@@ -1175,6 +1329,11 @@ public partial class Main : Node
                 else
                 {
                     var y0 = v.GlobalPosition.Y;
+                    Input.ParseInputEvent(new InputEventAction { Action = "ignition", Pressed = true, Strength = 1 });
+                    await Wait(0.2);
+                    Input.ParseInputEvent(new InputEventAction { Action = "ignition", Pressed = false });
+                    Log($"heli turbine on={v.EngineRunning}");
+                    if (!v.EngineRunning) Log("FAIL: helicopter turbine did not switch on");
                     await Wait(6.0);
                     Input.ActionPress("jump");
                     await Wait(5.0);
@@ -1350,6 +1509,200 @@ public partial class Main : Node
             Log("DONE");
             return;
         }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "fundo")
+        {
+            // Backdrop photos for the menu and loading screen: golden hour in a few towns, no HUD, no hands.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            cq.Hud.Visible = false;
+            if (me.ThirdPerson) me.ToggleView();
+            _server!.DebugWeather("Clear");
+            var cam = new Camera3D { Fov = 55, Far = 3000 };
+            me.GetParent().AddChild(cam);
+            var n = 0;
+            foreach (var t in WorldGen.Towns)
+            {
+                if (n >= 8) break;
+                var ang = 0.6f + n * 1.3f;
+                var look = new Vector3(Mathf.Cos(ang), 0, Mathf.Sin(ang));
+                var at = new Vector3(t.X, 0, t.Z) - look * t.R * 1.15f;
+                var p0 = new Vector3(at.X, w.Height(at.X, at.Z) + 1.2f, at.Z);
+                cq.DebugServerTeleport?.Invoke(p0);
+                me.Teleport(p0);
+                var eye = new Vector3(at.X, w.Height(at.X, at.Z) + 16f, at.Z);
+                var aim0 = new Vector3(t.X, w.Height(t.X, t.Z) + 4f, t.Z);
+                cam.LookAtFromPosition(eye, aim0);
+                cam.Current = true;
+                foreach (var hour in new[] { 17.6f, 7.0f })
+                {
+                    for (var k = 0; k < 40; k++) { cq.OnClock(hour, "Clear"); cq.DebugAtmo.DebugSnap(); await Wait(0.1); }
+                    Shot($"fundo_{n}_{(hour > 12 ? "tarde" : "manha")}.png");
+                }
+                n++;
+            }
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "acessorios")
+        {
+            // Mount a full kit on a rifle (suppressor, 4x, grip, flashlight), look through it, swap the optic, laser on a pistol.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            var mk = w.Landmarks.FindIndex(l => l.Text == "MERCADO");
+            var (_, spos, sface) = w.Landmarks[mk];
+            var flat = new Vector3(sface.X, 0, sface.Z).Normalized();
+            var at = spos + flat * 14;
+            var p0 = new Vector3(at.X, w.Height(at.X, at.Z) + 1.2f, at.Z);
+            cq.DebugServerTeleport?.Invoke(p0);
+            me.Teleport(p0);
+            me.Rotation = new Vector3(0, Mathf.Atan2(flat.X, flat.Z), 0);
+            if (me.ThirdPerson) me.ToggleView();
+            foreach (var d in new[] { "rifle_ranger", "ammo_556", "att_suppressor_556", "att_acog", "att_vgrip", "att_flashlight", "att_holo", "att_laser", "att_scope8" })
+                if (!await _server!.DebugGive(1, d)) Log("FAIL: could not give " + d);
+            await Wait(1.0);
+            cq.DebugEquip("rifle_ranger");
+            await Wait(1.5);
+            foreach (var d in new[] { "att_suppressor_556", "att_acog", "att_vgrip", "att_flashlight" }) { cq.DebugUse(d); await Wait(2.4); }
+            await Wait(1.0);
+            Log("rifle meta: " + _server!.DebugItemMeta(1, "rifle_ranger") + " view=" + cq.DebugView);
+            if (cq.DebugView != "rifle_ranger+sup+acog+vgrip+light") Log("FAIL: view id " + cq.DebugView);
+            Shot("acc_quadril.png");
+            cq.DebugForceAim = true;
+            await Wait(1.5);
+            Shot("acc_luneta4x.png");
+            Log($"scoped fov={me.Camera.Fov:0.0}");
+            if (me.Camera.Fov > 20) Log("FAIL: 4x scope did not zoom");
+            cq.DebugForceAim = false;
+            // Second optic on the same rail must be refused; swap: take the 4x off, put the holographic on.
+            cq.DebugUse("att_scope8");
+            await Wait(2.5);
+            if (_server.DebugItemMeta(1, "rifle_ranger").Contains("scope8")) Log("FAIL: two optics on one rail");
+            cq.DebugDetach("rifle_ranger", "acog");
+            await Wait(2.5);
+            cq.DebugUse("att_holo");
+            await Wait(2.5);
+            Log("after swap: " + _server.DebugItemMeta(1, "rifle_ranger") + " acogs=" + _server.DebugItemMeta(1, "att_acog"));
+            if (!_server.DebugItemMeta(1, "rifle_ranger").Contains("holo") || _server.DebugItemMeta(1, "att_acog") == "") Log("FAIL: optic swap");
+            cq.DebugForceAim = true;
+            await Wait(1.5);
+            Shot("acc_holografica.png");
+            cq.DebugForceAim = false;
+            // Night: the flashlight.
+            for (var k = 0; k < 20; k++) { cq.OnClock(23f, "Clear"); await Wait(0.05); }
+            me.ToggleTorch();
+            await Wait(1.0);
+            Log("torch on=" + me.TorchOn);
+            if (!me.TorchOn) Log("FAIL: flashlight");
+            Shot("acc_lanterna.png");
+            me.ToggleView();
+            await Wait(1.2);
+            Shot("acc_3p.png");
+            me.ToggleView();
+            for (var k = 0; k < 20; k++) { cq.OnClock(12f, "Clear"); await Wait(0.05); }
+            // Pistol with laser.
+            cq.DebugEquip("pistol_vk9");
+            await Wait(1.5);
+            cq.DebugUse("att_laser");
+            await Wait(3.0);
+            Log("pistol view=" + cq.DebugView + " laser=" + me.LaserVisible);
+            if (!cq.DebugView.Contains("+laser") || !me.LaserVisible) Log("FAIL: laser");
+            Shot("acc_laser.png");
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "explosao")
+        {
+            // Shoot a fuel pump until it blows (chain with its neighbour), a gas bottle behind a house, then a car.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            Log($"server explosives: {_server!.DebugExplosiveCount}");
+            Log($"explosives: {w.Explosives.Count} (gas {w.Explosives.Count(e => e.Kind == "gas")}, pumps {w.Explosives.Count(e => e.Kind == "pump")})");
+            if (w.Explosives.Count(e => e.Kind == "pump") < 4) Log("FAIL: pumps not registered");
+            await _server!.DebugGive(1, "rifle_ranger");
+            for (var k = 0; k < 4; k++) await _server.DebugGive(1, "ammo_556");
+            await Wait(1.5);
+            cq.DebugEquip("rifle_ranger");
+            await Wait(1.2);
+            cq.DebugReload();
+            await Wait(3.0);
+            async Task ShootAt(Vector3 target, Vector3 src, string shotName, int maxShots, System.Func<bool> done)
+            {
+                // Find a spot with a clear line of fire (canopy pillars, walls and fences are in the way src some sides).
+                for (var k = 0; k < 24; k++)
+                {
+                    var ang = k * Mathf.Tau / 24f;
+                    var dist = src.DistanceTo(target with { Y = src.Y });
+                    var cand = target + new Vector3(Mathf.Sin(ang), 0, Mathf.Cos(ang)) * dist;
+                    cand = cand with { Y = w.Height(cand.X, cand.Z) + 0.1f };
+                    if (k == 0) cand = src with { Y = w.Height(src.X, src.Z) + 0.1f };
+                    if (_server!.DebugClearLine(cand + Vector3.Up * 1.6f, target, 0.7f)) { src = cand; break; }
+                }
+                _server!.DebugClearZombies(target, 60);
+                cq.DebugReload();
+                await Wait(3.0);
+                var p0 = new Vector3(src.X, w.Height(src.X, src.Z) + 0.1f, src.Z);
+                cq.DebugServerTeleport?.Invoke(p0);
+                me.Teleport(p0);
+                await Wait(1.5);
+                var eye = p0 + Vector3.Up * 1.6f;
+                var dir = (target - eye).Normalized();
+                me.Rotation = new Vector3(0, Mathf.Atan2(-dir.X, -dir.Z), 0);
+                me.LookDown(-Mathf.Asin(dir.Y));
+                await Wait(0.5);
+                Shot(shotName + "_antes.png");
+                for (var i = 0; i < maxShots && !done(); i++) { _server!.DebugFire(1, (target - (p0 + Vector3.Up * 1.6f)).Normalized()); await Wait(0.25); }
+                await Wait(0.15);
+                Shot(shotName + "_boom.png");
+                await Wait(1.2);
+                Shot(shotName + "_fogo.png");
+                await Wait(6.0);
+                Shot(shotName + "_depois.png");
+            }
+            var pumpIdx = w.Explosives.FindIndex(e => e.Kind == "pump");
+            var pump = w.Explosives[pumpIdx];
+            var pc = pump.T.Origin + Vector3.Up * 1.0f;
+            var before = _server.DebugExplosions;
+            await ShootAt(pc, pc + new Vector3(12, 0, 4), "exp_bomba", 14, () => _server.DebugExplosiveGone(pumpIdx));
+            Log($"pump gone={_server.DebugExplosiveGone(pumpIdx)} explosions={_server.DebugExplosions - before} blastsSeen={cq.DebugBlastsSeen}");
+            if (!_server.DebugExplosiveGone(pumpIdx)) Log("FAIL: pump did not explode");
+            if (_server.DebugExplosions - before < 2) Log("FAIL: no chain reaction at the pumps");
+            // A gas bottle behind a house (pick one away from the station).
+            var gasIdx = w.Explosives.FindIndex(e => e.Kind == "gas" && e.T.Origin.DistanceTo(pc) > 300);
+            var gas = w.Explosives[gasIdx];
+            var gc = gas.T.Origin + Vector3.Up * 0.3f;
+            var back = (gas.T.Basis * Vector3.Back) with { Y = 0 };
+            await ShootAt(gc, gc + back.Normalized() * 7, "exp_botijao", 10, () => _server.DebugExplosiveGone(gasIdx));
+            Log($"gas gone={_server.DebugExplosiveGone(gasIdx)}");
+            if (!_server.DebugExplosiveGone(gasIdx)) Log("FAIL: gas bottle did not explode");
+            // A car: damage it to the fire stage, then shoot it until it blows.
+            var road = w.Landmarks[w.Landmarks.FindIndex(l => l.Text == "MERCADO")];
+            var cpos = road.Pos + new Vector3(road.Facing.X, 0, road.Facing.Z).Normalized() * 16;
+            cpos = new Vector3(cpos.X, w.Height(cpos.X, cpos.Z) + 0.4f, cpos.Z);
+            var carId = _server.DebugSpawnVehicle("Sedan", cpos, 0.3f);
+            await Wait(1.0);
+            _server.DebugDamageVehicle(carId, 1.35f);
+            var cam0 = cpos + new Vector3(10, 0, 4);
+            var pc0 = new Vector3(cam0.X, w.Height(cam0.X, cam0.Z) + 0.1f, cam0.Z);
+            cq.DebugServerTeleport?.Invoke(pc0);
+            me.Teleport(pc0);
+            await Wait(1.2);
+            var cdir = (cpos + Vector3.Up * 0.6f - (pc0 + Vector3.Up * 1.6f)).Normalized();
+            me.Rotation = new Vector3(0, Mathf.Atan2(-cdir.X, -cdir.Z), 0);
+            me.LookDown(-Mathf.Asin(cdir.Y));
+            await Wait(2.0);
+            Shot("exp_carro_fogo_motor.png");
+            await ShootAt(cpos + Vector3.Up * 0.7f, cam0, "exp_carro", 30, () => _server.DebugVehicleBurnt(carId));
+            Log($"car burnt={_server.DebugVehicleBurnt(carId)}");
+            if (!_server.DebugVehicleBurnt(carId)) Log("FAIL: car did not explode");
+            me.ToggleView();
+            await Wait(1.0);
+            Shot("exp_carro_3p.png");
+            Log("DONE");
+            return;
+        }
         if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "silenciador")
         {
             // Loud shot, screw the suppressor on (from the inventory), muffled shot, model with the can, unscrew it.
@@ -1404,7 +1757,10 @@ public partial class Main : Node
             cq.DebugEquip("rifle_ranger");
             await Wait(1.5);
             Log("holding: " + cq.DebugWeapon);
-            cq.DebugUse("att_suppressor");
+            // The 9 mm can does not fit a 5.56 rifle: it needs its own suppressor.
+            await _server.DebugGive(1, "att_suppressor_556");
+            await Wait(1.0);
+            cq.DebugUse("att_suppressor_556");
             await Wait(4.0);
             cq.DebugReload();
             await Wait(3.5);

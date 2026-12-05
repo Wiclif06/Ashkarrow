@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Ashkarrow.Core;
 
@@ -73,10 +74,74 @@ public static class ItemRules
         "pistol_380", "pistol_38", "smg_ppsh", "shotgun_pump", "rifle_3006", "rifle_sks"];
 
     public const string Suppressor = "att_suppressor";
-    /// <summary>Weapons that take a muzzle suppressor (same rule as the backend's InventoryService.AcceptsSuppressor).</summary>
-    public static bool TakesSuppressor(string def) =>
-        def.StartsWith("pistol_") || def.StartsWith("smg_") || def.StartsWith("rifle_") || def == "sniper_harrow";
+    /// <summary>Weapons that take some muzzle suppressor.</summary>
+    public static bool TakesSuppressor(string def) => Attachments.Values.Any(a => a.Slot == "muzzle" && Fits(def, a.Id));
     public static bool Suppressed(string? metadata) => metadata?.Contains("suppressor") == true;
+
+    /// <summary>A weapon accessory: the item id, the token it leaves in the weapon's metadata, its slot (one per slot)
+    /// and the weapons it fits. Same table as the backend's InventoryService.Attachments.</summary>
+    public record AttachmentDef(string Id, string Token, string Slot, string Name, string Hint);
+
+    public static readonly Dictionary<string, AttachmentDef> Attachments = new()
+    {
+        ["att_suppressor"] = new("att_suppressor", "suppressor", "muzzle", "Silenciador 9mm/.45", "pistolas e submetralhadoras"),
+        ["att_suppressor_556"] = new("att_suppressor_556", "suppressor_556", "muzzle", "Silenciador 5,56", "fuzis 5,56 (Ranger, M4 DMR)"),
+        ["att_suppressor_762"] = new("att_suppressor_762", "suppressor_762", "muzzle", "Silenciador 7,62", "fuzis 7,62 e .308 (AK, Kestrel, Mosin, Harrow)"),
+        ["att_reddot"] = new("att_reddot", "reddot", "optic", "Mira red dot", "fuzis, submetralhadoras e escopetas"),
+        ["att_holo"] = new("att_holo", "holo", "optic", "Mira holográfica", "fuzis, submetralhadoras e escopetas"),
+        ["att_acog"] = new("att_acog", "acog", "optic", "Luneta 4x", "fuzis de assalto"),
+        ["att_scope8"] = new("att_scope8", "scope8", "optic", "Luneta 8x", "fuzis de assalto e de ferrolho"),
+        ["att_vgrip"] = new("att_vgrip", "vgrip", "grip", "Empunhadura vertical", "fuzis, submetralhadoras e escopeta tática: -25% recuo"),
+        ["att_agrip"] = new("att_agrip", "agrip", "grip", "Empunhadura angulada", "fuzis e submetralhadoras: mira mais rápida, -12% recuo"),
+        ["att_laser"] = new("att_laser", "laser", "rail", "Mira laser", "pistolas, submetralhadoras, fuzis, escopetas: tiro do quadril mais preciso"),
+        ["att_flashlight"] = new("att_flashlight", "light", "rail", "Lanterna tática", "pistolas, submetralhadoras, fuzis, escopetas (L liga/desliga)"),
+    };
+
+    static bool Pistol(string w) => w.StartsWith("pistol_");
+    static bool Smg(string w) => w.StartsWith("smg_");
+    static bool Assault(string w) => w is "rifle_ranger" or "rifle_kestrel" or "rifle_akm" or "lmg_rpk" or "rifle_m4dmr";
+    static bool Shotgun(string w) => w.StartsWith("shotgun_");
+    static bool Bolt(string w) => w is "rifle_mosin" or "rifle_mosin_pu" or "sniper_harrow" or "sniper_longwatch";
+    /// <summary>Guns that come with an optic from the factory (no rail free for another).</summary>
+    static bool BuiltInOptic(string w) => w is "rifle_m4dmr" or "rifle_mosin_pu" or "rifle_akm" or "shotgun_tactical" or "sniper_harrow" or "sniper_longwatch";
+
+    /// <summary>Does accessory <paramref name="att"/> fit weapon <paramref name="w"/>?</summary>
+    public static bool Fits(string w, string att) => att switch
+    {
+        "att_suppressor" => Pistol(w) && w != "pistol_luger" || Smg(w),
+        "att_suppressor_556" => Weapons.TryGetValue(w, out var a) && a.Ammo == "ammo_556",
+        "att_suppressor_762" => w is "rifle_kestrel" or "rifle_akm" or "lmg_rpk" or "rifle_mosin" or "rifle_mosin_pu" or "sniper_harrow",
+        "att_reddot" or "att_holo" => (Assault(w) || Smg(w) || Shotgun(w)) && !BuiltInOptic(w),
+        "att_acog" => Assault(w) && !BuiltInOptic(w),
+        "att_scope8" => (Assault(w) || w == "rifle_mosin") && !BuiltInOptic(w),
+        "att_vgrip" => Assault(w) || Smg(w) || w == "shotgun_tactical",
+        "att_agrip" => Assault(w) || Smg(w),
+        "att_laser" or "att_flashlight" => Pistol(w) || Smg(w) || Assault(w) || Shotgun(w),
+        _ => false,
+    };
+
+    /// <summary>Accessory tokens recorded on a weapon's metadata ("suppressor,acog,vgrip").</summary>
+    public static IEnumerable<string> Tokens(string? metadata) =>
+        string.IsNullOrEmpty(metadata) ? [] : metadata.Split(',', System.StringSplitOptions.RemoveEmptyEntries | System.StringSplitOptions.TrimEntries)
+            .Where(t => Attachments.Values.Any(a => a.Token == t));
+
+    public static AttachmentDef? ByToken(string token) => Attachments.Values.FirstOrDefault(a => a.Token == token);
+
+    /// <summary>Model id of a weapon with its accessories, as sent to every client: "rifle_ranger+sup+acog+vgrip+light".</summary>
+    public static string ViewId(string def, string? metadata)
+    {
+        var parts = new List<string> { def };
+        var toks = Tokens(metadata).ToList();
+        if (toks.Any(t => t.StartsWith("suppressor"))) parts.Add("sup");
+        foreach (var t in new[] { "reddot", "holo", "acog", "scope8", "vgrip", "agrip", "laser", "light" })
+            if (toks.Contains(t)) parts.Add(t);
+        return string.Join("+", parts);
+    }
+
+    /// <summary>Recoil multiplier from the grip on a weapon view id.</summary>
+    public static float RecoilFactor(string viewId) => viewId.Contains("+vgrip") ? 0.75f : viewId.Contains("+agrip") ? 0.88f : 1f;
+    /// <summary>Hip-fire spread multiplier (a laser tightens it).</summary>
+    public static float HipSpreadFactor(string viewId) => viewId.Contains("+laser") ? 0.6f : 1f;
 
     public static int GunSoundIndex(string weaponId) => weaponId switch
     {

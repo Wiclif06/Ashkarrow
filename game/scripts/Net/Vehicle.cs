@@ -58,6 +58,8 @@ public partial class Vehicle : VehicleBody3D
     int _driver;
     public Node3D Seat = null!;
     public Camera3D ChaseCam = null!;
+    /// <summary>Driver's-eye camera (V while driving): inside the cabin, looking out of the windscreen.</summary>
+    public Camera3D CockpitCam = null!;
     readonly List<VehicleWheel3D> _wheels = new();
     Vector3 _netPos;
     Quaternion _netRot = Quaternion.Identity;
@@ -92,13 +94,6 @@ public partial class Vehicle : VehicleBody3D
         get => _driver;
         set
         {
-            if (value != 0 && _driver == 0 && Spec.Kind != "heli" && IsInsideTree() && Starter is { } st)
-            {
-                var p = new AudioStreamPlayer3D { Stream = st, VolumeDb = -2, PitchScale = Spec.Pitch, UnitSize = 6, MaxDistance = 60, Bus = Sfx.WorldBus, Position = Spec.EngineAt };
-                AddChild(p);
-                p.Finished += p.QueueFree;
-                p.Play();
-            }
             _driver = value;
         }
     }
@@ -195,11 +190,14 @@ public partial class Vehicle : VehicleBody3D
             _ when type == "ArmoredCarrier" => new Vector3(0.5f, 0.9f, 0.9f),
             _ => new Vector3(0.38f, l.WheelRadius - 0.1f, type == "Pickup4x4" ? 0.25f : -0.1f),
         };
+        if (spec.Kind == "car") v.AddInterior();
         v.Seat = new Node3D { Name = "Seat", Position = seat };
         v.AddChild(v.Seat);
         v.ChaseCam = new Camera3D { Fov = 72, Far = 4000, Current = false };
         v.AddChild(v.ChaseCam);
         v.ChaseCam.TopLevel = true;
+        v.CockpitCam = new Camera3D { Fov = 74, Near = 0.04f, Far = 4000, Current = false, Name = "Cockpit" };
+        v.AddChild(v.CockpitCam);
 
         // Engine: two layers of the recorded loop (idle/low and high revs) cross-faded by the revs.
         v._engLow = new AudioStreamPlayer3D { Stream = Loop(spec.Sound), UnitSize = spec.Kind == "heli" ? 14 : 6, MaxDistance = spec.Kind == "heli" ? 600 : 160, VolumeDb = -80, Bus = Sfx.WorldBus };
@@ -304,6 +302,68 @@ public partial class Vehicle : VehicleBody3D
     }
 
     Humanoid? _rider;
+    Node3D? _wheelPivot, _key;
+
+    /// <summary>
+    /// The cabin seen from the driver's seat (and through the windows): dashboard with the instrument hood, a
+    /// steering wheel on its column that turns with the steering, the rear-view mirror.
+    /// </summary>
+    void AddInterior()
+    {
+        var hips = RiderHips;
+        var l = Spec.L;
+        // Top of the doors (the body is solid up to here): the cabin trim sits on it.
+        var belt = Type switch { "Sedan" => 0.96f, "Pickup4x4" => 1.2f, _ => hips.Y + 0.46f };
+        var inner = l.Width - 0.34f;
+        var dashMat = new StandardMaterial3D { AlbedoColor = new Color(0.06f, 0.06f, 0.065f), Roughness = 0.9f };
+        var trimMat = new StandardMaterial3D { AlbedoColor = new Color(0.13f, 0.125f, 0.12f), Roughness = 0.8f };
+        var glassMat = new StandardMaterial3D { AlbedoColor = new Color(0.02f, 0.025f, 0.03f), Roughness = 0.1f, Metallic = 0.5f };
+        var gaugeMat = new StandardMaterial3D { AlbedoColor = new Color(0.9f, 0.9f, 0.85f), EmissionEnabled = true, Emission = new Color(0.9f, 0.55f, 0.2f), EmissionEnergyMultiplier = 0.4f };
+        var root = new Node3D { Name = "Interior" };
+        AddChild(root);
+        void Box(Material m, Vector3 size, Vector3 at, float pitch = 0) =>
+            root.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = size, Material = m }, Position = at, Rotation = new Vector3(pitch, 0, 0), CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
+        var z0 = hips.Z + 0.62f;   // driver's side face of the dashboard
+        var z1 = hips.Z + 1.06f;   // foot of the windscreen
+        // Dashboard: a padded top under the windscreen and a face towards the cabin.
+        Box(dashMat, new Vector3(inner, 0.1f, z1 - z0), new Vector3(0, belt + 0.05f, (z0 + z1) / 2));
+        Box(trimMat, new Vector3(inner, 0.2f, 0.06f), new Vector3(0, belt - 0.02f, z0 - 0.02f), 0.25f);
+        // Instrument binnacle in front of the driver with the dials, and the air vents.
+        Box(dashMat, new Vector3(0.42f, 0.09f, 0.22f), new Vector3(hips.X, belt + 0.13f, z0 + 0.07f));
+        foreach (var dx in new[] { -0.09f, 0.09f })
+            root.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.05f, BottomRadius = 0.05f, Height = 0.01f, Material = gaugeMat }, Position = new Vector3(hips.X + dx, belt + 0.09f, z0 - 0.02f), Rotation = new Vector3(Mathf.Pi / 2 - 0.35f, 0, 0) });
+        foreach (var vx in new[] { -0.18f, 0.18f })
+            Box(glassMat, new Vector3(0.12f, 0.05f, 0.02f), new Vector3(vx, belt + 0.0f, z0 - 0.05f), 0.25f);
+        // Door cards and the floor between the seats in dark trim instead of the paint of the solid body.
+        Box(trimMat, new Vector3(inner, 0.015f, z0 - (hips.Z - 1.1f)), new Vector3(0, belt + 0.008f, (z0 + hips.Z - 1.1f) / 2));
+        Box(dashMat, new Vector3(0.22f, 0.12f, 0.7f), new Vector3(0, belt + 0.06f, hips.Z + 0.2f));   // console
+        // Seats: backrests behind the front pair.
+        foreach (var sx in new[] { hips.X, -hips.X })
+            Box(trimMat, new Vector3(0.5f, 0.62f, 0.12f), new Vector3(sx, belt + 0.22f, hips.Z - 0.3f), -0.2f);
+        // Steering column and wheel, leaning back towards the driver.
+        _wheelPivot = new Node3D { Name = "SteeringWheel", Position = new Vector3(hips.X, belt + 0.09f, hips.Z + 0.5f) };
+        root.AddChild(_wheelPivot);
+        _wheelPivot.AddChild(new MeshInstance3D { Mesh = new TorusMesh { InnerRadius = 0.15f, OuterRadius = 0.172f, Rings = 28, RingSegments = 8, Material = dashMat }, Rotation = new Vector3(Mathf.Pi / 2, 0, 0) });
+        _wheelPivot.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.055f, BottomRadius = 0.065f, Height = 0.06f, Material = trimMat }, Rotation = new Vector3(Mathf.Pi / 2, 0, 0) });
+        foreach (var a in new[] { Mathf.Pi / 2, -Mathf.Pi / 2, Mathf.Pi })
+        {
+            var dir = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0);
+            _wheelPivot.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.12f, 0.03f, 0.02f), Material = dashMat }, Position = dir * 0.11f, Rotation = new Vector3(0, 0, a) });
+        }
+        _wheelPivot.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.03f, BottomRadius = 0.04f, Height = 0.36f, Material = trimMat }, Rotation = new Vector3(Mathf.Pi / 2, 0, 0), Position = new Vector3(0, 0, -0.2f) });
+        // Ignition barrel on the column shroud with the key in it (it turns when the starter cranks).
+        var column = new Node3D { Name = "Column", Position = _wheelPivot.Position, Rotation = new Vector3(-0.45f, Mathf.Pi, 0) };
+        root.AddChild(column);
+        column.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.12f, 0.1f, 0.2f), Material = trimMat }, Position = new Vector3(0, -0.05f, -0.16f) });
+        var chrome = new StandardMaterial3D { AlbedoColor = new Color(0.75f, 0.75f, 0.72f), Metallic = 0.9f, Roughness = 0.25f };
+        column.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.022f, BottomRadius = 0.022f, Height = 0.03f, Material = chrome }, Position = new Vector3(0.07f, -0.05f, -0.14f), Rotation = new Vector3(0, 0, Mathf.Pi / 2) });
+        _key = new Node3D { Position = new Vector3(0.09f, -0.05f, -0.14f) };
+        column.AddChild(_key);
+        _key.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.045f, 0.022f, 0.004f), Material = chrome }, Position = new Vector3(0.025f, 0, 0) });
+        _key.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.017f, BottomRadius = 0.017f, Height = 0.008f, Material = dashMat }, Position = new Vector3(0.055f, 0, 0), Rotation = new Vector3(Mathf.Pi / 2, 0, 0) });
+        // Rear-view mirror at the top of the windscreen.
+        Box(glassMat, new Vector3(0.24f, 0.07f, 0.03f), new Vector3(0, belt + 0.42f, z1 - 0.18f));
+    }
 
     /// <summary>Where the driver's hips sit (vehicle space): left-hand drive cars, astride the bikes.</summary>
     Vector3 RiderHips => Type switch
@@ -349,8 +409,30 @@ public partial class Vehicle : VehicleBody3D
         if (snap || !IsInsideTree()) { Position = pos; Quaternion = rot; }
     }
 
+    Node3D? _fire;
+    public bool Burnt { get; private set; }
+
+    /// <summary>Blown up: charred all over, a fire in the engine bay for two minutes, then smoke.</summary>
+    public void SetBurnt()
+    {
+        if (Burnt) return;
+        Burnt = true;
+        Damage = 1;
+        World.Explosion.Char(this);
+        _fire?.QueueFree();
+        _fire = World.Explosion.Burning(this, Spec.EngineAt with { Y = Mathf.Max(Spec.EngineAt.Y, 0.6f) }, 120f, Spec.Kind == "bike" ? 0.6f : 1.1f);
+        _smoke.Emitting = true;
+        _smoke.AmountRatio = 1;
+        _smokeMat.Color = new Color(0.05f, 0.05f, 0.05f, 0.85f);
+        foreach (var w in _wheels) w.Visible = Spec.Kind == "heli";
+    }
+
     public void SetDamage(float d)
     {
+        if (Burnt) return;
+        // Past the dead engine (1) the engine bay catches fire; at the explosion the server sends VehicleBurnt.
+        if (d >= Net.ServerGame.BurnAt && _fire is null) _fire = World.Explosion.Burning(this, Spec.EngineAt, 9999f, Spec.Kind == "bike" ? 0.35f : 0.55f);
+        else if (d < Net.ServerGame.BurnAt && _fire is not null) { _fire.QueueFree(); _fire = null; }
         Damage = Mathf.Clamp(d, 0, 1);
         _smoke.Emitting = Damage >= 0.5f;
         var heavy = Mathf.Clamp((Damage - 0.5f) * 2, 0, 1);
@@ -365,7 +447,14 @@ public partial class Vehicle : VehicleBody3D
         Freeze = !local;
         if (local) { LinearVelocity = _netVel; _camYaw = 0; _prevVel = _netVel; }
         else { EngineForce = 0; Brake = 40; Steering = 0; }
+        // You climb in with the engine off and the gearbox in neutral: the key (G) starts it.
+        EngineRunning = false;
+        Gear = 0; Rpm = 0; Clutch = 0; Crank = 0; _crankTime = 0;
+        StopStarter();
+        if (_rider is not null) { _rider.KeyReach = 0; _rider.HideHead = false; }
+        Cockpit = false;
         ChaseCam.Current = local;
+        CockpitCam.Current = false;
     }
 
     public bool LocalDriving => _local;
@@ -401,33 +490,9 @@ public partial class Vehicle : VehicleBody3D
         var now = Time.GetTicksMsec() / 1000.0;
         if (dv > 8f && now - _lastCrash > 0.6) { _lastCrash = now; Crashed?.Invoke(dv); }
 
+        Ignition(dt);
         if (Spec.Kind == "heli") { Fly(dt); return; }
-        var dead = Damage >= 1f;
-        var power = dead ? 0f : Damage >= 0.5f ? 0.65f : 1f;
-        var throttle = Input.GetActionStrength("move_forward") - Input.GetActionStrength("move_back");
-        _throttle = Mathf.MoveToward(_throttle, Mathf.Abs(throttle), dt * 3);
-        var speed = LinearVelocity.Dot(GlobalBasis.Z);   // forward is +Z
-        var maxSteer = Spec.Kind == "bike" ? 0.42f : 0.55f;
-        var steerWant = (Input.GetActionStrength("move_left") - Input.GetActionStrength("move_right")) * Mathf.Lerp(maxSteer, 0.12f, Mathf.Clamp(Mathf.Abs(speed) / Spec.TopSpeed, 0, 1));
-        _steer = Mathf.MoveToward(_steer, steerWant, dt * 2.2f);
-        Steering = Spec.Kind == "bike" ? 0 : _steer;
-        if (Spec.Kind == "bike" && IsOnFloorish())
-        {
-            // A bike's raycast wheels sit side by side and cannot steer it reliably: the yaw follows the steering
-            // geometry instead (rate = v·tan(δ)/wheelbase), the wheels' side grip then carries the velocity round.
-            var wantYaw = speed * Mathf.Tan(_steer) / Mathf.Max(Spec.L.FrontAxleZ - Spec.L.RearAxleZ, 0.8f);
-            var yawNow = AngularVelocity.Dot(GlobalBasis.Y);
-            AngularVelocity += GlobalBasis.Y * ((wantYaw - yawNow) * Mathf.Min(1, dt * 10));
-        }
-        // Throttle against the direction of travel brakes first, then reverses.
-        if (throttle > 0 && speed < -0.5f || throttle < 0 && speed > 0.5f) { EngineForce = 0; Brake = Spec.Mass / 30f; }
-        else
-        {
-            Brake = Input.IsActionPressed("jump") ? Spec.Mass / 18f : Spec.Mass / 9000f;
-            var top = throttle < 0 ? 9f : Spec.TopSpeed;
-            var fade = Mathf.Clamp(1 - Mathf.Abs(speed) / top, 0, 1);
-            EngineForce = throttle * Spec.Engine * fade * power;
-        }
+        Drive(dt);
         var up = GlobalBasis.Y;
         if (Spec.Kind == "bike")
         {
@@ -457,10 +522,15 @@ public partial class Vehicle : VehicleBody3D
     /// Helicopter flight: the rotor spools up with a pilot aboard; Space climbs, Ctrl/C descends, nothing holds the
     /// height. W/S tilt the nose down/up (the tilted lift drives it forward), A/D turn. A dead engine autorotates down.
     /// </summary>
+    bool _airborne;
     void Fly(float dt)
     {
+        _airborne = AboveGround() > 2.5f;
         var dead = Damage >= 1f;
-        _rotorSpeed = Mathf.MoveToward(_rotorSpeed, dead ? 0.55f : 1f, dt / 6f);
+        // Turbine on: the rotor spools up to flight speed. Off (or dead) in the air: it windmills (autorotation).
+        var running = EngineRunning && !dead;
+        _rotorSpeed = Mathf.MoveToward(_rotorSpeed, running ? 1f : _airborne ? 0.55f : 0f, dt / (running ? 6f : 9f));
+        dead = !running;
         var spool = Mathf.Clamp((_rotorSpeed - 0.5f) * 2, 0, 1);
         var climb = Input.GetActionStrength("jump") - Input.GetActionStrength("crouch");
         var pitchIn = Input.GetActionStrength("move_forward") - Input.GetActionStrength("move_back");
@@ -499,11 +569,27 @@ public partial class Vehicle : VehicleBody3D
         var vel = _local ? LinearVelocity : _netVel;
         var speed = vel.Dot(GlobalBasis.Z);
         // Engine and sound: on with a driver (or a rotor still turning).
-        _engineOn = Mathf.MoveToward(_engineOn, _driver != 0 && Damage < 1f ? 1 : 0, dt * 1.5f);
+        var running = _local ? EngineRunning : _driver != 0 && Damage < 1f;
+        _engineOn = Mathf.MoveToward(_engineOn, running ? 1 : 0, dt * (running ? 3f : 1.5f));
+        if (_rider is not null) { _rider.KeyReach = Crank; _rider.SeatSteer = _local ? _steer / 0.55f : 0; }
+        // The wheel faces the driver (-Z), its column tilted back; it turns with the steering.
+        if (_wheelPivot is not null)
+        {
+            _wheelPivot.Rotation = new Vector3(-0.45f, Mathf.Pi, (_local ? _steer : 0) / 0.55f * 1.25f);
+            if (_rider is not null)
+            {
+                // Hands at a quarter to three on the rim (turning with it); the key right of the column.
+                var t = _wheelPivot.GlobalTransform;
+                _rider.GripLeft = t * new Vector3(-0.161f, 0.03f, 0.02f);
+                _rider.GripRight = t * new Vector3(0.161f, 0.03f, 0.02f);
+                _rider.KeyAt = t * new Vector3(0.13f, -0.05f, -0.15f);
+                // The key turns to "start" while cranking and rests at "on" with the engine running.
+                if (_key is not null) _key.Rotation = new Vector3(-(EngineRunning ? 0.7f : 0) - Mathf.Clamp((Crank - 0.6f) / 0.4f, 0, 1) * 0.6f, 0, 0);
+            }
+        }
         if (Spec.Kind == "heli")
         {
             if (!_local) _rotorSpeed = Mathf.MoveToward(_rotorSpeed, _driver != 0 ? 1 : 0, dt / 6f);
-            else if (_driver == 0) _rotorSpeed = Mathf.MoveToward(_rotorSpeed, 0, dt / 8f);
             _rotorAngle += _rotorSpeed * 40f * dt;
             _rotor!.Rotation = new Vector3(0, _rotorAngle, 0);
             _tailRotor!.Rotation = new Vector3(_rotorAngle * 5.3f, 0, 0);
@@ -517,6 +603,7 @@ public partial class Vehicle : VehicleBody3D
             var gear = Mathf.Min(Mathf.FloorToInt(r * 5), 4);
             var within = r * 5 - gear;
             var rpm = Mathf.Abs(speed) < 0.5f ? 0.1f + 0.15f * _throttle : 0.25f + 0.6f * within + 0.15f * _throttle;
+            if (_local) rpm = Mathf.Clamp((Rpm - Idle * 0.8f) / (Redline - Idle * 0.8f), 0, 1.05f);
             var on = _engineOn > 0.01f;
             var vol = Mathf.LinearToDb(Mathf.Max(_engineOn, 0.001f));
             SetLoop(_engLow, on, vol + Mathf.Lerp(-2, -16, rpm), Spec.Pitch * (0.75f + rpm * 0.6f));
@@ -536,6 +623,7 @@ public partial class Vehicle : VehicleBody3D
             }
         }
         if (!_local) return;
+        if (Cockpit) { CockpitView(dt); return; }
         // Chase camera: behind and above, following the heading with a lag; the mouse turns it around.
         var flatFwd = new Vector3(GlobalBasis.Z.X, 0, GlobalBasis.Z.Z).Normalized();
         var heading = Mathf.Atan2(flatFwd.X, flatFwd.Z) + _camYaw;
@@ -574,14 +662,299 @@ public partial class Vehicle : VehicleBody3D
     public override void _UnhandledInput(InputEvent e)
     {
         if (!_local) return;
+        if (e.IsActionPressed("toggle_view"))
+        {
+            SetCockpit(!Cockpit);
+            GetViewport().SetInputAsHandled();
+            return;
+        }
         if (e is InputEventMouseMotion mm && Input.MouseMode == Input.MouseModeEnum.Captured)
         {
+            if (Cockpit)
+            {
+                _lookYaw = Mathf.Clamp(_lookYaw - mm.Relative.X * 0.003f, -2.0f, 2.0f);
+                _lookPitch = Mathf.Clamp(_lookPitch - mm.Relative.Y * 0.003f, -0.9f, 0.6f);
+                return;
+            }
             _camYaw -= mm.Relative.X * 0.004f;
             _camPitch = Mathf.Clamp(_camPitch - mm.Relative.Y * 0.003f, -0.8f, 0.15f);
         }
     }
 
     public float Kmh => LinearVelocity.Length() * 3.6f;
+
+    // ------------------------------------------------------------------ drivetrain (driver's machine)
+    //
+    // Cars: key ignition (hold G: starter cranks, then it catches), manual five-speed box with a clutch pedal
+    // (hold Shift), Q/E shift down/up through R-N-1..5 only with the clutch down, engine braking, stalls when the
+    // revs fall too low in gear with the clutch up. W is the throttle, S the brake pedal, Space the handbrake.
+    // Bikes: key too, automatic box. Helicopter: G switches the turbine on and off.
+
+    public const float Idle = 850f, Redline = 6500f;
+    static readonly float[] CarRatios = [3.45f, 2.05f, 1.42f, 1.08f, 0.86f];
+    static readonly float[] BikeRatios = [2.7f, 1.95f, 1.55f, 1.3f, 1.13f, 1.0f];
+    const float ReverseRatio = 3.3f;
+
+    public bool EngineRunning { get; private set; }
+    /// <summary>-1 reverse, 0 neutral, 1.. forward gears.</summary>
+    public int Gear { get; private set; }
+    public float Rpm { get; private set; }
+    /// <summary>Clutch pedal: 0 up (engaged) .. 1 down.</summary>
+    public float Clutch { get; private set; }
+    /// <summary>The driver's hand on the key: 0 on the wheel .. 1 key turned.</summary>
+    public float Crank { get; private set; }
+    public bool Handbrake { get; private set; }
+    public bool Manual => Spec.Kind == "car";
+    public string GearLabel => Gear < 0 ? "R" : Gear == 0 ? "N" : Gear.ToString();
+    /// <summary>Messages for the driver (stall, missed shift).</summary>
+    public Action<string>? Hint;
+    public bool Cockpit { get; private set; }
+    /// <summary>Helicopter rotor speed 0..1.</summary>
+    public float RotorSpeed => _rotorSpeed;
+
+    float[] Ratios => Spec.Kind == "bike" ? BikeRatios : CarRatios;
+    float Ratio(int g) => g < 0 ? ReverseRatio : g == 0 ? 0 : Ratios[Mathf.Min(g, Ratios.Length) - 1];
+    /// <summary>Final drive chosen so top gear at the redline is the vehicle's top speed.</summary>
+    float FinalDrive => Redline * Mathf.Tau / 60f * Spec.L.WheelRadius / (Spec.TopSpeed * Ratios[^1]);
+    float RpmAt(float speed, int g) => Mathf.Abs(speed) / Spec.L.WheelRadius * 60f / Mathf.Tau * Ratio(g) * FinalDrive;
+    float DragCoef => Type switch { "ArmoredCarrier" => 1.4f, "Pickup4x4" => 0.62f, "Motorcycle" or "DirtBike" => 0.3f, _ => 0.46f };
+
+    float _crankTime, _stall, _lookYaw, _lookPitch;
+    bool _ignPrev;
+    AudioStreamPlayer3D? _starterP;
+
+    void StartStarter()
+    {
+        StopStarter();
+        if (Starter is not { } st) return;
+        _starterP = new AudioStreamPlayer3D { Stream = st, VolumeDb = -2, PitchScale = Spec.Pitch, UnitSize = 6, MaxDistance = 60, Bus = Sfx.WorldBus, Position = Spec.EngineAt };
+        AddChild(_starterP);
+        _starterP.Finished += () => { if (IsInstanceValid(_starterP)) _starterP?.QueueFree(); _starterP = null; };
+        _starterP.Play();
+    }
+
+    void StopStarter()
+    {
+        if (_starterP is not null && IsInstanceValid(_starterP)) _starterP.QueueFree();
+        _starterP = null;
+    }
+
+    static void Click(Node3D at, string sound, float db) => Sfx.PlayAt(at, sound, at.GlobalPosition, db, 1f, 12);
+
+    void Ignition(float dt)
+    {
+        var held = Input.IsActionPressed("ignition");
+        var pressed = held && !_ignPrev;
+        _ignPrev = held;
+        if (Damage >= 1f && EngineRunning) { EngineRunning = false; Hint?.Invoke("O motor morreu."); }
+        if (Spec.Kind == "heli")
+        {
+            // The turbine has a switch, not a key.
+            if (!pressed) return;
+            if (!EngineRunning && Damage >= 1f) { Hint?.Invoke("A turbina não liga: está destruída. Use um kit de reparo."); return; }
+            EngineRunning = !EngineRunning;
+            Click(this, "ui_click", -6);
+            Hint?.Invoke(EngineRunning ? "Turbina ligada: espere o rotor ganhar giro." : "Turbina desligada.");
+            return;
+        }
+        if (EngineRunning)
+        {
+            Crank = Mathf.MoveToward(Crank, 0, dt * 3f);
+            if (pressed) { EngineRunning = false; Hint?.Invoke("Motor desligado."); }
+            return;
+        }
+        if (held)
+        {
+            if (Crank <= 0.001f) _crankTime = 0;
+            Crank = Mathf.MoveToward(Crank, 1, dt * 3.2f);
+            if (Crank < 1) return;
+            if (_crankTime == 0) StartStarter();
+            _crankTime += dt;
+            if (Damage >= 1f)
+            {
+                if (_crankTime > 2.2f && _crankTime - dt <= 2.2f) Hint?.Invoke("O motor não pega: está destruído. Use um kit de reparo.");
+                return;
+            }
+            // A smoking engine takes longer to catch.
+            if (_crankTime < (Spec.Kind == "bike" ? 0.55f : 0.85f) + Damage * 1.6f) return;
+            StopStarter();
+            if (Manual && Gear != 0 && Clutch < 0.5f)
+            {
+                // Started in gear with the clutch up: it lurches and dies.
+                LinearVelocity += GlobalBasis.Z * (Gear > 0 ? 0.6f : -0.6f);
+                Hint?.Invoke("Pise na embreagem (Shift) ou ponha em ponto morto para dar a partida.");
+                _crankTime = -10;
+                return;
+            }
+            EngineRunning = true;
+            Rpm = Idle * 1.7f;
+            if (!Manual) Gear = 1;
+        }
+        else
+        {
+            if (_starterP is not null) StopStarter();
+            Crank = Mathf.MoveToward(Crank, 0, dt * 3f);
+        }
+    }
+
+    void ShiftGear(int dir, float speed)
+    {
+        var target = Math.Clamp(Gear + dir, -1, Ratios.Length);
+        if (target == Gear) return;
+        if (Clutch < 0.6f)
+        {
+            Click(this, "gear_grind", -4);
+            Hint?.Invoke("Pise na embreagem (Shift) para trocar de marcha.");
+            return;
+        }
+        if (target < 0 && speed > 1.5f || target > 0 && Gear < 0 && speed < -1.5f)
+        {
+            Click(this, "gear_grind", -4);
+            Hint?.Invoke("Pare o carro antes de engatar a ré.");
+            return;
+        }
+        Gear = target;
+        Click(this, "gear_shift", -10);
+    }
+
+    void Stall(string why)
+    {
+        EngineRunning = false;
+        _stall = 0;
+        Click(this, "gear_grind", -12);
+        Hint?.Invoke(why);
+    }
+
+    void Drive(float dt)
+    {
+        var power = Damage >= 0.5f ? 0.65f : 1f;
+        var throttleIn = Input.GetActionStrength("move_forward");
+        var brakeIn = Input.GetActionStrength("move_back");
+        Handbrake = Input.IsActionPressed("jump");
+        var speed = LinearVelocity.Dot(GlobalBasis.Z);   // forward is +Z
+        _throttle = Mathf.MoveToward(_throttle, EngineRunning ? throttleIn : 0, dt * 3);
+
+        // Heavy steering: it winds on slowly, comes back a little faster, and tightens with speed.
+        var maxSteer = Spec.Kind == "bike" ? 0.42f : 0.55f;
+        var steerIn = Input.GetActionStrength("move_left") - Input.GetActionStrength("move_right");
+        var steerWant = steerIn * Mathf.Lerp(maxSteer, 0.1f, Mathf.Clamp(Mathf.Abs(speed) / Spec.TopSpeed * 1.3f, 0, 1));
+        var rate = Mathf.Abs(steerWant) < Mathf.Abs(_steer) ? 2.4f : 1.5f;
+        _steer = Mathf.MoveToward(_steer, steerWant, dt * rate * (Type == "ArmoredCarrier" ? 0.7f : 1f));
+        Steering = Spec.Kind == "bike" ? 0 : _steer;
+        if (Spec.Kind == "bike" && IsOnFloorish())
+        {
+            // A bike's raycast wheels sit side by side and cannot steer it reliably: the yaw follows the steering
+            // geometry instead (rate = v·tan(δ)/wheelbase), the wheels' side grip then carries the velocity round.
+            var wantYaw = speed * Mathf.Tan(_steer) / Mathf.Max(Spec.L.FrontAxleZ - Spec.L.RearAxleZ, 0.8f);
+            var yawNow = AngularVelocity.Dot(GlobalBasis.Y);
+            AngularVelocity += GlobalBasis.Y * ((wantYaw - yawNow) * Mathf.Min(1, dt * 10));
+        }
+
+        // Clutch and gears.
+        if (Manual)
+        {
+            var pedal = Input.IsActionPressed("sprint");
+            Clutch = Mathf.MoveToward(Clutch, pedal ? 1 : 0, dt * (pedal ? 7f : 2.4f));   // let it out gently
+            if (Input.IsActionJustPressed("gear_up")) ShiftGear(1, speed);
+            if (Input.IsActionJustPressed("gear_down")) ShiftGear(-1, speed);
+        }
+        else
+        {
+            Clutch = 0;
+            if (!EngineRunning) Gear = 0;
+            else
+            {
+                if (Gear < 1) Gear = 1;
+                if (RpmAt(speed, Gear) > Redline * 0.9f && Gear < Ratios.Length) Gear++;
+                else if (Gear > 1 && RpmAt(speed, Gear - 1) < Redline * 0.62f) Gear--;
+            }
+        }
+
+        // Engine revs: free when declutched or in neutral, tied to the wheels when the clutch bites; first, second
+        // and reverse slip the clutch to pull away; a higher gear at walking pace stalls it.
+        var engaged = EngineRunning && Gear != 0 ? 1 - Clutch : 0;
+        var wheelRpm = RpmAt(speed, Gear);
+        var free = Idle + throttleIn * (Redline - Idle) * 0.92f;
+        var canSlip = Gear is 1 or -1 || Gear == 2 && throttleIn > 0.35f;
+        var slipping = canSlip && wheelRpm < Idle + 1500 * throttleIn;
+        if (!EngineRunning) Rpm = Mathf.MoveToward(Rpm, 0, dt * 2600);
+        else
+        {
+            var coupled = slipping ? Mathf.Max(wheelRpm, Idle + 1500 * throttleIn) : wheelRpm;
+            var want = Mathf.Lerp(free, coupled, engaged);
+            Rpm = Mathf.MoveToward(Rpm, Mathf.Clamp(want, 0, Redline * 1.03f), dt * (engaged > 0.5f ? 16000 : 7000));
+            // A bike's centrifugal clutch opens by itself at idle: only the manual box can stall.
+            var lugging = Manual && engaged > 0.85f && wheelRpm < 520 && !(slipping && throttleIn > 0.08f);
+            _stall = lugging ? _stall + dt : 0;
+            if (_stall > (Gear is 1 or -1 ? 0.6f : 0.3f))
+                Stall(Gear is 1 or -1 ? "O motor morreu: pise na embreagem (Shift) ao parar." : "O motor morreu: marcha alta demais para essa velocidade.");
+        }
+
+        // Drive force from the torque curve through the gearbox.
+        var force = 0f;
+        if (EngineRunning && Gear != 0)
+        {
+            var rpmN = Mathf.Clamp((Rpm - 1000f) / (Redline - 1000f), 0, 1);
+            var curve = 0.7f + 0.3f * Mathf.Sin(rpmN * Mathf.Pi * 0.95f + 0.2f);
+            var limiter = Rpm >= Redline ? 0.05f : 1f;
+            var scale = Spec.Kind == "bike" ? Ratio(Gear) / Ratios[0] * 0.55f : Ratio(Gear) / 2.8f;
+            force = throttleIn * Spec.Engine * curve * scale * power * engaged * limiter * (Gear < 0 ? -1 : 1);
+        }
+        // Bikes have no reverse: walk it back at a crawl with S when stopped.
+        if (!Manual && speed < 0.4f && brakeIn > 0 && throttleIn == 0)
+        {
+            force = -brakeIn * Spec.Engine * 0.22f * Mathf.Clamp(1 + speed / 1.8f, 0, 1);
+            brakeIn = 0;
+        }
+        EngineForce = force;
+
+        // Brakes: the pedal, engine braking off the throttle, rolling resistance; the handbrake locks the rear.
+        var brake = brakeIn * Spec.Mass / 26f + Spec.Mass / 9000f;
+        if (EngineRunning && Gear != 0 && throttleIn < 0.05f)
+            brake += engaged * Spec.Mass / 1400f * Mathf.Clamp(Ratio(Gear) / 2.8f, 0.3f, 1.3f) * Mathf.Clamp(Rpm / Redline, 0, 1);
+        Brake = brake;
+        foreach (var w in _wheels)
+        {
+            var rear = w.Position.Z < 0;
+            w.Brake = brake + (rear && Handbrake ? Spec.Mass / 12f : 0);
+            w.WheelFrictionSlip = (Spec.Kind == "bike" ? 3.6f : 3.0f) * (rear && Handbrake ? 0.55f : 1f);
+        }
+
+        // Air drag (quadratic): what limits the top speed in each gear along with the redline.
+        var v = LinearVelocity;
+        var sp = v.Length();
+        if (sp > 0.5f) ApplyCentralForce(-v * sp * DragCoef);
+    }
+
+    void SetCockpit(bool on)
+    {
+        Cockpit = on && Spec.Kind != "heli" || on && Spec.Kind == "heli";
+        _lookYaw = 0; _lookPitch = -0.05f;
+        CockpitCam.Current = Cockpit;
+        ChaseCam.Current = !Cockpit;
+        if (_rider is not null) _rider.HideHead = Cockpit;
+    }
+
+    /// <summary>The driver's eyes: from the rider's head bone (or the seat), looking ahead with the mouse.</summary>
+    void CockpitView(float dt)
+    {
+        // Eyes about 0.68 m above the hips of a seated adult, a hand's width ahead of the head's centre.
+        var eye = ToGlobal(RiderHips + new Vector3(0, Spec.Kind == "bike" ? 0.62f : 0.75f, -0.06f));
+        var b = GlobalBasis.Orthonormalized() * new Basis(Vector3.Up, Mathf.Pi + _lookYaw) * new Basis(Vector3.Right, _lookPitch);
+        CockpitCam.GlobalTransform = new Transform3D(b, eye);
+    }
+
+    /// <summary>Test hooks: start the engine and put it in first (or drive for a bike) without the key and clutch.</summary>
+    public void DebugStartEngine(bool first = true)
+    {
+        EngineRunning = true;
+        Rpm = Idle;
+        if (Spec.Kind == "heli") return;
+        Gear = first ? 1 : 0;
+    }
+    public void DebugShift(int gear) => Gear = Math.Clamp(gear, -1, Ratios.Length);
+    public void DebugSetCockpit(bool on) => SetCockpit(on);
+
 
     /// <summary>Test hook: the engine sound is playing.</summary>
     public bool DebugEngineSound => _engLow.Playing;

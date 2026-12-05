@@ -109,8 +109,8 @@ public class BackendClient
         Send<BalanceDto>(HttpMethod.Post, "/server/economy/reward", new { operationId = op, accountId, amount, reason });
     public Task<ItemDto> Attach(string op, Guid weaponId, Guid accessoryId, Guid? actor) =>
         Send<ItemDto>(HttpMethod.Post, $"/server/items/{weaponId}/attach", new { operationId = op, accessoryItemId = accessoryId, actorCharacterId = actor });
-    public Task<ItemDto> Detach(string op, Guid weaponId, Guid? actor) =>
-        Send<ItemDto>(HttpMethod.Post, $"/server/items/{weaponId}/detach", new { operationId = op, actorCharacterId = actor });
+    public Task<ItemDto> Detach(string op, Guid weaponId, Guid? actor, string? accessory = null) =>
+        Send<ItemDto>(HttpMethod.Post, $"/server/items/{weaponId}/detach", new { operationId = op, actorCharacterId = actor, accessory });
     public Task<List<TraderPriceDto>> TraderPrices() => Send<List<TraderPriceDto>>(HttpMethod.Get, "/server/trader-prices");
     public Task<List<ItemDefinitionDto>> ItemDefinitions() => Send<List<ItemDefinitionDto>>(HttpMethod.Get, "/server/items/definitions");
     public Task<BalanceDto> Balance(Guid accountId) => Send<BalanceDto>(HttpMethod.Get, $"/server/economy/balance/{accountId}");

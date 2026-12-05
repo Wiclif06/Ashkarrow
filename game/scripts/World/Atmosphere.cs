@@ -10,6 +10,29 @@ public partial class Atmosphere : Node3D
     Godot.Environment _env = null!;
     ProceduralSkyMaterial _sky = null!;
     PanoramaSkyMaterial? _pano;
+    ShaderMaterial? _skyShader;
+    float _skyEnergy = 1f;
+    float _clearSunAz, _duskSunAz;
+    float _overcastSmooth;
+
+    /// <summary>Azimuth (in the sky shader's convention) of the brightest spot of an HDRI: its photographed sun.</summary>
+    static float SunAzimuth(Texture2D tex)
+    {
+        var img = tex.GetImage();
+        if (img is null) return 0;
+        img = (Image)img.Duplicate();
+        if (img.IsCompressed()) img.Decompress();
+        img.Resize(256, 128, Image.Interpolation.Bilinear);
+        var best = -1f; var bu = 0.5f;
+        for (var y = 0; y < 64; y++)
+            for (var x = 0; x < 256; x++)
+            {
+                var c = img.GetPixel(x, y);
+                var l = c.R + c.G + c.B;
+                if (l > best) { best = l; bu = (x + 0.5f) / 256f; }
+            }
+        return (bu - 0.5f) * Mathf.Tau;
+    }
     readonly System.Collections.Generic.List<OmniLight3D> _lamps = new();
 
     /// <summary>Street lamps that switch on at dusk.</summary>
@@ -58,7 +81,21 @@ public partial class Atmosphere : Node3D
         // Real overcast sky (Poly Haven HDRI) when available; procedural sky as fallback.
         Material skyMat = _sky;
         if (Core.AssetLib.Texture("res://assets/ph/hdri/overcast_soil_puresky_2k.hdr") is { } hdr)
+        {
             skyMat = _pano = new PanoramaSkyMaterial { Panorama = hdr, EnergyMultiplier = 1f };
+            // Clear and sunset skies too: a shader blends the three photos by weather and hour.
+            if (Core.AssetLib.Texture("res://assets/ph/hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr") is { } clear &&
+                Core.AssetLib.Texture("res://assets/ph/hdri/belfast_sunset_puresky_2k.hdr") is { } dusk)
+            {
+                _skyShader = new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/sky.gdshader") };
+                _skyShader.SetShaderParameter("clear_sky", clear);
+                _skyShader.SetShaderParameter("dusk_sky", dusk);
+                _skyShader.SetShaderParameter("overcast_sky", hdr);
+                _clearSunAz = SunAzimuth(clear);
+                _duskSunAz = SunAzimuth(dusk);
+                skyMat = _skyShader;
+            }
+        }
         _env = new Godot.Environment
         {
             BackgroundMode = Godot.Environment.BGMode.Sky,
@@ -202,6 +239,7 @@ public partial class Atmosphere : Node3D
         _bolt.LightEnergy = flash * 7f;
         _env.AdjustmentBrightness = 1f + flash * 1.1f;
         if (_pano is not null) _pano.EnergyMultiplier += flash * 2.5f;
+        if (_skyShader is not null) _skyShader.SetShaderParameter("energy", _skyEnergy + flash * 2.5f);
         _env.AmbientLightEnergy += flash * 1.5f;
     }
 
@@ -261,7 +299,11 @@ public partial class Atmosphere : Node3D
 
         var day = Mathf.SmoothStep(-0.12f, 0.25f, elevation);
         var dusk = Mathf.Clamp(1f - Mathf.Abs(elevation) * 4f, 0f, 1f);
-        _sun.LightEnergy = (_pano is null ? 1.5f : 1.25f) * day * (1f - _rainAmount * 0.55f - _storm * 0.3f) * (1f - _fog * 0.35f);
+        // How cloudy the sky is: clear weather has a bright sun and crisp shadows, rain/fog/storm a flat grey light.
+        _overcastSmooth = Mathf.Max(Mathf.Max(_rainAmount, _storm), _fog);
+        var sunny = 1f - _overcastSmooth;
+        _sun.LightEnergy = (_pano is null ? 1.5f : Mathf.Lerp(0.55f, 1.75f, sunny)) * day * (1f - _rainAmount * 0.3f - _storm * 0.3f);
+        _sun.ShadowOpacity = Mathf.Lerp(0.55f, 1f, sunny);
         _sun.Visible = day > 0.01f;
         _sun.LightColor = new Color(1f, 0.93f, 0.82f).Lerp(new Color(1f, 0.55f, 0.3f), dusk);
         _moon.Visible = day < 0.6f;
@@ -274,7 +316,20 @@ public partial class Atmosphere : Node3D
         _sky.SkyHorizonColor = nightHorizon.Lerp(dayHorizon, day).Lerp(new Color(0.75f, 0.45f, 0.28f), dusk * 0.5f * day);
         _sky.GroundHorizonColor = _sky.SkyHorizonColor * 0.7f;
         _env.AmbientLightEnergy = Mathf.Lerp(0.08f, _pano is null ? 0.75f : 0.45f, day) * (1f - _storm * 0.35f);
-        if (_pano is not null)
+        if (_skyShader is not null)
+        {
+            _skyEnergy = Mathf.Lerp(0.01f, 1.0f, day) * (1f - _rainAmount * 0.35f - _storm * 0.35f);
+            _skyShader.SetShaderParameter("energy", _skyEnergy);
+            _skyShader.SetShaderParameter("w_overcast", _overcastSmooth);
+            // Sunset photo around dawn and dusk.
+            _skyShader.SetShaderParameter("w_dusk", Mathf.Clamp(1f - Mathf.Abs(elevation) * 3.2f, 0f, 1f));
+            _skyShader.SetShaderParameter("stars", Mathf.Clamp(1f - day * 3f, 0f, 1f));
+            var sunAz = Mathf.Atan2(sunDir.X, -sunDir.Z);
+            _skyShader.SetShaderParameter("rot_clear", _clearSunAz - sunAz);
+            _skyShader.SetShaderParameter("rot_dusk", _duskSunAz - sunAz);
+            _env.FogLightColor = new Color(0.62f, 0.66f, 0.72f).Lerp(new Color(0.62f, 0.64f, 0.66f), _overcastSmooth).Lerp(new Color(0.85f, 0.6f, 0.42f), dusk * sunny * 0.6f) * Mathf.Lerp(0.05f, 1f, day) * (1f - _storm * 0.4f);
+        }
+        else if (_pano is not null)
         {
             _pano.EnergyMultiplier = Mathf.Lerp(0.012f, 1.0f, day) * (1f - _rainAmount * 0.35f - _storm * 0.35f);
             _env.FogLightColor = new Color(0.62f, 0.64f, 0.66f) * Mathf.Lerp(0.05f, 1f, day) * (1f - _storm * 0.4f);
@@ -282,8 +337,8 @@ public partial class Atmosphere : Node3D
         var lampEnergy = day < 0.35f ? Mathf.Lerp(3.0f, 0f, day / 0.35f) : 0f;
         foreach (var l in _lamps) l.LightEnergy = lampEnergy;
         if (_pano is null) _env.FogLightColor = _sky.SkyHorizonColor;
-        _env.FogDensity = Mathf.Lerp(0.0016f, 0.008f, _rainAmount) + _storm * 0.004f + _fog * 0.02f;
-        _env.VolumetricFogDensity = Mathf.Lerp(0.004f, 0.02f, _rainAmount) + _fog * 0.04f;
+        _env.FogDensity = Mathf.Lerp(0.0008f, 0.008f, _rainAmount) + _storm * 0.004f + _fog * 0.02f;
+        _env.VolumetricFogDensity = Mathf.Lerp(0.0022f, 0.02f, _rainAmount) + _fog * 0.04f;
 
         // Weather comes from the server (it rolls clear / rain / storm / fog spells); changes fade in over ~20 s.
         var dt = (float)delta;

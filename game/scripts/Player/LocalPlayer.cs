@@ -60,6 +60,8 @@ public partial class LocalPlayer : CharacterBody3D
     CapsuleShape3D _capsule = null!;
     public float Stamina { get; set; } = 100;
     public bool LegFracture { get; set; }
+    /// <summary>Badly wounded (health under 25): the body limps too.</summary>
+    public bool LowHealth { get; set; }
     public bool Alive { get; set; } = true;
     public float MouseSensitivity { get; set; } = 0.0024f;
     public System.Action<Vector3, float, float, int>? SendMove;
@@ -152,6 +154,55 @@ public partial class LocalPlayer : CharacterBody3D
         _viewModel.Visible = !ThirdPerson && _viewMesh.Mesh is not null;
         if (look is null) _canAds = false;
         _body.SetHeld(weaponId);
+        // Accessories: the angled grip brings the sights up faster; flashlight and laser on the side rail.
+        _adsSpeed = WeaponModels.Has(weaponId, "agrip") ? 8.5f : 6f;
+        _hasLaser = WeaponModels.Has(weaponId, "laser");
+        var hasTorch = WeaponModels.Has(weaponId, "light");
+        if (hasTorch && _torch is null)
+        {
+            _torch = new SpotLight3D { SpotRange = 48, SpotAngle = 20, SpotAngleAttenuation = 1.6f, LightEnergy = 7f, LightColor = new Color(1f, 0.96f, 0.88f), ShadowEnabled = true, Position = new Vector3(0.12f, -0.12f, -0.3f), Visible = false };
+            Camera.AddChild(_torch);
+        }
+        else if (!hasTorch && _torch is not null) { _torch.QueueFree(); _torch = null; }
+        if (_torch is not null) _torch.Visible = TorchOn;
+    }
+
+    float _adsSpeed = 6f;
+    bool _hasLaser;
+    SpotLight3D? _torch;
+    MeshInstance3D? _laserDot;
+    /// <summary>Tactical flashlight switched on (L).</summary>
+    public bool TorchOn { get; private set; }
+    public bool HasTorch => _torch is not null;
+    public bool LaserVisible => _laserDot is { Visible: true };
+
+    public void ToggleTorch()
+    {
+        if (_torch is null) return;
+        TorchOn = !TorchOn;
+        _torch.Visible = TorchOn;
+        Sfx.Play2D(this, "click", -6, 1.6f);
+    }
+
+    /// <summary>The laser's red dot on whatever the gun points at (hip fire; at the sights the eye takes over).</summary>
+    void RailFx()
+    {
+        if (!_hasLaser || !Alive || _melee) { if (_laserDot is not null) _laserDot.Visible = false; return; }
+        if (_laserDot is null)
+        {
+            _laserDot = new MeshInstance3D
+            {
+                TopLevel = true, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                Mesh = new SphereMesh { Radius = 0.02f, Height = 0.04f, RadialSegments = 8, Rings = 4 },
+                MaterialOverride = new StandardMaterial3D { ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, AlbedoColor = new Color(1f, 0.05f, 0.03f), EmissionEnabled = true, Emission = new Color(1, 0.1f, 0.05f), EmissionEnergyMultiplier = 6 },
+            };
+            AddChild(_laserDot);
+        }
+        var p = AimPoint(120);
+        var far = p.DistanceTo(Camera.GlobalPosition);
+        _laserDot.Visible = far < 119;
+        _laserDot.GlobalPosition = p + (Camera.GlobalPosition - p).Normalized() * 0.02f;
+        _laserDot.Scale = Vector3.One * Mathf.Clamp(far / 8f, 0.6f, 5f);
     }
 
     float _draw;
@@ -245,7 +296,7 @@ public partial class LocalPlayer : CharacterBody3D
             RotateY(-mm.Relative.X * sens);
             _pitch = Mathf.Clamp(_pitch - mm.Relative.Y * sens, -1.45f, 1.45f);
         }
-        if (e.IsActionPressed("toggle_view")) ToggleView();
+        if (e.IsActionPressed("toggle_view") && Seat is null) ToggleView();
     }
 
     public void ToggleView()
@@ -346,6 +397,7 @@ public partial class LocalPlayer : CharacterBody3D
         _head.Position = _head.Position with { Y = Mathf.Lerp(_head.Position.Y, eye, dt * (Pose == Stance.Prone || _head.Position.Y < CrouchEye - 0.05f ? 4.5f : 10f)) };
         var horizontal = new Vector2(Velocity.X, Velocity.Z).Length();
         _body.Speed = horizontal;
+        _body.Limp = LegFracture || LowHealth;
         _body.Crouching = Crouching;
         _body.Prone = Prone;
         _body.Airborne = !IsOnFloor() && Velocity.Y > -12 || Mantling;
@@ -364,7 +416,8 @@ public partial class LocalPlayer : CharacterBody3D
         var s = Mathf.Sin(_swing * Mathf.Pi);   // 0 → 1 → 0 over the swing
         var d = _draw * _draw;                   // draw: comes up from below the screen, tilted, and settles
         // Aim down the sights: the gun slides to the screen centre, sway and bob shrink.
-        _ads = Mathf.MoveToward(_ads, Aiming && _canAds && Alive ? 1f : 0f, dt * 6f);
+        _ads = Mathf.MoveToward(_ads, Aiming && _canAds && Alive ? 1f : 0f, dt * _adsSpeed);
+        RailFx();
         var a = Mathf.SmoothStep(0, 1, _ads);
         var basePos = _hip.Lerp(_adsPos, a);
         bob *= 1 - 0.85f * a;

@@ -30,6 +30,11 @@ public partial class Hud : Control
     Control _crosshair = null!;
     Compass _compass = null!;
     Label _help = null!;
+    Control _weaponBox = null!;
+    /// <summary>Instrument cluster shown while driving (replaces the weapon block in the corner).</summary>
+    public Dashboard Dash { get; private set; } = null!;
+    /// <summary>Round minimap in the top-left corner.</summary>
+    public Minimap Mini { get; } = new();
     float _hurtAlpha, _lowPulse;
     double _helpTimer;   // the controls line stays hidden; F1 shows it
 
@@ -55,6 +60,9 @@ public partial class Hud : Control
         BuildCrosshair();
         BuildScope();
         BuildPrompt();
+        Dash = new Dashboard();
+        AddChild(Dash);
+        AddChild(Mini);
 
         _notices = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore, Alignment = BoxContainer.AlignmentMode.Begin };
         _notices.AddThemeConstantOverride("separation", 6);
@@ -156,6 +164,7 @@ public partial class Hud : Control
         v.SetAnchorsPreset(LayoutPreset.BottomRight, true);
         v.OffsetLeft = -360; v.OffsetRight = -32; v.OffsetTop = -30; v.OffsetBottom = -30;
         AddChild(v);
+        _weaponBox = v;
 
         var ammo = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore, Alignment = BoxContainer.AlignmentMode.End };
         ammo.AddThemeConstantOverride("separation", 6);
@@ -205,6 +214,21 @@ public partial class Hud : Control
         _scope.SetAnchorsPreset(LayoutPreset.FullRect, true);
         AddChild(_scope);
         MoveChild(_scope, 1);   // above the world, below the HUD text
+    }
+
+    ColorRect? _flashRect;
+    /// <summary>A full-screen flash that fades out (explosions close by).</summary>
+    public void Flash(Color c, float alpha)
+    {
+        if (_flashRect is null)
+        {
+            _flashRect = new ColorRect { MouseFilter = MouseFilterEnum.Ignore };
+            _flashRect.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            AddChild(_flashRect);
+        }
+        _flashRect.Color = new Color(c, alpha);
+        var tw = CreateTween();
+        tw.TweenProperty(_flashRect, "color:a", 0f, 0.9f).SetEase(Tween.EaseType.Out);
     }
 
     public void SetScope(bool on) { if (_scope.Visible != on) _scope.Visible = on; }
@@ -374,6 +398,13 @@ public partial class Hud : Control
         var width = _promptBox.GetCombinedMinimumSize().X;
         _promptBox.OffsetLeft = -width / 2;
         _promptBox.OffsetRight = width / 2;
+    }
+
+    /// <summary>Driving: the cluster takes the weapon corner.</summary>
+    public void SetDash(DashState? s)
+    {
+        if (s is { } d) { Dash.Set(d); if (_weaponBox.Visible) _weaponBox.Visible = false; }
+        else { Dash.Clear(); if (!_weaponBox.Visible) _weaponBox.Visible = true; }
     }
 
     public void SetCrosshair(bool visible) => _crosshair.Visible = visible;

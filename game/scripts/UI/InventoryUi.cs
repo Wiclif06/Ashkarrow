@@ -452,8 +452,17 @@ public partial class InventoryUi : Control
             lines.Add($"Veste: {ItemRules.SlotPt(cd.Slot)} · agasalho +{cd.Warmth:0.00} °C" + (cd.Armor > 0 ? $" · proteção {cd.Armor * 100:0}%" : "") + (cd.RainProof ? " · impermeável" : ""));
         if (ItemRules.Weapons.TryGetValue(d.Def, out var w))
             lines.Add(w.Mode == FireMode.Melee ? $"Arma branca · dano {w.Damage:0}" : $"Dano {w.Damage:0} · pente {w.Magazine} · alcance {w.Range:0} m"
-                + (ItemRules.Suppressed(d.Meta) ? " · com silenciador" : ItemRules.TakesSuppressor(d.Def) ? " · aceita silenciador" : ""));
-        if (d.Def == ItemRules.Suppressor) lines.Add("Rosqueia no cano de pistola, submetralhadora ou fuzil: o disparo fica bem mais baixo e os zumbis ouvem de perto só.");
+                );
+        if (ItemRules.Weapons.ContainsKey(d.Def))
+        {
+            var mounted = ItemRules.Tokens(d.Meta).Select(t => ItemRules.ByToken(t)?.Name).Where(n => n is not null).ToList();
+            if (mounted.Count > 0) lines.Add("Acoplado: " + string.Join(", ", mounted));
+            var fits = ItemRules.Attachments.Values.Where(a => ItemRules.Fits(d.Def, a.Id)).Select(a => a.Name).ToList();
+            if (fits.Count > 0) lines.Add("Aceita: " + string.Join(", ", fits));
+        }
+        if (ItemRules.Attachments.TryGetValue(d.Def, out var att))
+            lines.Add(att.Slot switch { "muzzle" => "Silenciador", "optic" => "Mira", "grip" => "Empunhadura", _ => "Trilho lateral" } + " para " + att.Hint + ".");
+        if (d.Def == ItemRules.Suppressor) lines.Add("O disparo fica bem mais baixo e os zumbis só ouvem de perto.");
         if (ItemRules.Consumables.TryGetValue(d.Def, out var fx))
             lines.Add(string.Join(" · ", new[] { fx.Hunger > 0 ? $"fome +{fx.Hunger:0}" : "", fx.Thirst > 0 ? $"sede +{fx.Thirst:0}" : "", fx.Health > 0 ? $"vida +{fx.Health:0}" : "",
                 fx.StopBleeding ? "para sangramento" : "", fx.FixFractures ? "imobiliza fratura" : "", fx.Infection < 0 ? "trata infecção" : "" }.Where(s => s != "")));
@@ -465,6 +474,12 @@ public partial class InventoryUi : Control
         foreach (var (label, act) in Actions(d)) buttons.AddChild(Ui.Button(label, act, 96));
     }
 
+    static string ShortName(string token) => token switch
+    {
+        _ when token.StartsWith("suppressor") => "silenciador", "reddot" => "red dot", "holo" => "holográfica", "acog" => "luneta 4x",
+        "scope8" => "luneta 8x", "vgrip" or "agrip" => "empunhadura", "laser" => "laser", "light" => "lanterna", _ => token,
+    };
+
     IEnumerable<(string, Action)> Actions(Drag d)
     {
         switch (d.Kind)
@@ -473,15 +488,17 @@ public partial class InventoryUi : Control
                 if (ItemRules.Clothing.ContainsKey(d.Def)) yield return ("Vestir", () => OnWear?.Invoke(d.Id, true));
                 else if (ItemRules.Weapons.ContainsKey(d.Def)) yield return ("Segurar", () => OnWear?.Invoke(d.Id, true));
                 else if (ItemRules.Consumables.ContainsKey(d.Def)) yield return ("Usar", () => OnUse?.Invoke(d.Id));
-                else if (d.Def == ItemRules.Suppressor) yield return ("Acoplar na arma", () => OnUse?.Invoke(d.Id));
+                else if (ItemRules.Attachments.ContainsKey(d.Def)) yield return ("Acoplar na arma", () => OnUse?.Invoke(d.Id));
                 else if (d.Def == "veh_repairkit") yield return ("Reparar veículo", () => OnUse?.Invoke(d.Id));
-                if (ItemRules.Suppressed(d.Meta)) yield return ("Tirar silenciador", () => OnUse?.Invoke("detach:" + d.Id));
+                foreach (var t in ItemRules.Tokens(d.Meta))
+                    yield return ("Tirar " + ShortName(t), () => OnUse?.Invoke("detach:" + d.Id + ":" + t));
                 if (_containerId is not null) yield return ("Guardar no corpo", () => OnPut?.Invoke(_containerId, d.Id));
                 yield return ("Largar", () => OnDrop?.Invoke(d.Id));
                 break;
             case "worn":
                 yield return (ItemRules.Weapons.ContainsKey(d.Def) ? "Guardar" : "Tirar", () => OnWear?.Invoke(d.Id, false));
-                if (ItemRules.Suppressed(d.Meta)) yield return ("Tirar silenciador", () => OnUse?.Invoke("detach:" + d.Id));
+                foreach (var t in ItemRules.Tokens(d.Meta))
+                    yield return ("Tirar " + ShortName(t), () => OnUse?.Invoke("detach:" + d.Id + ":" + t));
                 yield return ("Largar", () => OnDrop?.Invoke(d.Id));
                 break;
             case "ground":

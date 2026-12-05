@@ -48,6 +48,9 @@ public partial class ClientGame : Node3D
     string? _nearContainer;
     int _nearDoor = -1;
     float _hour = 9;
+    /// <summary>Model id of the gun in the hands with its accessories ("rifle_ranger+sup+acog").</summary>
+    string _view = "";
+    public string DebugView => _view;
     public Action? OnLeave;
     public Action<string>? OnDisconnected;
     public bool Welcomed { get; private set; }
@@ -92,6 +95,13 @@ public partial class ClientGame : Node3D
         };
         root.AddChild(_inv);
         _map = new MapUi { Player = () => _me is null ? null : (_me.GlobalPosition, _me.Rotation.Y) };
+        _hud.Mini.Texture = () => _map.Texture;
+        _hud.Mini.WorldSize = Ashkarrow.World.WorldGen.Size;
+        // In a vehicle the minimap turns with the vehicle, not with the (seated) body.
+        _hud.Mini.Player = () => _driving is { } dv ? (dv.GlobalPosition, Mathf.Atan2(-dv.GlobalBasis.Z.X, -dv.GlobalBasis.Z.Z)) : _me is null ? null : (_me.GlobalPosition, _me.Rotation.Y);
+        _hud.Mini.Marker = () => _map.Marker;
+        _hud.Mini.Pinned = () => _map.Pinned;
+        _hud.Mini.Place = () => _me is null || _world is null ? "" : _world.RegionAt(_me.GlobalPosition)?.Name ?? "";
         root.AddChild(_map);
         _trader = new TraderUi
         {
@@ -151,6 +161,7 @@ public partial class ClientGame : Node3D
         // On a host the server simulation already provides collision in this same physics space.
         OnLoadStep?.Invoke("Construindo cidades e florestas…", 0.55f);
         _world.Build(worldRoot, visuals: true, collision: !Multiplayer.IsServer());
+        BuildExplosives(worldRoot);
         _map.Prepare(_world);
         var beams = new MarkerBeams { Name = "MarkerBeams" };
         beams.Attach(_map, _world);
@@ -248,6 +259,7 @@ public partial class ClientGame : Node3D
             o.Body.Prone = (flags & 16) != 0;
             o.Body.Airborne = (flags & 32) != 0;
             o.Body.Vaulting = (flags & 64) != 0;
+            o.Body.Limp = (flags & 128) != 0;
             o.Body.AimPitch = data[i * 6 + 4];
             o.Body.AimTarget = (flags & 8) != 0 ? 1f : 0f;
             o.Tag.Text = _names.GetValueOrDefault(id, "?");
@@ -402,21 +414,22 @@ public partial class ClientGame : Node3D
             if (w.Mode == FireMode.Melee) _me.Swing();
             else if (_mag > 0)
             {
-                _me.Kick(w.Recoil);
+                _me.Kick(w.Recoil * ItemRules.RecoilFactor(_view));
                 // Heard the instant the trigger breaks, not a network round trip later.
                 Sfx.PlayGun(this, ItemRules.GunSounds[ItemRules.GunSoundIndex(_weapon)], _me.Eye, _me.Eye, _suppressed);
                 _predictedShots = Mathf.Min(_predictedShots + 1, 8);
                 _mag--;
             }
         }
+        if (Input.IsActionJustPressed("light") && CanAct()) _me.ToggleTorch();
         var aiming = (Input.IsActionPressed("aim") && CanAct() || DebugForceAim) && w.Mode != FireMode.Melee && _weapon != "";
         _me.Aiming = aiming;
         // Magnified scopes: once the rifle is at the eye, the view goes through the scope (picture + real zoom).
-        var scoped = aiming && !_me.ThirdPerson && WeaponModels.Optic(_weapon) == "scope" && _me.AdsAmount > 0.85f;
+        var scoped = aiming && !_me.ThirdPerson && WeaponModels.Optic(_view) == "scope" && _me.AdsAmount > 0.85f;
         _me.ScopeView = scoped;
         _hud.SetScope(scoped);
         _hud.SetCrosshair(!scoped);
-        if (scoped) _me.Camera.Fov = WeaponModels.ScopeFov(_weapon);
+        if (scoped) _me.Camera.Fov = WeaponModels.ScopeFov(_view);
         else
         {
             var fov = !aiming ? 75 : _weapon.StartsWith("sniper") ? 40 : _weapon.StartsWith("pistol") ? 62 : 54;
@@ -456,7 +469,7 @@ public partial class ClientGame : Node3D
         {
             if (_inv.IsOpen) _inv.Close(); else _inv.Open();
         }
-        else if (e.IsActionPressed("interact"))
+        else if (e.IsActionPressed("interact") && _driving is null)
         {
             if (_inv.IsOpen && _inv.ContainerId is not null) _inv.Close();
             else if (_nearDoor >= 0) ToServer(GameNet.MethodName.ToggleDoor, _nearDoor);
@@ -492,9 +505,11 @@ public partial class ClientGame : Node3D
         {
             _me.Stamina = s.GetProperty("stamina").GetSingle();
             _me.LegFracture = s.GetProperty("legFracture").GetBoolean();
+            if (s.TryGetProperty("health", out var hpEl)) _me.LowHealth = hpEl.GetSingle() < 25;
             var sup = s.TryGetProperty("suppressed", out var sp) && sp.GetBoolean();
             _suppressed = sup;
-            _me.SetWeapon(_weapon + (sup ? WeaponModels.SuppressedSuffix : ""), s.GetProperty("magSize").GetInt32() == 0);
+            _view = s.TryGetProperty("view", out var vw) ? vw.GetString() ?? _weapon : _weapon + (sup ? WeaponModels.SuppressedSuffix : "");
+            _me.SetWeapon(_view, s.GetProperty("magSize").GetInt32() == 0);
             _me.Noclip = s.TryGetProperty("noclip", out var nc) && nc.GetBoolean();
             _me.Reloading = s.TryGetProperty("reloading", out var rl) && rl.GetBoolean();
         }
@@ -717,6 +732,17 @@ public partial class ClientGame : Node3D
                 ToServer(GameNet.MethodName.UseItem, "detach:" + it.GetProperty("id").GetString()!);
     }
 
+    public void DebugDetach(string def, string token)
+    {
+        if (_lastInventory is not { } inv) return;
+        foreach (var it in inv.GetProperty("items").EnumerateArray())
+            if (it.GetProperty("definitionId").GetString() == def)
+            {
+                ToServer(GameNet.MethodName.UseItem, "detach:" + it.GetProperty("id").GetString()! + ":" + token);
+                return;
+            }
+    }
+
     public string DebugInventoryList() => _lastInventory is { } inv
         ? string.Join(", ", inv.GetProperty("items").EnumerateArray().Select(i => $"{i.GetProperty("definitionId").GetString()} x{i.GetProperty("quantity").GetInt32()}"))
         : "(none)";
@@ -857,6 +883,7 @@ public partial class ClientGame : Node3D
                 Sfx.Cough(this, a, b.X);
                 if ((int)b.Y == Multiplayer.GetUniqueId() && _me is not null) { _me.Shake(0.5f); _me.Kick(1.2f); DebugCoughsHeard++; }
                 break;
+            case 14: BlastNear(b.X); break;
             case 8: Sfx.Play2D(this, "eat", -6); break;
             case 9: Sfx.Play2D(this, "click", -4); _hud.Notice("Sem munição — R para recarregar", Ui.Muted); break;
             case 10: _hud.HitMarker(false); Sfx.Play2D(this, "hit", -10, 1.4f); break;

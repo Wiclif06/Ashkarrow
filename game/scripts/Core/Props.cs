@@ -282,6 +282,13 @@ public static class Props
     public static Node3D? Item(string def)
     {
         var n = new Node3D();
+        if (def.StartsWith("att_") && WeaponModels.AccessoryMesh(def) is { } acc)
+        {
+            // Grips hang below their clamp: lift them so they lie on the floor.
+            var low = acc.GetAabb().Position.Y;
+            n.AddChild(new MeshInstance3D { Mesh = acc, Position = new Vector3(0, -low, 0), RotationDegrees = new Vector3(0, 30, 0), Scale = Vector3.One * 1.15f });
+            return n;
+        }
         switch (def)
         {
             case "mil_backpack" or "bag_school" or "bag_hiking" or "bag_expedition" or "bag_waist":

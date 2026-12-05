@@ -161,44 +161,82 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
             return new ConsumeResult(item.Id, quantity, Math.Max(item.Quantity, 0), item.DefinitionId);
         }, ct);
 
-    /// <summary>Weapons that take a muzzle suppressor (shotguns and the .50 do not).</summary>
-    public static bool AcceptsSuppressor(string weaponId) =>
-        weaponId.StartsWith("pistol_") || weaponId.StartsWith("smg_") || weaponId.StartsWith("rifle_") || weaponId == "sniper_harrow";
+    /// <summary>Weapon accessories: item id → (token kept in the weapon's metadata, slot). One accessory per slot.
+    /// Same table as the game's ItemRules.Attachments.</summary>
+    public static readonly Dictionary<string, (string Token, string Slot)> Attachments = new()
+    {
+        ["att_suppressor"] = ("suppressor", "muzzle"), ["att_suppressor_556"] = ("suppressor_556", "muzzle"), ["att_suppressor_762"] = ("suppressor_762", "muzzle"),
+        ["att_reddot"] = ("reddot", "optic"), ["att_holo"] = ("holo", "optic"), ["att_acog"] = ("acog", "optic"), ["att_scope8"] = ("scope8", "optic"),
+        ["att_vgrip"] = ("vgrip", "grip"), ["att_agrip"] = ("agrip", "grip"),
+        ["att_laser"] = ("laser", "rail"), ["att_flashlight"] = ("light", "rail"),
+    };
+
+    static bool Pistol(string w) => w.StartsWith("pistol_");
+    static bool Smg(string w) => w.StartsWith("smg_");
+    static bool Assault(string w) => w is "rifle_ranger" or "rifle_kestrel" or "rifle_akm" or "lmg_rpk" or "rifle_m4dmr";
+    static bool Shotgun(string w) => w.StartsWith("shotgun_");
+    static bool BuiltInOptic(string w) => w is "rifle_m4dmr" or "rifle_mosin_pu" or "rifle_akm" or "shotgun_tactical" or "sniper_harrow" or "sniper_longwatch";
+
+    /// <summary>Does an accessory fit a weapon (calibre for suppressors, rails for optics/grips/lights)?</summary>
+    public static bool Fits(string w, string att) => att switch
+    {
+        "att_suppressor" => Pistol(w) && w != "pistol_luger" || Smg(w),
+        "att_suppressor_556" => w is "rifle_ranger" or "rifle_m4dmr",
+        "att_suppressor_762" => w is "rifle_kestrel" or "rifle_akm" or "lmg_rpk" or "rifle_mosin" or "rifle_mosin_pu" or "sniper_harrow",
+        "att_reddot" or "att_holo" => (Assault(w) || Smg(w) || Shotgun(w)) && !BuiltInOptic(w),
+        "att_acog" => Assault(w) && !BuiltInOptic(w),
+        "att_scope8" => (Assault(w) || w == "rifle_mosin") && !BuiltInOptic(w),
+        "att_vgrip" => Assault(w) || Smg(w) || w == "shotgun_tactical",
+        "att_agrip" => Assault(w) || Smg(w),
+        "att_laser" or "att_flashlight" => Pistol(w) || Smg(w) || Assault(w) || Shotgun(w),
+        _ => false,
+    };
+
+    /// <summary>Kept for older callers: any suppressor fits this weapon.</summary>
+    public static bool AcceptsSuppressor(string weaponId) => Fits(weaponId, "att_suppressor") || Fits(weaponId, "att_suppressor_556") || Fits(weaponId, "att_suppressor_762");
+
+    static List<string> Tokens(string? metadata) => (metadata ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
 
     /// <summary>
-    /// Screws an accessory (suppressor) onto a weapon in the same container: the accessory item is used up and the
-    /// weapon's metadata records it, so it stays on the gun when it is dropped, traded or looted from a corpse.
+    /// Mounts an accessory (suppressor, optic, grip, laser, light) on a weapon in the same container: the accessory item
+    /// is used up and the weapon's metadata records it, so it stays on the gun when it is dropped, traded or looted.
     /// </summary>
     public Task<ItemDto> AttachAsync(string operationId, Guid weaponId, Guid accessoryId, Guid? actorCharacterId, CancellationToken ct) =>
         idempotency.RunAsync(operationId, "item.attach", async () =>
         {
             var gun = await db.Items.FirstOrDefaultAsync(i => i.Id == weaponId, ct) ?? throw GameException.NotFound("Item");
             var acc = await db.Items.FirstOrDefaultAsync(i => i.Id == accessoryId, ct) ?? throw GameException.NotFound("Accessory");
-            if (acc.DefinitionId != "att_suppressor") throw GameException.Invalid("not_accessory", "Item is not a weapon accessory.");
-            if (!AcceptsSuppressor(gun.DefinitionId)) throw GameException.Invalid("incompatible", "This weapon does not take a suppressor.");
+            if (!Attachments.TryGetValue(acc.DefinitionId, out var info)) throw GameException.Invalid("not_accessory", "Item is not a weapon accessory.");
+            if (!Fits(gun.DefinitionId, acc.DefinitionId)) throw GameException.Invalid("incompatible", "This accessory does not fit this weapon.");
             if (gun.ContainerId != acc.ContainerId) throw GameException.Invalid("not_together", "Weapon and accessory must be in the same inventory.");
-            if (gun.Metadata?.Contains("suppressor") == true) throw GameException.Conflict("already_attached", "Weapon already has a suppressor.");
+            var tokens = Tokens(gun.Metadata);
+            if (tokens.Any(t => Attachments.Values.Any(a => a.Token == t && a.Slot == info.Slot)))
+                throw GameException.Conflict("already_attached", info.Slot == "muzzle" ? "Weapon already has a suppressor." : "That slot of the weapon is already taken.");
             var from = await db.Containers.FirstAsync(c => c.Id == gun.ContainerId, ct);
             if (actorCharacterId is { } actor) await EnsureAccessAsync(actor, from, ct);
             Take(acc, 1);
-            gun.Metadata = string.IsNullOrEmpty(gun.Metadata) ? "suppressor" : gun.Metadata + ",suppressor";
+            tokens.Add(info.Token);
+            gun.Metadata = string.Join(',', tokens);
             gun.Version++;
             await db.SaveChangesAsync(ct);
             var def = await db.ItemDefinitions.FirstAsync(d => d.Id == gun.DefinitionId, ct);
             return ToDto(gun, def);
         }, ct);
 
-    /// <summary>Unscrews the suppressor: it goes back into the weapon's container as a separate item.</summary>
-    public Task<ItemDto> DetachAsync(string operationId, Guid weaponId, Guid? actorCharacterId, CancellationToken ct) =>
+    /// <summary>Takes an accessory off (the suppressor when none is named): it goes back into the weapon's container.</summary>
+    public Task<ItemDto> DetachAsync(string operationId, Guid weaponId, Guid? actorCharacterId, CancellationToken ct, string? accessory = null) =>
         idempotency.RunAsync(operationId, "item.detach", async () =>
         {
             var gun = await db.Items.FirstOrDefaultAsync(i => i.Id == weaponId, ct) ?? throw GameException.NotFound("Item");
-            if (gun.Metadata?.Contains("suppressor") != true) throw GameException.Invalid("no_accessory", "Weapon has no suppressor.");
+            var tokens = Tokens(gun.Metadata);
+            var token = accessory is null ? tokens.FirstOrDefault(t => t.StartsWith("suppressor")) : tokens.FirstOrDefault(t => t == accessory);
+            if (token is null) throw GameException.Invalid("no_accessory", "Weapon has no such accessory.");
             var from = await db.Containers.FirstAsync(c => c.Id == gun.ContainerId, ct);
             if (actorCharacterId is { } actor) await EnsureAccessAsync(actor, from, ct);
-            await CreateItemsAsync("att_suppressor", 1, gun.ContainerId, "detach", ct);
-            var parts = gun.Metadata.Split(',', StringSplitOptions.RemoveEmptyEntries).Where(p => p != "suppressor");
-            gun.Metadata = string.Join(',', parts) is { Length: > 0 } rest ? rest : null;
+            var defId = Attachments.First(kv => kv.Value.Token == token).Key;
+            await CreateItemsAsync(defId, 1, gun.ContainerId, "detach", ct);
+            tokens.Remove(token);
+            gun.Metadata = tokens.Count > 0 ? string.Join(',', tokens) : null;
             gun.Version++;
             await db.SaveChangesAsync(ct);
             var def = await db.ItemDefinitions.FirstAsync(d => d.Id == gun.DefinitionId, ct);

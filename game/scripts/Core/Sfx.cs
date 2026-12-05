@@ -46,9 +46,15 @@ public static class Sfx
             "thunder_near2" => Thunder(8f, near: true, seed: 23),
             "thunder_far" => Thunder(10f, near: false, seed: 37),
             "thunder_far2" => Thunder(11f, near: false, seed: 53),
+            "boom" => Boom(4.5f),
+            "boom_crack" => Gun(crack: 0.05f, body: 0.3f, thump: 38f, tail: 0.9f, seconds: 1.6f),
             "groan" => Groan(1.6f, 82f),
             "groan_low" => Groan(2.0f, 64f),
             "slash" => Make(0.22f, (t, r) => Noise(r) * Mathf.Pow(Mathf.Sin(Mathf.Clamp(t / 0.16f, 0, 1) * Mathf.Pi), 3) * 0.55f, lowpass: 0.5f),
+            // Gearbox: a short mechanical clunk; a grinding rasp when the clutch was not pressed; a switch.
+            "gear_shift" => Make(0.16f, (t, r) => (Noise(r) * 0.6f + Mathf.Sin(t * 95f * Mathf.Tau) * 0.8f) * (Env(t, 0.001f, 0.025f) + 0.6f * Env(t - 0.07f, 0.001f, 0.03f)) * 0.55f, lowpass: 0.35f),
+            "gear_grind" => Make(0.5f, (t, r) => Noise(r) * (0.55f + 0.45f * Mathf.Sin(t * 210f * Mathf.Tau)) * Mathf.Sin(Mathf.Clamp(t / 0.5f, 0, 1) * Mathf.Pi) * 0.5f, lowpass: 0.6f),
+            "ui_click" => Make(0.05f, (t, r) => (Noise(r) * 0.4f + Mathf.Sin(t * 1800f * Mathf.Tau) * 0.5f) * Env(t, 0.0005f, 0.008f), lowpass: 0.8f),
             "click" => Make(0.06f, (t, r) => Noise(r) * Env(t, 0.0005f, 0.01f) * 0.5f, lowpass: 0.9f),
             "reload" => Make(0.5f, (t, r) => (Noise(r) * (Env(t, 0.001f, 0.02f) + Env(t - 0.3f, 0.001f, 0.03f))) * 0.6f, lowpass: 0.7f),
             "swing" => Make(0.25f, (t, r) => Noise(r) * Mathf.Sin(t / 0.25f * Mathf.Pi) * 0.35f, lowpass: 0.15f),
@@ -105,6 +111,25 @@ public static class Sfx
             var rumble = lp2 * swell * (near ? 6f : 4.5f) + lp3 * swell * 14f + lp1 * swell * (near ? 1.2f : 0.3f);
             return (crack + rumble) * fade;
         }, lowpass: near ? 0.55f : 0.22f);
+    }
+
+    /// <summary>Explosion: a pressure thump (sub-bass drop), a burst of broadband blast noise, then the rumble of the
+    /// fireball and debris that rolls on for seconds, darkened as it fades.</summary>
+    static AudioStreamWav Boom(float seconds)
+    {
+        float lp1 = 0, lp2 = 0, lp3 = 0;
+        return Make(seconds, (t, r) =>
+        {
+            var n = Noise(r);
+            lp1 += 0.2f * (n - lp1);
+            lp2 += 0.03f * (n - lp2);
+            lp3 += 0.008f * (n - lp3);
+            var thump = Mathf.Sin(Mathf.Tau * 34f * t * (1f - t * 0.35f)) * Env(t, 0.004f, 0.32f) * 1.1f;
+            var blast = n * Env(t, 0.001f, 0.05f) * 0.9f + lp1 * Env(t, 0.003f, 0.25f) * 3.2f;
+            var rumble = lp2 * Env(t, 0.05f, 1.2f) * 6f + lp3 * Env(t, 0.1f, 1.8f) * 16f;
+            var crackle = (r.NextDouble() < 0.0015 * Env(t, 0.2f, 1.0f) ? Noise(r) * 0.8f : 0f);
+            return (thump + blast + rumble + crackle) * Mathf.Clamp((seconds - t) / 1.2f, 0, 1);
+        }, lowpass: 0.5f);
     }
 
     /// <summary>Guttural voice: sawtooth with wandering pitch, rough amplitude and breath, heavily darkened.</summary>

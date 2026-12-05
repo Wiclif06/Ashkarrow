@@ -82,7 +82,7 @@ public class InventoryTests
         await host.WithDb(async db =>
         {
             var gun = new ItemInstance { DefinitionId = "rifle_ranger", Quantity = 1, ContainerId = c.InventoryContainerId, Origin = "test", CreatedAt = DateTime.UtcNow };
-            var sup = new ItemInstance { DefinitionId = "att_suppressor", Quantity = 1, ContainerId = c.InventoryContainerId, Origin = "test", CreatedAt = DateTime.UtcNow };
+            var sup = new ItemInstance { DefinitionId = "att_suppressor_556", Quantity = 1, ContainerId = c.InventoryContainerId, Origin = "test", CreatedAt = DateTime.UtcNow };
             var sg = new ItemInstance { DefinitionId = "shotgun_brakk", Quantity = 1, ContainerId = c.InventoryContainerId, Origin = "test", CreatedAt = DateTime.UtcNow };
             db.Items.AddRange(gun, sup, sg);
             await db.SaveChangesAsync();
@@ -95,15 +95,15 @@ public class InventoryTests
         var op = Op();
         var gun = await Post<ItemDto>(server, $"/server/items/{gunId}/attach", new AttachRequest(op, supId, c.Id));
         var retry = await Post<ItemDto>(server, $"/server/items/{gunId}/attach", new AttachRequest(op, supId, c.Id));
-        Assert.Equal("suppressor", gun.Metadata);
+        Assert.Equal("suppressor_556", gun.Metadata);
         Assert.Equal(gun.Version, retry.Version);   // retried attach applied once
         var inv = await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}");
-        Assert.DoesNotContain(inv.Items, i => i.DefinitionId == "att_suppressor");
+        Assert.DoesNotContain(inv.Items, i => i.DefinitionId == "att_suppressor_556");
 
         var off = await Post<ItemDto>(server, $"/server/items/{gunId}/detach", new DetachRequest(Op(), c.Id));
         Assert.Null(off.Metadata);
         inv = await Get<ContainerDto>(server, $"/server/containers/{c.InventoryContainerId}");
-        Assert.Single(inv.Items, i => i.DefinitionId == "att_suppressor");
+        Assert.Single(inv.Items, i => i.DefinitionId == "att_suppressor_556");
         await Expect(await server.PostAsJsonAsync($"/server/items/{gunId}/detach", new DetachRequest(Op(), c.Id), JsonOpts), HttpStatusCode.BadRequest);
     }
 
