@@ -291,10 +291,10 @@ public static class Sfx
         var pitch = (float)GD.RandRange(0.96, 1.04);
         if (suppressed)
         {
-            if (dist > 75) return;
+            if (dist > 110) return;
             var q = new AudioStreamPlayer3D
             {
-                Stream = near, VolumeDb = pistol ? -9 : -6, MaxDb = 0, PitchScale = pitch * 1.12f, MaxDistance = 75, UnitSize = 5,
+                Stream = near, VolumeDb = pistol ? -3 : 0, MaxDb = 6, PitchScale = pitch * 1.12f, MaxDistance = 110, UnitSize = 8,
                 Bus = MuffledBus, AttenuationFilterCutoffHz = 2500, AttenuationFilterDb = -18,
             };
             parent.AddChild(q);
@@ -312,7 +312,7 @@ public static class Sfx
             var p = new AudioStreamPlayer3D
             {
                 // The .50 uses the .30-06 recording pitched down: a deeper, longer boom.
-                Stream = near, VolumeDb = heavy ? 15 : pistol ? 11 : 13, MaxDb = 24, PitchScale = pitch * (sound == "rifle_3006" ? 0.82f : 1f), MaxDistance = 600, UnitSize = 40,
+                Stream = near, VolumeDb = heavy ? 19 : pistol ? 15 : 17, MaxDb = 28, PitchScale = pitch * (sound == "rifle_3006" ? 0.82f : 1f), MaxDistance = 600, UnitSize = 40,
                 Bus = WorldBus, AttenuationFilterCutoffHz = 9000, AttenuationFilterDb = -8,
             };
             parent.AddChild(p);
@@ -322,7 +322,7 @@ public static class Sfx
             // The pressure wave: the same shot an octave down under it, the chest thump of a rifle or shotgun.
             if (!pistol)
             {
-                var thump = new AudioStreamPlayer3D { Stream = near, VolumeDb = heavy ? 8 : 4, MaxDb = 18, PitchScale = pitch * 0.55f, MaxDistance = 300, UnitSize = 30, Bus = WorldBus };
+                var thump = new AudioStreamPlayer3D { Stream = near, VolumeDb = heavy ? 11 : 7, MaxDb = 22, PitchScale = pitch * 0.55f, MaxDistance = 300, UnitSize = 30, Bus = WorldBus };
                 parent.AddChild(thump);
                 thump.GlobalPosition = pos;
                 thump.Finished += thump.QueueFree;
@@ -331,7 +331,7 @@ public static class Sfx
             // Echo off the surroundings: the far-field take arriving a moment later from the same place.
             if ((GunStream(farName) ?? GunStream(pistol ? "distant_pistol" : "distant_rifle")) is { } echo)
             {
-                var e = new AudioStreamPlayer3D { Stream = echo, VolumeDb = heavy ? 2 : -2, MaxDb = 12, PitchScale = pitch, MaxDistance = 900, UnitSize = 60, Bus = WorldBus };
+                var e = new AudioStreamPlayer3D { Stream = echo, VolumeDb = heavy ? 5 : 1, MaxDb = 15, PitchScale = pitch, MaxDistance = 900, UnitSize = 60, Bus = WorldBus };
                 parent.AddChild(e);
                 e.GlobalPosition = pos;
                 e.Finished += e.QueueFree;
@@ -344,7 +344,7 @@ public static class Sfx
         var fall = Mathf.Clamp((dist - 120) / (range - 120), 0, 1);
         var d = new AudioStreamPlayer3D
         {
-            Stream = far, VolumeDb = (heavy ? 18 : 14) - fall * 14, MaxDb = 24, PitchScale = pitch * (heavy ? 0.9f : 1f) * (sound == "rifle_3006" ? 0.86f : 1f), MaxDistance = range + 100,
+            Stream = far, VolumeDb = (heavy ? 21 : 17) - fall * 14, MaxDb = 27, PitchScale = pitch * (heavy ? 0.9f : 1f) * (sound == "rifle_3006" ? 0.86f : 1f), MaxDistance = range + 100,
             UnitSize = 160, AttenuationModel = AudioStreamPlayer3D.AttenuationModelEnum.Logarithmic,
             Bus = WorldBus, AttenuationFilterCutoffHz = 3000, AttenuationFilterDb = -18,
         };

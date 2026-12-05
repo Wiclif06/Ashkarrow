@@ -21,7 +21,7 @@ public partial class GameNet : Node
 
     // ---------------------------------------------------------------- client → server
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
-    public void Hello(string token, string model) => Server?.OnHello(Sender(), token, model);
+    public void Hello(string token, string model, string name) => Server?.OnHello(Sender(), token, model, name);
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
     public void Move(Vector3 pos, float yaw, float pitch, int flags) => Server?.OnMove(Sender(), pos, yaw, pitch, flags);
@@ -70,6 +70,21 @@ public partial class GameNet : Node
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void DoorState(int doorId, bool open) => Client?.OnDoorState(doorId, open);
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void UseStructure(string kind, string id, string arg) => Server?.OnUseStructure(Sender(), kind, id, arg);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Structures(string json) => Client?.OnStructures(json);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void BaseDoor(int id, bool open) => Client?.OnBaseDoor(id, open);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void ChestState(string id, bool open) => Client?.OnChestState(id, open);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void CodePrompt(int baseId, string title) => Client?.OnCodePrompt(baseId, title);
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
     public void RequestRespawn() => Server?.OnRespawn(Sender());

@@ -20,28 +20,28 @@ public static class ItemRules
     public static readonly Dictionary<string, WeaponDef> Weapons = new()
     {
         // pistols
-        ["pistol_vk9"] = new("pistol_vk9", "ammo_9mm", 26, 15, 0.22f, FireMode.Semi, 1, 0.01f, 1.4f, 120, 1.6f),
-        ["pistol_marrow45"] = new("pistol_marrow45", "ammo_45", 36, 8, 0.3f, FireMode.Semi, 1, 0.012f, 2.2f, 120, 1.8f),
-        ["pistol_makarov"] = new("pistol_makarov", "ammo_9mm", 24, 8, 0.24f, FireMode.Semi, 1, 0.012f, 1.6f, 100, 1.7f),
-        ["pistol_luger"] = new("pistol_luger", "ammo_9mm", 27, 8, 0.26f, FireMode.Semi, 1, 0.01f, 1.5f, 110, 1.9f),
+        ["pistol_vk9"] = new("pistol_vk9", "ammo_9mm", 26, 15, 0.22f, FireMode.Semi, 1, 0.01f, 1.4f, 75, 1.6f),
+        ["pistol_marrow45"] = new("pistol_marrow45", "ammo_45", 36, 8, 0.3f, FireMode.Semi, 1, 0.012f, 2.2f, 70, 1.8f),
+        ["pistol_makarov"] = new("pistol_makarov", "ammo_9mm", 24, 8, 0.24f, FireMode.Semi, 1, 0.012f, 1.6f, 60, 1.7f),
+        ["pistol_luger"] = new("pistol_luger", "ammo_9mm", 27, 8, 0.26f, FireMode.Semi, 1, 0.01f, 1.5f, 65, 1.9f),
         // submachine guns
         ["smg_rook"] = new("smg_rook", "ammo_45", 24, 30, 0.133f, FireMode.Auto, 1, 0.028f, 1f, 140, 2.4f),
         ["smg_suomi"] = new("smg_suomi", "ammo_9mm", 21, 50, 0.067f, FireMode.Auto, 1, 0.024f, 0.8f, 160, 2.8f),
         // assault rifles, marksman rifle and light machine gun
-        ["rifle_ranger"] = new("rifle_ranger", "ammo_556", 34, 30, 0.075f, FireMode.Auto, 1, 0.012f, 1.2f, 400, 2.4f),
-        ["rifle_m4dmr"] = new("rifle_m4dmr", "ammo_556", 40, 20, 0.18f, FireMode.Semi, 1, 0.004f, 1.4f, 600, 2.5f),
-        ["rifle_kestrel"] = new("rifle_kestrel", "ammo_762", 40, 30, 0.1f, FireMode.Auto, 1, 0.014f, 1.5f, 400, 2.6f),
-        ["rifle_akm"] = new("rifle_akm", "ammo_762", 40, 30, 0.1f, FireMode.Auto, 1, 0.013f, 1.4f, 400, 2.5f),
-        ["lmg_rpk"] = new("lmg_rpk", "ammo_762", 40, 40, 0.1f, FireMode.Auto, 1, 0.016f, 1.3f, 450, 4.5f),
+        ["rifle_ranger"] = new("rifle_ranger", "ammo_556", 34, 30, 0.075f, FireMode.Auto, 1, 0.012f, 1.2f, 500, 2.4f),
+        ["rifle_m4dmr"] = new("rifle_m4dmr", "ammo_556", 40, 20, 0.18f, FireMode.Semi, 1, 0.004f, 1.4f, 750, 2.5f),
+        ["rifle_kestrel"] = new("rifle_kestrel", "ammo_762", 40, 30, 0.1f, FireMode.Auto, 1, 0.014f, 1.5f, 450, 2.6f),
+        ["rifle_akm"] = new("rifle_akm", "ammo_762", 40, 30, 0.1f, FireMode.Auto, 1, 0.013f, 1.4f, 450, 2.5f),
+        ["lmg_rpk"] = new("lmg_rpk", "ammo_762", 40, 40, 0.1f, FireMode.Auto, 1, 0.016f, 1.3f, 600, 4.5f),
         // bolt-action rifles (one round per bolt cycle)
-        ["rifle_mosin"] = new("rifle_mosin", "ammo_308", 80, 5, 1.3f, FireMode.Semi, 1, 0.003f, 3.5f, 700, 3.4f),
-        ["rifle_mosin_pu"] = new("rifle_mosin_pu", "ammo_308", 80, 5, 1.3f, FireMode.Semi, 1, 0.0015f, 3.5f, 900, 3.4f),
+        ["rifle_mosin"] = new("rifle_mosin", "ammo_308", 80, 5, 1.3f, FireMode.Semi, 1, 0.003f, 3.5f, 850, 3.4f),
+        ["rifle_mosin_pu"] = new("rifle_mosin_pu", "ammo_308", 80, 5, 1.3f, FireMode.Semi, 1, 0.0015f, 3.5f, 1000, 3.4f),
         // shotguns (pump action)
-        ["shotgun_brakk"] = new("shotgun_brakk", "ammo_12g", 14, 6, 0.85f, FireMode.Semi, 8, 0.06f, 4.5f, 45, 3.2f),
-        ["shotgun_tactical"] = new("shotgun_tactical", "ammo_12g", 14, 8, 0.7f, FireMode.Semi, 8, 0.055f, 4.2f, 45, 3.6f),
+        ["shotgun_brakk"] = new("shotgun_brakk", "ammo_12g", 14, 6, 0.85f, FireMode.Semi, 8, 0.06f, 4.5f, 50, 3.2f),
+        ["shotgun_tactical"] = new("shotgun_tactical", "ammo_12g", 14, 8, 0.7f, FireMode.Semi, 8, 0.055f, 4.2f, 55, 3.6f),
         // sniper rifles
-        ["sniper_harrow"] = new("sniper_harrow", "ammo_308", 88, 5, 1.1f, FireMode.Semi, 1, 0.002f, 5f, 800, 3f),
-        ["sniper_longwatch"] = new("sniper_longwatch", "ammo_50", 160, 5, 1.6f, FireMode.Semi, 1, 0.001f, 8f, 1200, 3.6f),
+        ["sniper_harrow"] = new("sniper_harrow", "ammo_308", 88, 5, 1.1f, FireMode.Semi, 1, 0.002f, 5f, 1300, 3f),
+        ["sniper_longwatch"] = new("sniper_longwatch", "ammo_50", 160, 5, 1.6f, FireMode.Semi, 1, 0.001f, 8f, 1800, 3.6f),
         // blades
         ["melee_knife"] = new("melee_knife", "", 32, 0, 0.42f, FireMode.Melee, 1, 0f, 0.6f, 2.3f, 0f),
         ["melee_dagger"] = new("melee_dagger", "", 34, 0, 0.44f, FireMode.Melee, 1, 0f, 0.6f, 2.3f, 0f),
@@ -205,11 +205,11 @@ public static class ItemRules
     /// <summary>Extra room each bag gives, by rarity: pochete (comum) → mochila cargueira (épica).</summary>
     public static readonly Dictionary<string, (float Kg, int Slots)> BagRoom = new()
     {
-        ["bag_waist"] = (6, 4),
-        ["bag_school"] = (12, 8),
-        ["bag_hiking"] = (22, 14),
-        ["mil_backpack"] = (32, 20),
-        ["bag_expedition"] = (45, 28),
+        ["bag_waist"] = (8, 5),
+        ["bag_school"] = (14, 10),
+        ["bag_hiking"] = (26, 18),
+        ["mil_backpack"] = (36, 26),
+        ["bag_expedition"] = (50, 34),
     };
 
     /// <summary>Carry limit with the given bag on the back (or none).</summary>

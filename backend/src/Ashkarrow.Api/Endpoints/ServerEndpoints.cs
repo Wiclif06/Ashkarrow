@@ -9,7 +9,8 @@ namespace Ashkarrow.Api.Endpoints;
 
 public record ValidateTokenRequest(string Token);
 public record ValidateTokenResponse(Guid AccountId, string Username, string Role, bool Banned, string? BanReason);
-public record JoinRequest(Vec3? Spawn, string? Model = null);
+public record JoinRequest(Vec3? Spawn, string? Model = null, string? Name = null);
+public record StorageRequest(Vec3 Position, double MaxWeight, int MaxSlots);
 public record AppearanceRequest(string Model);
 public record DeathRequest(string OperationId, Guid? KillerCharacterId, string Cause);
 public record RespawnRequest(Vec3 Position);
@@ -128,7 +129,7 @@ public static class ServerEndpoints
             return new ValidateTokenResponse(a.Id, a.Username, a.Role, ban is not null, ban?.Reason);
         });
         s.MapPost("/players/{accountId:guid}/join", (Guid accountId, JoinRequest r, CharacterService cs, ClaimsPrincipal u, CancellationToken ct) =>
-            cs.JoinAsync(accountId, ServerName(u), r.Spawn, ct, r.Model));
+            cs.JoinAsync(accountId, ServerName(u), r.Spawn, ct, r.Model, r.Name));
         // The game server (re)started: nobody is connected to it any more. Clears players left marked online by a crash.
         s.MapPost("/players/reset-online", async (GameDb db, CancellationToken ct) =>
             Results.Ok(new { cleared = await db.Accounts.Where(x => x.IsOnline).ExecuteUpdateAsync(x => x.SetProperty(a => a.IsOnline, false), ct) }));
@@ -158,6 +159,18 @@ public static class ServerEndpoints
 
         // Inventory & loot -------------------------------------------------------
         s.MapGet("/containers/{id:guid}", (Guid id, InventoryService inv, CancellationToken ct) => inv.GetContainerAsync(id, ct));
+        // A placed storage chest: an empty container at a spot in the world (the game server keeps where and who may open it).
+        s.MapPost("/containers/storage", async (StorageRequest r, GameDb db, TimeProvider clock, CancellationToken ct) =>
+        {
+            var c = new Container
+            {
+                Kind = ContainerKind.Storage, MaxWeight = Math.Clamp(r.MaxWeight, 10, 500), MaxSlots = Math.Clamp(r.MaxSlots, 5, 100),
+                PosX = r.Position.X, PosY = r.Position.Y, PosZ = r.Position.Z, CreatedAt = clock.GetUtcNow().UtcDateTime,
+            };
+            db.Containers.Add(c);
+            await db.SaveChangesAsync(ct);
+            return new { id = c.Id };
+        });
         s.MapPost("/items/move", (MoveItemRequest r, InventoryService inv, CancellationToken ct) => inv.MoveAsync(r, ct));
         s.MapPost("/items/{id:guid}/drop", (Guid id, DropItemRequest r, InventoryService inv, CancellationToken ct) => inv.DropAsync(id, r, ct));
         s.MapPost("/items/consume", (ConsumeRequest r, InventoryService inv, CancellationToken ct) => inv.ConsumeAsync(r.OperationId, r.ItemId, r.Quantity, r.ActorCharacterId, ct));

@@ -542,17 +542,27 @@ public partial class Humanoid : Node3D
 
             if (Vault > 0.005f)
             {
-                // Speed vault: the torso pitches forward over the planted hands, both knees draw up and swing out to
-                // the right so the legs pass beside the hands, then reach ahead for the landing.
+                // Speed vault (as a free-runner does it over a waist-high wall): the left hand plants on the top, the
+                // body leans onto it and the hips roll towards that side while both knees vTuck up together and swing
+                // over beside the hand, then the legs reach down ahead for the landing and the body straightens.
                 var v = Vault;
-                var swing = Mathf.Sin(Mathf.Clamp(VaultPhase, 0, 1) * Mathf.Pi);
-                Bend(sk, _spine, right, -0.55f * v);
-                Bend(sk, _neck, right, 0.3f * v);   // head up, eyes on the landing
-                var lift = up * legLen * (0.3f + 0.4f * swing) * v;
-                var side = right * legLen * 0.35f * swing * v;
-                var ahead = fwd * legLen * (0.1f + 0.3f * VaultPhase) * v;
+                var ph = Mathf.Clamp(VaultPhase, 0, 1);
+                var vTuck = Mathf.SmoothStep(0, 0.35f, ph) * (1 - Mathf.SmoothStep(0.72f, 1, ph));
+                var over = Mathf.Sin(Mathf.Clamp((ph - 0.1f) / 0.75f, 0, 1) * Mathf.Pi);
+                var land = Mathf.SmoothStep(0.7f, 1, ph);
+                var hp = sk.GetBoneGlobalPose(_hips);
+                hp.Basis = new Basis(new Quaternion(fwd, -0.42f * over * v)) * new Basis(new Quaternion(up, 0.25f * over * v)) * hp.Basis;
+                hp.Origin += right * legLen * 0.12f * over * v;
+                sk.SetBoneGlobalPose(_hips, hp);
+                Bend(sk, _spine, right, -0.5f * v * (1 - 0.6f * land));
+                Bend(sk, _spine, fwd, 0.3f * over * v);       // the shoulders lean onto the planted hand
+                Bend(sk, _neck, right, 0.35f * v);            // head up, eyes on the landing
+                Bend(sk, _neck, fwd, -0.25f * over * v);
+                var lift = up * legLen * (0.12f + 0.6f * vTuck) * v;
+                var side = right * legLen * 0.8f * over * v;
+                var ahead = fwd * legLen * (-0.05f + 0.55f * ph) * v;
                 Leg(sk, _lu, _ll, _lf, lFoot, lFoot.Origin + lift + side + ahead, fwd, legLen);
-                Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin + lift * 0.85f + side * 1.15f + ahead * 0.8f, fwd, legLen);
+                Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin + lift * 0.92f + side * 1.1f + ahead * 0.9f, fwd, legLen);
                 return;
             }
 
@@ -881,12 +891,15 @@ public partial class Humanoid : Node3D
             }
             if (Owner.VaultWeight > 0.01f)
             {
-                // Vaulting: both hands planted on the top of the wall ahead, sliding back under the body as it passes.
+                // Vaulting: both hands go to the top of the wall; the left one stays planted and takes the weight while
+                // the body passes over it, the right one lets go after the push and swings out ahead for balance.
                 var vw = Owner.VaultWeight;
-                var vz = Mathf.Lerp(-0.45f, 0.05f, Owner.VaultPhase);
+                var vph = Owner.VaultPhase;
+                var vz = Mathf.Lerp(-0.45f, 0.05f, vph);
                 var vy = Mathf.Max(0.35f, Mathf.Min(rs.Y, ls.Y) - 0.6f);
-                var rH = new Vector3(rs.X + 0.03f, vy, vz);
-                var lH = new Vector3(ls.X - 0.03f, vy, vz);
+                var free = Mathf.SmoothStep(0.3f, 0.6f, vph);
+                var rH = new Vector3(rs.X + 0.03f, vy, vz).Lerp(rs + new Vector3(0.22f, -0.12f, -0.38f), free);
+                var lH = new Vector3(ls.X + 0.08f, vy, vz);
                 Solve(sk, _ra, _rf, _rh, toSkel * rs.Lerp(rH, vw), toSkel * (rs + new Vector3(0.4f, 0.1f, 0.25f)));
                 Solve(sk, _la, _lf, _lh, toSkel * ls.Lerp(lH, vw), toSkel * (ls + new Vector3(-0.4f, 0.1f, 0.25f)));
                 return;

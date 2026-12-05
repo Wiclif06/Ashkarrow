@@ -6,7 +6,7 @@ namespace Ashkarrow.Core;
 
 /// <summary>
 /// Inventory by compartments, counted in slots (cells), not weight: every piece of clothing and every bag has its own
-/// room (a T-shirt 4, cargo trousers 8, a military backpack 32…), the body has two pockets, and weapons have their own
+/// room (a T-shirt 4, cargo trousers 8, a military backpack 42…), the body has two pockets, and weapons have their own
 /// places — a long gun on the shoulder, a pistol in the holster, a blade on the belt. Each item takes a number of cells
 /// by its size (a bandage 1, a pistol 2, a rifle 8). The same rules run on the server (which decides) and the client.
 /// </summary>
@@ -20,7 +20,7 @@ public static class Cargo
     {
         ["cloth_tshirt"] = 4, ["cloth_flannel"] = 6, ["cloth_hoodie"] = 6, ["cloth_jacket_leather"] = 8, ["cloth_raincoat"] = 8,
         ["cloth_parka"] = 10, ["cloth_jeans"] = 6, ["cloth_cargo"] = 8, ["cloth_boots"] = 2, ["mil_helmet"] = 2, ["mil_vest_l3"] = 10,
-        ["bag_waist"] = 6, ["bag_school"] = 16, ["bag_hiking"] = 24, ["mil_backpack"] = 32, ["bag_expedition"] = 42,
+        ["bag_waist"] = 8, ["bag_school"] = 20, ["bag_hiking"] = 32, ["mil_backpack"] = 42, ["bag_expedition"] = 56,
     };
 
     public static int RoomOf(string def) => Room.GetValueOrDefault(def);

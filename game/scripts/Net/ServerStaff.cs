@@ -70,6 +70,8 @@ public partial class ServerGame
 
     public static bool IsOwner(ServerPlayer p) => p.Role == "Owner";
 
+    readonly Dictionary<int, double> _lastStaffVehicle = new();
+
     public async void OnStaff(int peer, string json)
     {
         if (!_players.TryGetValue(peer, out var me)) return;
@@ -168,6 +170,9 @@ public partial class ServerGame
                     Notice(me, $"Base \"{here.Name}\" excluída.");
                     break;
                 case "vehicle":
+                    // A double click (or a repeated request) must not stack two cars on the same spot.
+                    if (_lastStaffVehicle.TryGetValue(peer, out var lastAt) && _now - lastAt < 1.0) break;
+                    _lastStaffVehicle[peer] = _now;
                     var type = VehicleSpecs.All.ContainsKey(S("type")) ? S("type") : "Sedan";
                     var fwd = -new Basis(Vector3.Up, me.Yaw).Z;
                     var at = me.Pos + fwd * 4.2f;
@@ -175,6 +180,29 @@ public partial class ServerGame
                     await _api.StaffVehicle(me.AccountId, type, new Vec3(at.X, at.Y, at.Z), me.Yaw);
                     SpawnVehicle(type, at, me.Yaw + Mathf.Pi);   // facing the way you look
                     Notice(me, $"{VehicleSpecs.All[type].Name} criado. Chegue perto e aperte F para dirigir.");
+                    break;
+                case "baseprefab":
+                    if (I("owner") <= 0) { Notice(me, "Informe o ID do dono da base."); break; }
+                    PlaceBase(me, S("prefab"), I("owner"));
+                    break;
+                case "baseprefabremove":
+                    RemoveNearestBase(me);
+                    break;
+                case "weather":
+                    _wxForced = S("mode") is { Length: > 0 } wm && wm != "auto" ? wm : null;
+                    _nextClock = 0;
+                    Notice(me, _wxForced is null ? "Clima automático." : $"Clima: {S("label")}.");
+                    break;
+                case "time":
+                    _staffClock = true;
+                    _hour = (float)Math.Clamp(D("hour"), 0, 23.99);
+                    _nextClock = 0;
+                    Notice(me, $"Hora: {(int)_hour:00}:{(int)(_hour % 1 * 60):00}.");
+                    break;
+                case "timefreeze":
+                    _staffClock = true;
+                    _timeFrozen = !_timeFrozen;
+                    Notice(me, _timeFrozen ? "Relógio parado." : "Relógio andando.");
                     break;
                 case "vehicleremove":
                     var nearest = _vehicles.Values.Where(v => v.Driver == 0).OrderBy(v => v.Pos.DistanceTo(me.Pos)).FirstOrDefault();
@@ -205,7 +233,7 @@ public partial class ServerGame
         {
             players = _players.Values.OrderBy(p => p.Name).Select(p => new
             {
-                peer = p.Peer, name = p.Name, role = p.Role, hp = Math.Round(p.Health), alive = p.Alive, god = p.Invincible, ip = PeerIp(p.Peer),
+                peer = p.Peer, id = p.GameId, name = p.Name, role = p.Role, hp = Math.Round(p.Health), alive = p.Alive, god = p.Invincible, ip = PeerIp(p.Peer),
                 dist = Math.Round(p.Pos.DistanceTo(me.Pos)),
             }),
             bans = bans.Select(b => new { name = b.Username, reason = b.Reason, until = b.ExpiresAt?.ToLocalTime().ToString("dd/MM HH:mm") ?? "permanente" }),
@@ -216,6 +244,9 @@ public partial class ServerGame
                 name = b.Name, owner = b.Owner ?? "—", dist = Math.Round(BaseDist(b, me.Pos)), inside = BaseDist(b, me.Pos) <= b.Radius,
             }),
             vehicles = VehicleSpecs.All.Select(v => new { type = v.Key, name = v.Value.Name }),
+            prefabs = Ashkarrow.World.BasePrefabs.All.Values.Select(b => new { id = b.Id, name = b.Name, size = b.Size, w = b.W, d = b.D }),
+            placed = Bases.OrderBy(b => b.Pos.DistanceTo(me.Pos)).Take(30).Select(b => new { id = b.Id, name = Ashkarrow.World.BasePrefabs.All.GetValueOrDefault(b.Prefab)?.Name ?? b.Prefab, owner = b.Owner, ownerName = NameById(b.Owner), dist = Math.Round(b.Pos.DistanceTo(me.Pos)), code = b.CodeHash is not null }),
+            weather = CurrentWeather, hour = Math.Round(_hour, 2), frozen = _timeFrozen, night = IsNight, nightZombies = _nightZombies.Count,
             nearVehicles = _vehicles.Values.Count(v => v.Pos.DistanceTo(me.Pos) < 15),
         };
         _net.RpcId(me.Peer, GameNet.MethodName.StaffData, JsonSerializer.Serialize(data, Json));

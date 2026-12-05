@@ -38,7 +38,7 @@ public class CharacterService(GameDb db, TimeProvider clock, BanService bans, Au
 
     DateTime Now => clock.GetUtcNow().UtcDateTime;
 
-    public async Task<JoinResult> JoinAsync(Guid accountId, string serverName, Vec3? spawn, CancellationToken ct, string? model = null)
+    public async Task<JoinResult> JoinAsync(Guid accountId, string serverName, Vec3? spawn, CancellationToken ct, string? model = null, string? name = null)
     {
         var account = await db.Accounts.FirstOrDefaultAsync(a => a.Id == accountId, ct) ?? throw GameException.NotFound("Account");
         if (await bans.ActiveBanAsync(accountId, ct) is { } ban)
@@ -58,6 +58,9 @@ public class CharacterService(GameDb db, TimeProvider clock, BanService bans, Au
         }
         // The survivor picked in the game menu; unknown ids are ignored (the previous choice is kept).
         if (Appearance.IsValid(model) && Appearance.ModelOf(character) != model) Appearance.SetModel(character, model!);
+        // The name typed in the character creator (first and last name): given to a new character, or to one that
+        // still carries the account's login name. Letters, spaces, apostrophes and hyphens; 3 to 32 characters.
+        if (CleanName(name) is { } clean && (created || character.Name == account.Username)) character.Name = clean;
 
         account.IsOnline = true;
         account.LastSeenAt = Now;
@@ -68,6 +71,14 @@ public class CharacterService(GameDb db, TimeProvider clock, BanService bans, Au
         var pending = await PendingCommandsAsync(accountId, ct);
         var protectedNew = account.CreatedAt.AddHours(settings.NewPlayerProtectionHours) > Now;
         return new JoinResult(CharacterDto.From(character), created, protectedNew, pending);
+    }
+
+    public static string? CleanName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var n = string.Join(' ', name.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        if (n.Length is < 3 or > 32) return null;
+        return n.All(ch => char.IsLetter(ch) || ch is ' ' or '\'' or '-') ? n : null;
     }
 
     Character NewCharacter(Account account, Vec3 spawn)

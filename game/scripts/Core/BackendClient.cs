@@ -91,7 +91,7 @@ public class BackendClient
 
     // Game server ---------------------------------------------------------------
     public Task<ValidateResult> Validate(string token) => Send<ValidateResult>(HttpMethod.Post, "/server/auth/validate", new { token });
-    public Task<JoinResult> Join(Guid accountId, Vec3? spawn, string? model = null) => Send<JoinResult>(HttpMethod.Post, $"/server/players/{accountId}/join", new { spawn, model });
+    public Task<JoinResult> Join(Guid accountId, Vec3? spawn, string? model = null, string? name = null) => Send<JoinResult>(HttpMethod.Post, $"/server/players/{accountId}/join", new { spawn, model, name });
     public Task<bool> Leave(Guid accountId) => Send<bool>(HttpMethod.Post, $"/server/players/{accountId}/leave");
     public Task<ServerSettings> Settings() => Send<ServerSettings>(HttpMethod.Get, "/server/settings");
     public Task<StateSaveResult> SaveState(Guid characterId, object state) => Send<StateSaveResult>(HttpMethod.Put, $"/server/characters/{characterId}/state", state);
@@ -99,6 +99,9 @@ public class BackendClient
         Send<DeathResult>(HttpMethod.Post, $"/server/characters/{characterId}/death", new { operationId = op, killerCharacterId = killer, cause });
     public Task<CharacterDto> Respawn(Guid characterId, Vec3 pos) => Send<CharacterDto>(HttpMethod.Post, $"/server/characters/{characterId}/respawn", new { position = pos });
     public Task<ContainerDto> Container(Guid id) => Send<ContainerDto>(HttpMethod.Get, $"/server/containers/{id}");
+    public record StorageCreated(Guid Id);
+    /// <summary>A new empty storage container (a placed chest) at a spot in the world.</summary>
+    public Task<StorageCreated> CreateStorage(Vec3 pos, double maxWeight, int maxSlots) => Send<StorageCreated>(HttpMethod.Post, "/server/containers/storage", new { position = pos, maxWeight, maxSlots });
     public Task<MoveResult> Move(string op, Guid itemId, Guid to, Guid? actor, int? qty = null) =>
         Send<MoveResult>(HttpMethod.Post, "/server/items/move", new { operationId = op, itemId, toContainerId = to, quantity = qty, actorCharacterId = actor });
     public Task<DropResult> Drop(string op, Guid itemId, Vec3 pos, Guid? actor) =>

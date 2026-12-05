@@ -2287,6 +2287,7 @@ public class WorldGen
 
         // Streets: line k runs along X at z = k·grid (vertical = false) or along Z at x = k·grid (vertical = true).
         // Each end stops at its own block, so the edge of town is ragged instead of a symmetric staircase.
+        var poleRuns = new List<List<(Vector3 P, Vector3 ToStreet)>>();
         for (var k = -n; k <= n; k++)
             foreach (var vertical in new[] { false, true })
             {
@@ -2304,13 +2305,17 @@ public class WorldGen
                 // Concrete utility poles down one side of the street (as in any Brazilian town), the street light on an
                 // arm over the road and the power lines strung from pole to pole.
                 var side = (k & 1) == 0 ? 1f : -1f;
-                Vector3? prevPole = null;
-                for (var s = lo + 6; s <= hi - 6; s += 30)
+                var run = new List<(Vector3 P, Vector3 ToStreet)>();
+                poleRuns.Add(run);
+                for (var s0 = lo + 6; s0 <= hi - 6; s0 += 30)
                 {
+                    // Keep clear of the crossing streets: a pole that would fall in a junction moves back to its corner.
+                    var s = s0;
+                    var off = s - Mathf.Round(s / TownGrid) * TownGrid;
+                    if (Mathf.Abs(off) < Street / 2 + 1.5f) s += (off >= 0 ? 1 : -1) * (Street / 2 + 1.5f) - off;
                     var p = vertical ? new Vector3(c.X + line + side * (Street / 2 + 0.5f), g, c.Z + s) : new Vector3(c.X + s, g, c.Z + line + side * (Street / 2 + 0.5f));
                     var toStreet = vertical ? new Vector3(-side, 0, 0) : new Vector3(0, 0, -side);
-                    Pole(p, toStreet, prevPole);
-                    prevPole = p;
+                    run.Add((p, toStreet));
                 }
             }
 
@@ -2462,6 +2467,12 @@ public class WorldGen
         }
 
         Outskirts(t, rng, cells, g);
+        // The poles go up once every street and dirt lane of the town is laid, so none lands on a crossing street.
+        foreach (var run in poleRuns)
+        {
+            Vector3? prevPole = null;
+            foreach (var (p, toStreet) in run) prevPole = Pole(p, toStreet, prevPole) ? p : null;
+        }
 
         // Road paint: dashed centre lines and zebra crossings at every junction.
         if (_visuals)
@@ -2919,29 +2930,45 @@ public class WorldGen
     Material? _wireMat;
 
     /// <summary>Concrete utility pole with its street light; wires are strung to the previous pole on the same street.</summary>
-    void Pole(Vector3 p, Vector3 toStreet, Vector3? prev)
+    /// <summary>How far the point is from the edge of the nearest road or town street (negative = on the asphalt).</summary>
+    public float PavedClearance(float x, float z)
     {
+        var q = new Vector2(x, z);
+        var best = float.MaxValue;
+        foreach (var (a, b, w) in _roads) best = Mathf.Min(best, SegmentDistance(q, a, b, out _) - w / 2);
+        foreach (var (a, b, w) in _streets) best = Mathf.Min(best, SegmentDistance(q, a, b, out _) - w / 2);
+        return best;
+    }
+
+    bool Pole(Vector3 p, Vector3 toStreet, Vector3? prev)
+    {
+        if (PavedClearance(p.X, p.Z) < 0.3f) return false;
+        PoleSpots.Add(p);   // never on the asphalt (a junction, another road)
         Collider(new CylinderShape3D { Radius = 0.14f, Height = 9.6f }, new Transform3D(Basis.Identity, p + Vector3.Up * 4.8f));
         var basis = new Basis(Vector3.Up, Mathf.Atan2(toStreet.X, toStreet.Z));
         LampPositions.Add(p + Vector3.Up * 7.75f + toStreet * 1.8f);
         var transformer = Mathf.PosMod(Mathf.FloorToInt(p.X * 0.37f + p.Z * 0.61f), 5) == 0;
         Instance(Fixtures.UtilityPole(transformer), new Transform3D(basis, p), 420);
-        if (prev is not { } q || !_visuals) return;
+        if (prev is not { } q || !_visuals) return true;
         var side = basis * Vector3.Right;
         foreach (var (x, y, sag) in new[] { (-0.85f, 9.2f, 0.45f), (0f, 9.2f, 0.5f), (0.85f, 9.2f, 0.45f), (0f, 7.5f, 0.7f), (0f, 7.0f, 0.8f) })
             Wire(q + side * x + Vector3.Up * y + toStreet * (y > 9 ? 0.12f : 0.17f), p + side * x + Vector3.Up * y + toStreet * (y > 9 ? 0.12f : 0.17f), sag, y > 9 ? 0.018f : 0.028f);
+        return true;
     }
 
     /// <summary>Highway power-line pole (no street light): three wires strung to the previous pole.</summary>
-    void RoadPole(Vector3 p, Vector3 toRoad, Vector3? prev)
+    bool RoadPole(Vector3 p, Vector3 toRoad, Vector3? prev)
     {
+        if (PavedClearance(p.X, p.Z) < 0.8f) return false;
+        PoleSpots.Add(p);
         if (_collision) Collider(SharedCylinder(0.15f, 9.6f), new Transform3D(Basis.Identity, p + Vector3.Up * 4.8f));
         var basis = new Basis(Vector3.Up, Mathf.Atan2(toRoad.X, toRoad.Z));
         Instance(Fixtures.UtilityPole(false), new Transform3D(basis, p), 520);
-        if (prev is not { } q || !_visuals) return;
+        if (prev is not { } q || !_visuals) return true;
         var side = basis * Vector3.Right;
         foreach (var x in new[] { -0.85f, 0f, 0.85f })
             Wire(q + side * x + Vector3.Up * 9.2f + toRoad * 0.12f, p + side * x + Vector3.Up * 9.2f + toRoad * 0.12f, 0.7f, 0.02f, 5);
+        return true;
     }
 
     /// <summary>Sagging cable between two points (a catenary approximated by straight pieces).</summary>
@@ -3706,9 +3733,15 @@ public class WorldGen
         for (var gz = -fr + 6; gz <= fr - 6; gz += 3f)
         {
             if (new Vector2(gx, gz).Length() > fr - 6 || Alley(gx, gz) > 0.5f) continue;
-            var p = Ground(fx + gx, fz + gz);
+            // Stand it against the house fronts at the side of the beco, never in the middle of the path.
+            var grad = new Vector2(Alley(gx + 0.25f, gz) - Alley(gx - 0.25f, gz), Alley(gx, gz + 0.25f) - Alley(gx, gz - 0.25f));
+            if (grad.LengthSquared() < 1e-6f) continue;
+            var edge = new Vector2(gx, gz) + grad.Normalized() * 1.25f;
+            if (Alley(edge.X, edge.Y) < 0.9f) continue;   // a junction: no clear edge here
+            var p = Ground(fx + edge.X, fz + edge.Y);
             if (RoadDistance(p.X, p.Z) < 8f || poles.Exists(o => o.DistanceSquaredTo(p) < 17f * 17f)) continue;
             poles.Add(p);
+            PoleSpots.Add(p);
             Collider(new CylinderShape3D { Radius = 0.14f, Height = 9.6f }, new Transform3D(Basis.Identity, p + Vector3.Up * 4.8f));
             var face = new Vector3(Mathf.Sin(gx * 0.7f + gz), 0, Mathf.Cos(gx * 0.7f + gz));
             Instance(Fixtures.UtilityPole(poles.Count % 4 == 0), new Transform3D(new Basis(Vector3.Up, Mathf.Atan2(face.X, face.Z)), p), 300);
@@ -3929,10 +3962,27 @@ public class WorldGen
     const string PH = "res://assets/ph/models/";
     static string P(string id) => $"{PH}{id}/{id}.gltf";
 
+    /// <summary>Ground props placed so far (centre and footprint half size), for the floating-prop audit.</summary>
+    public readonly List<(Vector3 Pos, Vector2 Half, float Yaw)> GroundProps = [];
+    /// <summary>Every utility pole, for the audit (none may stand on a road).</summary>
+    public readonly List<Vector3> PoleSpots = [];
+
     void Prop(Mesh? mesh, float x, float z, float yaw, Vector3? collider = null, float range = 220, float scale = 1, float lift = 0)
     {
-        var p = Ground(x, z) + Vector3.Up * lift;
         var basis = new Basis(Vector3.Up, yaw);
+        // Sit it on the lowest point under its footprint, so on a slope no corner hangs in the air (the high side
+        // sinks a little into the ground instead).
+        var half = mesh is not null ? new Vector2(Mathf.Max(Mathf.Abs(mesh.GetAabb().Position.X), Mathf.Abs(mesh.GetAabb().End.X)), Mathf.Max(Mathf.Abs(mesh.GetAabb().Position.Z), Mathf.Abs(mesh.GetAabb().End.Z))) * scale
+            : collider is { } cc ? new Vector2(cc.X, cc.Z) * scale / 2 : Vector2.Zero;
+        var y = Height(x, z);
+        foreach (var (sx, sz) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+        {
+            var corner = basis * new Vector3(sx * half.X * 0.9f, 0, sz * half.Y * 0.9f);
+            y = Mathf.Min(y, Height(x + corner.X, z + corner.Z));
+        }
+        y = Mathf.Max(y, Height(x, z) - 0.5f);
+        var p = new Vector3(x, y, z) + Vector3.Up * lift;
+        if (lift == 0) GroundProps.Add((p, half, yaw));
         if (collider is { } c) Collider(new BoxShape3D { Size = c * scale }, new Transform3D(basis, p + Vector3.Up * c.Y * scale / 2));
         if (mesh is not null) Instance(mesh, new Transform3D(basis.Scaled(Vector3.One * scale), p), range);
     }
@@ -3986,8 +4036,7 @@ public class WorldGen
                 var q = a + dir * s + normal * 7.5f;
                 if (NearSite(q.X, q.Y, 25) || Height(q.X, q.Y) < WaterLevel + 0.4f) { prevPole = null; continue; }
                 var p3 = Ground(q.X, q.Y);
-                RoadPole(p3, new Vector3(-normal.X, 0, -normal.Y), prevPole);
-                prevPole = p3;
+                prevPole = RoadPole(p3, new Vector3(-normal.X, 0, -normal.Y), prevPole) ? p3 : null;
             }
             for (var s = 120f; s < len - 120; s += rng.RandfRange(170, 340))
             {
@@ -4245,8 +4294,18 @@ public class WorldGen
                 if (ForestDensity(x, z) < minDensity || NearSite(x, z, 2) || !GroundFree(x, z)) continue;
                 var s = rng.RandfRange(scaleMin, scaleMax);
                 var y = Height(x, z);
-                var t = new Transform3D(new Basis(Vector3.Up, rng.RandfRange(0, Mathf.Tau)).Scaled(Vector3.One * s), new Vector3(x, y - 0.05f, z));
+                var rot = new Basis(Vector3.Up, rng.RandfRange(0, Mathf.Tau));
                 var pick = rng.RandiRange(0, meshes.Count - 1);
+                // Logs, rocks and stumps rest on the lowest point under them, so on a slope no end hangs in the air.
+                var box = meshes[pick].GetAabb();
+                var centre = y;
+                foreach (var (ax, az) in new[] { (box.Position.X, box.Position.Z), (box.End.X, box.Position.Z), (box.Position.X, box.End.Z), (box.End.X, box.End.Z) })
+                {
+                    var o = rot * new Vector3(ax * s * 0.85f, 0, az * s * 0.85f);
+                    y = Mathf.Min(y, Height(x + o.X, z + o.Z));
+                }
+                y = Mathf.Max(y, centre - 0.6f);
+                var t = new Transform3D(rot.Scaled(Vector3.One * s), new Vector3(x, y - 0.05f, z));
                 if (farMeshes is not null && nearRange > 0)
                 {
                     Instance(meshes[pick], t, nearRange, shadows, chunkSize: Chunk);

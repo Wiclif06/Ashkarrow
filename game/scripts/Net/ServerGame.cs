@@ -13,6 +13,8 @@ namespace Ashkarrow.Net;
 public class ServerPlayer
 {
     public bool Aim;
+    /// <summary>On fire until this server time (see ServerGame.TickFire).</summary>
+    public double BurnUntil;
     public int Peer;
     public Guid AccountId, CharacterId, Inventory;
     public string Name = "", Model = Survivors.Default;
@@ -36,6 +38,8 @@ public class ServerPlayer
     /// <summary>Id of the vehicle this player is driving (0 = on foot).</summary>
     public int Vehicle;
     public bool IsAdmin => Role is "Owner" or "Admin";
+    /// <summary>The short player ID of this server (Owner = 1), see ServerIds.</summary>
+    public int GameId;
     public List<ItemDto> Items = [];
     public double InvWeight, InvMaxWeight = ItemRules.BaseCarryKg;
     public int InvMaxSlots = ItemRules.BaseCarrySlots;
@@ -112,6 +116,7 @@ public partial class ServerGame : Node3D
     string _wx = "Clear";
     double _wxUntil;
     string? _wxForced;
+    bool _staffClock, _timeFrozen;
 
     /// <summary>What the sky is doing right now: the admin's fixed mode, or the current spell of the dynamic cycle.</summary>
     public string CurrentWeather => _wxForced ?? (_settings.Weather is "Dynamic" or "" ? _wx : _settings.Weather);
@@ -171,7 +176,7 @@ public partial class ServerGame : Node3D
 
     // ------------------------------------------------------------------ sessions
 
-    public async void OnHello(int peer, string token, string model)
+    public async void OnHello(int peer, string token, string model, string name = "")
     {
         if (_players.ContainsKey(peer)) return;
         if (IpBanned(peer)) { Reject(peer, "Este endereço está banido do servidor."); return; }
@@ -183,12 +188,12 @@ public partial class ServerGame : Node3D
             if (who.Banned) { Reject(peer, "Conta banida: " + who.BanReason); return; }
             if (_players.Values.Any(p => p.AccountId == who.AccountId)) { Reject(peer, "Esta conta já está conectada."); return; }
             var spawn = _world.PlayerSpawns[_rng.RandiRange(0, _world.PlayerSpawns.Count - 1)];
-            var join = await _api.Join(who.AccountId, new Vec3(spawn.X, spawn.Y, spawn.Z), Survivors.IsValid(model) ? model : null);
+            var join = await _api.Join(who.AccountId, new Vec3(spawn.X, spawn.Y, spawn.Z), Survivors.IsValid(model) ? model : null, name == "" ? null : name);
             if (!_net.Multiplayer.GetPeers().Contains(peer) && peer != _net.Multiplayer.GetUniqueId()) return; // left meanwhile
             var c = join.Character;
             var p = new ServerPlayer
             {
-                Peer = peer, AccountId = who.AccountId, CharacterId = c.Id, Inventory = c.InventoryContainerId, Name = who.Username, Role = who.Role,
+                Peer = peer, AccountId = who.AccountId, CharacterId = c.Id, Inventory = c.InventoryContainerId, Name = string.IsNullOrWhiteSpace(c.Name) ? who.Username : c.Name, Role = who.Role,
                 Model = Survivors.Normalize(c.Model),
                 Pos = new Vector3((float)c.Position.X, (float)c.Position.Y, (float)c.Position.Z), Yaw = (float)c.Yaw,
                 Health = c.Health, Hunger = c.Hunger, Thirst = c.Thirst, Energy = c.Energy, Stamina = c.Stamina, Temp = c.BodyTemperature,
@@ -204,6 +209,7 @@ public partial class ServerGame : Node3D
             AddChild(p.Hitbox);
             p.Hitbox.GlobalPosition = p.Pos;
             _players[peer] = p;
+            p.GameId = AssignId(p);
             await RefreshInventory(p);
             AutoDress(p);
             // Resume on a fresh frame: on the host the client handles the welcome synchronously (thousands of ground items),
@@ -225,6 +231,7 @@ public partial class ServerGame : Node3D
             _net.Rpc(GameNet.MethodName.PlayerInfo, peer, p.Name, p.Model);
             SendVehiclesTo(peer);
             SendExplosivesTo(peer);
+            SendStructuresTo(peer);
             SendPrivate(p);
             SendInventory(p);
             if (!p.Alive) _net.RpcId(peer, GameNet.MethodName.Died, "Você estava morto ao entrar.");
@@ -828,6 +835,7 @@ public partial class ServerGame : Node3D
         if (item is null) return;
         if (ItemRules.Attachments.ContainsKey(item.DefinitionId)) { await Accessory(peer, itemIdText, attach: true); return; }
         if (item.DefinitionId == "veh_repairkit") { await RepairVehicle(p, item); return; }
+        if (item.DefinitionId == "base_chest") { await PlaceChest(p, item); return; }
         if (ItemRules.Weapons.ContainsKey(item.DefinitionId)) { OnEquip(peer, itemIdText); return; }
         if (ItemRules.Clothing.TryGetValue(item.DefinitionId, out var cloth)) { ToggleWear(p, item, cloth); return; }
         if (!ItemRules.Consumables.TryGetValue(item.DefinitionId, out var fx)) { Notice(p, "Este item não pode ser usado assim."); return; }
@@ -981,7 +989,7 @@ public partial class ServerGame : Node3D
         title = "";
         if (_loot.TryGetValue(containerId, out var l) && l.Pos.DistanceTo(p.Pos) < 3.2f) { title = "Esconderijo"; return true; }
         if (_corpses.TryGetValue(containerId, out var c) && c.Pos.DistanceTo(p.Pos) < 3.2f) { title = $"Corpo de {c.Name}"; return true; }
-        return false;
+        return CanReachChest(p, containerId, out title);
     }
 
     public async void OnOpenContainer(int peer, string containerText)
@@ -1418,6 +1426,13 @@ public partial class ServerGame : Node3D
         if (parts.Length == 0) return slash;
         var cmd = parts[0].ToLowerInvariant();
         var arg = parts.Length > 1 ? parts[1] : "";
+        if (slash && TryPlayerCommand(p, cmd, arg)) return true;
+        if (slash && cmd is "ids" or "kick" or "expulsar" or "ban" or "banir" or "unban" or "desbanir" or "ir" or "goto" or "puxar" or "bring" or "darbase")
+        {
+            if (!p.IsAdmin) Notice(p, "Você não tem permissão para usar comandos de administrador.");
+            else _ = TryIdCommand(p, cmd, arg);
+            return true;
+        }
         var known = cmd is "aviso" or "anuncio" or "anúncio" or "a" or "nc" or "noclip" or "tp" or "clima" or "tempo" or "ajuda" or "help" or "comandos";
         if (!known) { if (slash) Notice(p, "Comando desconhecido. Digite /ajuda."); return slash; }
         if (!p.IsAdmin)
@@ -1429,7 +1444,7 @@ public partial class ServerGame : Node3D
         switch (cmd)
         {
             case "ajuda" or "help" or "comandos":
-                Notice(p, "Admin: /aviso texto · /nc (voar invisível) · /tp (vai até o marcador do mapa) · /tp x z · /tp jogador · /clima limpo|chuva|tempestade|neblina|auto");
+                Notice(p, "Admin: /aviso texto · /nc · /tp · /tp x z · /clima limpo|chuva|tempestade|neblina|auto · /ids · /kick ID · /ban ID [horas] [motivo] · /unban ID · /ir ID · /puxar ID · /darbase ID tipo · Todos: /id · /base · /base senha 1234");
                 break;
             case "aviso" or "anuncio" or "anúncio" or "a":
                 if (arg == "") { Notice(p, "Use: /aviso mensagem"); break; }
@@ -1552,12 +1567,16 @@ public partial class ServerGame : Node3D
             StepWeather();
             _net.Rpc(GameNet.MethodName.Clock, _hour, CurrentWeather);
         }
-        if (_settings.FixedWorldHour is { } fixedHour) _hour = (float)fixedHour;
-        else _hour = (_hour + (float)(delta * _settings.WorldTimeScale / 3600.0)) % 24f;
+        // The staff panel's clock wins over the configured fixed hour; it can also be stopped.
+        if (!_staffClock && _settings.FixedWorldHour is { } fixedHour) _hour = (float)fixedHour;
+        else if (!_timeFrozen) _hour = (_hour + (float)(delta * Math.Max(_settings.WorldTimeScale, _staffClock ? 1 : 0) / 3600.0)) % 24f;
         if (_now >= _nextLootPoll) { _nextLootPoll = _now + 20; _ = RefreshLoot(broadcast: true); }
         if (_now >= _nextCommands) { _nextCommands = _now + 4; _ = ProcessAdminCommands(); }
         if (_now >= _nextSettings) { _nextSettings = _now + 60; _ = RefreshSettings(); }
         if (_now >= _nextZombieRespawn) { _nextZombieRespawn = _now + 15; RecycleZombies(); TickExplosives(); }
+        if (_now >= _nextNight) { _nextNight = _now + 6; TickNight(); }
+        if (_now >= _nextFire) { _nextFire = _now + 0.25; TickFire(0.25f); }
+        if (_vehicles.Count > 0) TickRunOver((float)delta);
 
         foreach (var p in _players.Values.Where(p => p.Alive && _now >= p.NextSave).ToList())
         {
@@ -1584,7 +1603,7 @@ public partial class ServerGame : Node3D
             p.Hunger = Math.Max(0, p.Hunger - 1.1 * m * (p.Sprint ? 1.8 : 1));
             p.Thirst = Math.Max(0, p.Thirst - 1.6 * m * (p.Sprint ? 2.0 : 1));
             p.Energy = Math.Max(0, p.Energy - 0.4 * m * (p.Sprint ? 2.5 : 1));
-            p.Stamina = p.Sprint ? Math.Max(0, p.Stamina - 1.8 * seconds) : Math.Min(100, p.Stamina + (p.Energy > 10 ? 7 : 2) * seconds);
+            p.Stamina = p.Sprint ? Math.Max(0, p.Stamina - 3.6 * seconds) : Math.Min(100, p.Stamina + (p.Energy > 10 ? 7 : 2) * seconds);
             // Unclothed: comfortable by day, cold at night and in the rain. Clothing (warmth) compensates.
             var rain = Atmosphere.RainAt(CurrentWeather, _hour);
             var targetTemp = (night ? 35.3 : 36.5) - (p.RainProof ? 0.15 : 0.6) * rain + p.Warmth;
@@ -1711,7 +1730,7 @@ public partial class ServerGame : Node3D
             ids[i] = p.Peer;
             data[i * 6] = p.Pos.X; data[i * 6 + 1] = p.Pos.Y; data[i * 6 + 2] = p.Pos.Z;
             data[i * 6 + 3] = p.Yaw; data[i * 6 + 4] = p.Pitch;
-            data[i * 6 + 5] = (p.Alive ? 1 : 0) | (p.Sprint ? 2 : 0) | (p.Crouch ? 4 : 0) | (p.Aim ? 8 : 0) | (p.Prone ? 16 : 0) | (p.Airborne ? 32 : 0) | (p.Vault ? 64 : 0) | (p.LegFracture || p.Alive && p.Health < 25 ? 128 : 0);
+            data[i * 6 + 5] = (p.Alive ? 1 : 0) | (p.Sprint ? 2 : 0) | (p.Crouch ? 4 : 0) | (p.Aim ? 8 : 0) | (p.Prone ? 16 : 0) | (p.Airborne ? 32 : 0) | (p.Vault ? 64 : 0) | (p.LegFracture || p.Alive && p.Health < 25 ? 128 : 0) | (p.Alive && p.BurnUntil > _now ? 256 : 0);
         }
         _net.Rpc(GameNet.MethodName.Players, ids, data);
         foreach (var p in _players.Values)
@@ -1818,7 +1837,7 @@ public partial class ServerGame : Node3D
         {
             _zombies.Remove(z.Id);
             z.QueueFree();
-            SpawnZombie(far: true);
+            if (!_nightZombies.Remove(z.Id)) SpawnZombie(far: true);   // the night horde is not replaced
         }
     }
 

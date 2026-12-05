@@ -11,7 +11,9 @@ namespace Ashkarrow.UI;
 /// Staff — online players as cards (role, health, distance, IP) with kick, ban (time or permanent), IP ban, warn,
 /// kill, god, heal, go to / bring, plus the ban lists with unban and a server restart;
 /// Itens — every item of the server as a picture card with a rarity frame, filtered by category or search: click to take;
-/// Bases — claim a base where you stand or delete the one you are in; Veículos — vehicle cards, spawn one in front of you.
+/// Bases — give one of the 3 small / 2 medium buildings to a player ID (placed in front of you), remove the nearest;
+/// Mundo — weather (sun, rain, storm, fog, automatic) and the clock (dawn, noon, dusk, night, stop/run);
+/// Veículos — vehicle cards, spawn one in front of you.
 /// Every button is a request: the server and the backend check the Owner role again and answer with fresh data.
 /// </summary>
 public partial class StaffPanelUi : Control
@@ -23,9 +25,9 @@ public partial class StaffPanelUi : Control
 
     TabContainer _tabs = null!;
     VBoxContainer _players = null!, _bans = null!;
-    HFlowContainer _items = null!, _bases = null!, _vehicles = null!, _cats = null!;
-    LineEdit _reason = null!, _hours = null!, _search = null!, _qty = null!, _baseName = null!;
-    Label _status = null!, _vehNear = null!;
+    HFlowContainer _items = null!, _bases = null!, _vehicles = null!, _cats = null!, _prefabs = null!;
+    LineEdit _reason = null!, _hours = null!, _search = null!, _qty = null!, _baseName = null!, _baseOwner = null!;
+    Label _status = null!, _vehNear = null!, _worldNow = null!;
     HBoxContainer _stats = null!;
     JsonElement? _data;
     string _cat = "";
@@ -131,17 +133,44 @@ public partial class StaffPanelUi : Control
         items.AddChild(Ui.Label("Clique num item para pegar a quantidade escolhida.", 12, Ui.Muted));
         _items = Grid(items);
 
-        // Bases tab.
+        // Bases tab: the five buildings, given to a player ID.
         var bases = Tab("Bases");
         var bb = new HBoxContainer();
         bb.AddThemeConstantOverride("separation", 8);
-        _baseName = new LineEdit { PlaceholderText = "Nome da base…", CustomMinimumSize = new Vector2(260, 0) };
-        bb.AddChild(_baseName);
-        bb.AddChild(Tinted(Ui.Button("＋  Pegar base aqui", () => Act("baseclaim", ("name", _baseName.Text)), 190), Ui.Olive));
-        bb.AddChild(Tinted(Ui.Button("✕  Excluir a base onde estou", () => Act("basedelete"), 250), Ui.Danger));
+        bb.AddChild(Ui.Label("ID do dono", 13, Ui.Muted));
+        _baseOwner = new LineEdit { PlaceholderText = "ex.: 7", CustomMinimumSize = new Vector2(90, 0), Alignment = HorizontalAlignment.Center };
+        bb.AddChild(_baseOwner);
+        bb.AddChild(Ui.Label("A base aparece na sua frente, com a porta virada para você. O dono define a senha com /base senha 1234.", 12, Ui.Muted));
+        bb.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        bb.AddChild(Tinted(Ui.Button("✕  Remover a base mais próxima", () => Act("baseprefabremove"), 260), Ui.Danger));
         bases.AddChild(bb);
-        bases.AddChild(Section("BASES MAIS PRÓXIMAS"));
+        bases.AddChild(Section("MODELOS — 3 PEQUENAS · 2 MÉDIAS"));
+        _prefabs = new HFlowContainer();
+        _prefabs.AddThemeConstantOverride("h_separation", 10);
+        _prefabs.AddThemeConstantOverride("v_separation", 10);
+        bases.AddChild(_prefabs);
+        bases.AddChild(Section("BASES NO MAPA (MAIS PRÓXIMAS)"));
         _bases = Grid(bases);
+        _baseName = new LineEdit();   // kept for the old "claim here" action used by tests
+
+        // World tab: weather and clock.
+        var world = Tab("Mundo");
+        _worldNow = Ui.Label("", 15, Ui.Text);
+        world.AddChild(_worldNow);
+        world.AddChild(Section("CLIMA"));
+        var wx = new HFlowContainer();
+        wx.AddThemeConstantOverride("h_separation", 10);
+        foreach (var (label, mode, c) in new[] { ("☀  Sol", "Clear", Ui.Accent), ("🌧  Chuva", "Rain", Ui.RarityColor("Rare")), ("⛈  Tempestade", "Storm", Ui.RarityColor("Epic")), ("🌫  Neblina", "Fog", Ui.Muted), ("⟳  Automático", "auto", Ui.Olive) })
+            wx.AddChild(Tinted(Ui.Button(label, () => Act("weather", ("mode", mode), ("label", label[3..])), 170), c));
+        world.AddChild(wx);
+        world.AddChild(Section("HORA DO DIA"));
+        var tm = new HFlowContainer();
+        tm.AddThemeConstantOverride("h_separation", 10);
+        foreach (var (label, hour) in new[] { ("🌅  Amanhecer 06:00", 6.0), ("☀  Meio-dia 12:00", 12.0), ("🌇  Entardecer 18:00", 18.0), ("🌙  Noite 22:00", 22.0), ("🌑  Madrugada 02:00", 2.0) })
+            tm.AddChild(Tinted(Ui.Button(label, () => Act("time", ("hour", hour)), 200), hour is >= 6 and < 19 ? Ui.Accent : Ui.RarityColor("Rare")));
+        tm.AddChild(Tinted(Ui.Button("⏸  Parar / andar o relógio", () => Act("timefreeze"), 230), Ui.Olive));
+        world.AddChild(tm);
+        world.AddChild(Ui.Label("À noite (19:30 às 05:30) saem mais zumbis perto dos jogadores, com mais corredores entre eles.", 12, Ui.Muted));
 
         // Vehicles tab.
         var veh = Tab("Veículos");
@@ -274,7 +303,7 @@ public partial class StaffPanelUi : Control
         Clear(_stats);
         _stats.AddChild(Stat("online", players.Count.ToString(), Ui.Olive.Lightened(0.3f)));
         _stats.AddChild(Stat("itens", d.GetProperty("items").GetArrayLength().ToString(), Ui.Text));
-        _stats.AddChild(Stat("bases", d.GetProperty("bases").GetArrayLength().ToString(), Ui.Accent));
+        _stats.AddChild(Stat("bases", (d.TryGetProperty("placed", out var pl) ? pl.GetArrayLength() : 0).ToString(), Ui.Accent));
         _stats.AddChild(Stat("banidos", banCount.ToString(), Ui.Danger.Lightened(0.2f)));
 
         Clear(_players);
@@ -295,20 +324,42 @@ public partial class StaffPanelUi : Control
         FillCategories();
         FillItems();
 
+        Clear(_prefabs);
+        if (d.TryGetProperty("prefabs", out var prefabs))
+            foreach (var pf in prefabs.EnumerateArray())
+            {
+                var id = pf.GetProperty("id").GetString()!;
+                var card = new PanelContainer { CustomMinimumSize = new Vector2(220, 0) };
+                card.AddThemeStyleboxOverride("panel", Card(new Color(0.075f, 0.08f, 0.07f), Ui.Line, 1, 10, 12));
+                var col = new VBoxContainer();
+                col.AddThemeConstantOverride("separation", 4);
+                col.AddChild(Tag(pf.GetProperty("size").GetString()!.ToUpperInvariant(), pf.GetProperty("size").GetString() == "Pequena" ? Ui.Olive.Lightened(0.2f) : Ui.Accent));
+                col.AddChild(Ui.Label(pf.GetProperty("name").GetString()!, 16, Ui.Text));
+                col.AddChild(Ui.Label($"{pf.GetProperty("w").GetDouble():0.#} × {pf.GetProperty("d").GetDouble():0.#} m  ·  porta com senha", 12, Ui.Muted));
+                col.AddChild(Tinted(Ui.Button("Dar para o ID", () => Act("baseprefab", ("prefab", id), ("owner", int.TryParse(_baseOwner.Text.Trim().TrimStart('#'), out var o) ? o : 0))), Ui.Olive));
+                card.AddChild(col);
+                _prefabs.AddChild(card);
+            }
         Clear(_bases);
-        foreach (var b in d.GetProperty("bases").EnumerateArray())
+        if (d.TryGetProperty("placed", out var placed))
+            foreach (var b in placed.EnumerateArray())
+            {
+                var card = new PanelContainer { CustomMinimumSize = new Vector2(250, 0) };
+                card.AddThemeStyleboxOverride("panel", Card(new Color(0.075f, 0.08f, 0.07f), Ui.Line, 1, 8, 12));
+                var v = new VBoxContainer();
+                v.AddChild(Ui.Label($"⌂ #{b.GetProperty("id").GetInt32()}  {b.GetProperty("name").GetString()}", 16, Ui.Text));
+                v.AddChild(Ui.Label($"dono: {b.GetProperty("ownerName").GetString()} (ID {b.GetProperty("owner").GetInt32()})", 13, Ui.Muted));
+                v.AddChild(Ui.Label($"{b.GetProperty("dist").GetDouble():0} m  ·  senha {(b.GetProperty("code").GetBoolean() ? "definida" : "não definida")}", 13, Ui.Muted));
+                card.AddChild(v);
+                _bases.AddChild(card);
+            }
+        if (_bases.GetChildCount() == 0) _bases.AddChild(Ui.Label("Nenhuma base dada ainda.", 14, Ui.Muted));
+        if (d.TryGetProperty("weather", out var wxNow))
         {
-            var inside = b.GetProperty("inside").GetBoolean();
-            var card = new PanelContainer { CustomMinimumSize = new Vector2(250, 0) };
-            card.AddThemeStyleboxOverride("panel", Card(new Color(0.075f, 0.08f, 0.07f), inside ? Ui.Accent : Ui.Line, inside ? 2 : 1, 8, 12));
-            var v = new VBoxContainer();
-            v.AddChild(Ui.Label((inside ? "► " : "⌂ ") + b.GetProperty("name").GetString(), 16, inside ? Ui.Accent : Ui.Text));
-            v.AddChild(Ui.Label($"dono: {b.GetProperty("owner").GetString()}", 13, Ui.Muted));
-            v.AddChild(Ui.Label(inside ? "você está dentro" : $"{b.GetProperty("dist").GetDouble():0} m de distância", 13, inside ? Ui.Olive.Lightened(0.3f) : Ui.Muted));
-            card.AddChild(v);
-            _bases.AddChild(card);
+            var hour = d.GetProperty("hour").GetDouble();
+            var wxName = wxNow.GetString() switch { "Clear" => "Sol", "Rain" => "Chuva", "Storm" => "Tempestade", "Fog" => "Neblina", var x => x };
+            _worldNow.Text = $"Agora: {(int)hour:00}:{(int)(hour % 1 * 60):00}{(d.GetProperty("frozen").GetBoolean() ? " (parado)" : "")}  ·  {wxName}  ·  {(d.GetProperty("night").GetBoolean() ? $"noite — {d.GetProperty("nightZombies").GetInt32()} zumbis extras" : "dia")}";
         }
-        if (_bases.GetChildCount() == 0) _bases.AddChild(Ui.Label("Nenhuma base no servidor.", 14, Ui.Muted));
 
         Clear(_vehicles);
         foreach (var v in d.GetProperty("vehicles").EnumerateArray())
@@ -355,6 +406,7 @@ public partial class StaffPanelUi : Control
         var line1 = new HBoxContainer();
         line1.AddThemeConstantOverride("separation", 8);
         line1.AddChild(Ui.Label(name, 17, Ui.Text));
+        if (p.TryGetProperty("id", out var gid)) line1.AddChild(Tag($"ID {gid.GetInt32()}", Ui.Text));
         line1.AddChild(Tag(role, roleColor));
         if (god) line1.AddChild(Tag("GOD", Ui.RarityColor("Legendary")));
         if (!alive) line1.AddChild(Tag("MORTO", Ui.Danger));

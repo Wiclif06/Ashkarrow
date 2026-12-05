@@ -53,6 +53,35 @@ public static class Explosion
         ProximityFadeEnabled = true, ProximityFadeDistance = 1.2f,
     };
 
+    static NoiseTexture2D? _noise;
+    /// <summary>Tileable fractal noise the fire and smoke shaders scroll through.</summary>
+    static NoiseTexture2D Noise => _noise ??= new NoiseTexture2D
+    {
+        Width = 256, Height = 256, Seamless = true, GenerateMipmaps = true,
+        Noise = new FastNoiseLite { NoiseType = FastNoiseLite.NoiseTypeEnum.Perlin, Frequency = 0.012f, FractalType = FastNoiseLite.FractalTypeEnum.Fbm, FractalOctaves = 5, FractalGain = 0.55f, Seed = 11 },
+    };
+    static Shader? _fireShader, _smokeShader;
+
+    /// <summary>Additive flame material (shaders/fx_fire.gdshader).</summary>
+    public static ShaderMaterial FireMat(float intensity = 2.2f, float rise = 0.6f)
+    {
+        var m = new ShaderMaterial { Shader = _fireShader ??= GD.Load<Shader>("res://shaders/fx_fire.gdshader") };
+        m.SetShaderParameter("noise_tex", Noise);
+        m.SetShaderParameter("intensity", intensity);
+        m.SetShaderParameter("rise", rise);
+        return m;
+    }
+
+    /// <summary>Lit, eroding smoke/dust material (shaders/fx_smoke.gdshader).</summary>
+    public static ShaderMaterial SmokeMat(float erosion = 0.55f, float soft = 1.2f)
+    {
+        var m = new ShaderMaterial { Shader = _smokeShader ??= GD.Load<Shader>("res://shaders/fx_smoke.gdshader") };
+        m.SetShaderParameter("noise_tex", Noise);
+        m.SetShaderParameter("erosion", erosion);
+        m.SetShaderParameter("soft_distance", soft);
+        return m;
+    }
+
     static Gradient Ramp(params (float At, Color C)[] stops)
     {
         var g = new Gradient();
@@ -71,6 +100,7 @@ public static class Explosion
             DampingMin = damping, DampingMax = damping * 1.5f, ColorRamp = color,
             ScaleAmountMin = 0.6f, ScaleAmountMax = 1.4f, AngleMin = 0, AngleMax = 360,
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Sphere, EmissionSphereRadius = size * 0.25f,
+            AnimOffsetMin = 0, AnimOffsetMax = 1,   // per-particle seed for the shaders
         };
         p.ScaleAmountCurve = new Curve();
         p.ScaleAmountCurve.AddPoint(new Vector2(0, 0.35f));
@@ -93,23 +123,31 @@ public static class Explosion
         tw.TweenProperty(flash, "light_energy", 6f * size, 0.12);
         tw.TweenProperty(flash, "light_energy", 0f, 1.4);
 
-        // Fireball: hot white-yellow core rolling out to orange, then to sooty black smoke.
-        var fire = Burst((int)(34 * size), 1.1f, 2.0f * size, Puff(true), Ramp((0, new Color(1f, 0.9f, 0.7f, 0.75f)), (0.12f, new Color(1f, 0.55f, 0.15f, 0.55f)),
-            (0.45f, new Color(0.65f, 0.16f, 0.03f, 0.3f)), (1f, new Color(0.1f, 0.03f, 0.01f, 0))), 3.5f * size, 9f * size, new Vector3(0, 3.5f, 0), 180, 4.5f);
+        // Initial flash: a white-hot ball for a tenth of a second.
+        var flashFx = Burst(3, 0.22f, 4.5f * size, FireMat(4f, 0f), Ramp((0, new Color(1, 1, 1, 1)), (1, new Color(1, 1, 1, 0))), 0, 0.5f, Vector3.Zero, 180, 0);
+        flashFx.Position = Vector3.Up * 0.9f;
+        root.AddChild(flashFx);
+        // Fireball: rolling flames that cool and shrink into the smoke.
+        var fire = Burst((int)(30 * size), 1.35f, 2.4f * size, FireMat(2.6f, 0.9f), Ramp((0, new Color(1, 1, 1, 0.2f)), (0.06f, new Color(1, 1, 1, 1)), (0.7f, new Color(1, 0.85f, 0.7f, 0.7f)), (1f, new Color(1, 0.7f, 0.5f, 0))),
+            2.5f * size, 8.5f * size, new Vector3(0, 4f, 0), 180, 4.5f);
         fire.Position = Vector3.Up * 0.8f;
         root.AddChild(fire);
-        // Black smoke column rising out of the fireball.
-        var smoke = Burst((int)(44 * size), 7f, 3.0f * size, Puff(false), Ramp((0, new Color(0.2f, 0.17f, 0.15f, 0)), (0.12f, new Color(0.13f, 0.12f, 0.11f, 0.7f)),
-            (0.6f, new Color(0.24f, 0.24f, 0.24f, 0.42f)), (1f, new Color(0.4f, 0.4f, 0.4f, 0))), 1.5f * size, 4.5f * size, new Vector3(0.6f, 2.2f, 0.2f), 50, 0.8f);
-        smoke.Explosiveness = 0.55f;
-        smoke.Position = Vector3.Up * 1.4f;
+        // Tongues of flame thrown upwards.
+        var tongues = Burst((int)(10 * size), 0.9f, 1.3f * size, FireMat(3f, 1.4f), Ramp((0, new Color(1, 1, 1, 1)), (1f, new Color(1, 1, 1, 0))), 7f * size, 13f * size, new Vector3(0, -2f, 0), 40, 2f);
+        tongues.Position = Vector3.Up * 1f;
+        root.AddChild(tongues);
+        // Thick black smoke boiling out of the fireball and rising, slowly turning grey.
+        var smoke = Burst((int)(46 * size), 9f, 3.6f * size, SmokeMat(0.6f, 1.5f), Ramp((0, new Color(0.08f, 0.07f, 0.065f, 0)), (0.07f, new Color(0.09f, 0.08f, 0.075f, 0.95f)),
+            (0.5f, new Color(0.2f, 0.19f, 0.18f, 0.8f)), (1f, new Color(0.38f, 0.37f, 0.36f, 0))), 1.5f * size, 5f * size, new Vector3(0.7f, 2.0f, 0.25f), 60, 0.9f);
+        smoke.Explosiveness = 0.6f;
+        smoke.Position = Vector3.Up * 1.6f;
         root.AddChild(smoke);
-        // Dust ring kicked up along the ground.
-        var dust = Burst((int)(40 * size), 2.2f, 1.8f * size, Puff(false), Ramp((0, new Color(0.45f, 0.4f, 0.34f, 0.7f)), (1f, new Color(0.5f, 0.46f, 0.4f, 0))),
-            9f * size, 14f * size, new Vector3(0, 0.3f, 0), 90, 5f);
+        // Dust and grit kicked out along the ground by the shock wave.
+        var dust = Burst((int)(36 * size), 3f, 2.2f * size, SmokeMat(0.7f, 0.8f), Ramp((0, new Color(0.5f, 0.45f, 0.38f, 0.85f)), (1f, new Color(0.55f, 0.5f, 0.44f, 0))),
+            10f * size, 16f * size, new Vector3(0, 0.25f, 0), 90, 5f);
         dust.Direction = Vector3.Right;
         dust.Flatness = 1f;
-        dust.Position = Vector3.Up * 0.2f;
+        dust.Position = Vector3.Up * 0.3f;
         root.AddChild(dust);
         // Sparks and burning bits arcing out.
         var sparkMat = new StandardMaterial3D { ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, AlbedoColor = new Color(1f, 0.7f, 0.3f), VertexColorUseAsAlbedo = true, BillboardMode = BaseMaterial3D.BillboardModeEnum.Particles };
@@ -164,20 +202,22 @@ public static class Explosion
         var flames = new CpuParticles3D
         {
             Amount = (int)(40 * size), Lifetime = 0.9f, Emitting = true, LocalCoords = false,
-            Mesh = new QuadMesh { Size = new Vector2(0.9f * size, 1.2f * size), Material = Puff(true) },
+            Mesh = new QuadMesh { Size = new Vector2(1.0f * size, 1.35f * size), Material = FireMat(2.4f, 1.1f) },
+            AnimOffsetMin = 0, AnimOffsetMax = 1,
             Direction = Vector3.Up, Spread = 12, InitialVelocityMin = 1.5f, InitialVelocityMax = 3.2f, Gravity = new Vector3(0, 1.5f, 0),
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box, EmissionBoxExtents = new Vector3(0.6f, 0.1f, 0.6f) * size,
-            ColorRamp = Ramp((0, new Color(1f, 0.8f, 0.4f, 0.0f)), (0.1f, new Color(1f, 0.75f, 0.35f, 0.6f)), (0.45f, new Color(1f, 0.4f, 0.07f, 0.4f)), (1, new Color(0.3f, 0.08f, 0.02f, 0))),
+            ColorRamp = Ramp((0, new Color(1f, 1f, 1f, 0.0f)), (0.12f, new Color(1f, 1f, 1f, 1f)), (0.6f, new Color(1f, 0.9f, 0.8f, 0.8f)), (1, new Color(1f, 0.8f, 0.7f, 0))),
             ScaleAmountMin = 0.6f, ScaleAmountMax = 1.3f,
         };
         root.AddChild(flames);
         var smoke = new CpuParticles3D
         {
             Amount = (int)(30 * size), Lifetime = 6f, Emitting = true, LocalCoords = false,
-            Mesh = new QuadMesh { Size = new Vector2(2.2f * size, 2.2f * size), Material = Puff(false) },
+            Mesh = new QuadMesh { Size = new Vector2(2.4f * size, 2.4f * size), Material = SmokeMat(0.6f, 1.2f) },
+            AnimOffsetMin = 0, AnimOffsetMax = 1,
             Direction = Vector3.Up, Spread = 15, InitialVelocityMin = 1.2f, InitialVelocityMax = 2.4f, Gravity = new Vector3(0.5f, 0.6f, 0.2f),
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box, EmissionBoxExtents = new Vector3(0.5f, 0.2f, 0.5f) * size, Position = Vector3.Up * 1.2f,
-            ColorRamp = Ramp((0, new Color(0.1f, 0.09f, 0.08f, 0)), (0.12f, new Color(0.11f, 0.1f, 0.09f, 0.55f)), (1, new Color(0.35f, 0.35f, 0.35f, 0))),
+            ColorRamp = Ramp((0, new Color(0.08f, 0.075f, 0.07f, 0)), (0.12f, new Color(0.1f, 0.09f, 0.085f, 0.85f)), (1, new Color(0.35f, 0.35f, 0.35f, 0))),
             ScaleAmountMin = 0.8f, ScaleAmountMax = 1.8f,
         };
         root.AddChild(smoke);
@@ -196,6 +236,59 @@ public static class Explosion
             if (t > seconds + 7) root.QueueFree();
         };
         return root;
+    }
+
+    static ShaderMaterial? _muzzleSmokeMat;
+    /// <summary>The little grey puff a gun breathes out of the muzzle (bigger for rifles and shotguns).</summary>
+    public static void MuzzleSmoke(Node parent, Vector3 at, Vector3 dir, float size)
+    {
+        var p = Burst(Mathf.Max(2, (int)(4 * size)), 0.8f + 0.6f * size, 0.2f * size, _muzzleSmokeMat ??= SmokeMat(0.8f, 0.3f),
+            Ramp((0, new Color(0.75f, 0.74f, 0.72f, 0.0f)), (0.08f, new Color(0.78f, 0.77f, 0.75f, 0.22f)), (1, new Color(0.8f, 0.8f, 0.8f, 0))),
+            0.3f, 1.4f * size, new Vector3(0.1f, 0.3f, 0), 15, 3f);
+        p.Direction = dir;
+        p.Explosiveness = 0.85f;
+        p.EmissionSphereRadius = 0.03f;
+        parent.AddChild(p);
+        p.GlobalPosition = at;
+        parent.GetTree().CreateTimer(3.5 + size).Timeout += () => { if (GodotObject.IsInstanceValid(p)) p.QueueFree(); };
+    }
+
+    static StandardMaterial3D? _tracerMat;
+    /// <summary>
+    /// A tracer: a glowing streak a few metres long flying from the muzzle to where the bullet stops at a visible
+    /// speed (bullets are faster, but a true-speed streak would be a single frame).
+    /// </summary>
+    public static void Tracer(Node parent, Vector3 from, Vector3 to, bool dim)
+    {
+        var len = from.DistanceTo(to);
+        if (len < 1.5f) return;
+        var dir = (to - from) / len;
+        var seg = Mathf.Min(len * 0.5f, 5.5f);
+        _tracerMat ??= new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, BlendMode = BaseMaterial3D.BlendModeEnum.Add, Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            AlbedoColor = new Color(1f, 0.78f, 0.42f), VertexColorUseAsAlbedo = true, CullMode = BaseMaterial3D.CullModeEnum.Disabled, NoDepthTest = false,
+        };
+        // Two crossed ribbons, bright head fading to the tail.
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+        const float w = 0.022f;
+        foreach (var side in new[] { Vector3.Right, Vector3.Up })
+        {
+            var a0 = -side * w; var a1 = side * w;
+            var head = new Color(1, 1, 1, dim ? 0.45f : 1f); var tail = new Color(1, 0.6f, 0.3f, 0);
+            st.SetColor(tail); st.AddVertex(a0); st.SetColor(tail); st.AddVertex(a1); st.SetColor(head); st.AddVertex(a1 + Vector3.Forward * seg);
+            st.SetColor(tail); st.AddVertex(a0); st.SetColor(head); st.AddVertex(a1 + Vector3.Forward * seg); st.SetColor(head); st.AddVertex(a0 + Vector3.Forward * seg);
+        }
+        var mi = new MeshInstance3D { Mesh = st.Commit(), MaterialOverride = _tracerMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off };
+        parent.AddChild(mi);
+        var up = Mathf.Abs(dir.Y) > 0.99f ? Vector3.Right : Vector3.Up;
+        mi.LookAtFromPosition(from, from + dir, up);
+        const float speed = 420f;
+        var travel = Mathf.Max(len - seg * 0.5f, 0.1f);
+        var tw = mi.CreateTween();
+        tw.TweenMethod(Callable.From<float>(t => mi.GlobalPosition = from + dir * t), 0f, travel, travel / speed);
+        tw.TweenCallback(Callable.From(mi.QueueFree));
     }
 
     static StandardMaterial3D? _charred;

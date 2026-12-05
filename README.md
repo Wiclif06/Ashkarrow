@@ -51,6 +51,7 @@ run-local.ps1       sobe backend + jogo para testes locais
 - [Banco de dados](docs/BANCO_DE_DADOS.md)
 - [API para o servidor de jogo e painel](docs/API.md)
 - [Roteiro por etapas](docs/ROADMAP.md)
+- [Jogo: contas, IDs, bases, comandos e testes](docs/JOGO.md)
 
 ## InÃ­cio rÃ¡pido (desenvolvimento)
 

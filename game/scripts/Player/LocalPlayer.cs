@@ -22,6 +22,7 @@ public partial class LocalPlayer : CharacterBody3D
     Node3D _head = null!;
     SpringArm3D _arm = null!;
     Humanoid _body = null!;
+    public Node3D BodyNode => _body;
     string _pendingOutfit = "";
 
     /// <summary>Worn clothing on the third-person body.</summary>
@@ -126,7 +127,21 @@ public partial class LocalPlayer : CharacterBody3D
     }
 
     /// <summary>Right mouse button held with a firearm (set by the client every frame).</summary>
-    public bool Aiming { get; set; }
+    public bool Aiming
+    {
+        get => _aiming;
+        set
+        {
+            if (value == _aiming) return;
+            _aiming = value;
+            // Aiming always looks down the sights in first person; letting go goes back to the shoulder camera.
+            if (value && ThirdPerson && Perspective != "ThirdPersonOnly" && Seat is null) { _aimFromThird = true; ThirdPerson = false; ApplyView(); }
+            else if (!value && _aimFromThird) { _aimFromThird = false; if (Perspective != "FirstPersonOnly") ThirdPerson = true; ApplyView(); }
+        }
+    }
+    bool _aiming, _aimFromThird;
+    /// <summary>True while the view is first person only because the player is aiming from third person.</summary>
+    public bool AimingFromThird => _aimFromThird;
     bool _canAds;
     string _weaponId = "";
     public string DebugWeaponId => _weaponId;
@@ -301,6 +316,7 @@ public partial class LocalPlayer : CharacterBody3D
 
     public void ToggleView()
     {
+        if (_aimFromThird) { _aimFromThird = false; return; }   // toggling while aiming keeps first person after release
         if (Perspective == "FirstPersonOnly") ThirdPerson = false;
         else if (Perspective == "ThirdPersonOnly") ThirdPerson = true;
         else ThirdPerson = !ThirdPerson;
@@ -353,6 +369,8 @@ public partial class LocalPlayer : CharacterBody3D
 
     public float DebugPitch => _pitch;
     public float DebugReloadT => _reloadT;
+    /// <summary>Test hook: freezes the reload animation at this point.</summary>
+    public float? DebugReloadHold;
     float _gunKick;
     float _reloadT = 1, _reloadDur = 2;
     bool _reloading;
@@ -371,6 +389,132 @@ public partial class LocalPlayer : CharacterBody3D
         }
     }
     /// <summary>0 outside a reload; otherwise how far the gun is turned over for the magazine change.</summary>
+    Transform3D _gunCam = Transform3D.Identity;
+    Vector3 _gunDir = Vector3.Right, _gunUp = Vector3.Up, _reloadHand, _reloadWell;
+    MeshInstance3D? _magHand, _magFall;
+    Vector3 _magCentre;
+    float _magHeight = 0.17f;
+    static StandardMaterial3D? _hiddenMat;
+    bool _gunMagHidden;
+    Vector3 _fallVel;
+    float _fallT = -1, _lastReloadT = 1;
+
+    /// <summary>0 = box magazine, 1 = shells one by one (pump shotguns), 2 = stripper clip (bolt-action).</summary>
+    static int ReloadStyleOf(string weapon)
+    {
+        var b = WeaponModels.Base(weapon);
+        return b.StartsWith("shotgun") ? 1 : b is "rifle_mosin" or "rifle_mosin_pu" ? 2 : 0;
+    }
+
+    static StandardMaterial3D? _magMat, _shellMat, _brassMat;
+    Mesh ReloadPropMesh()
+    {
+        var b = WeaponModels.Base(_weaponId);
+        _magMat ??= new StandardMaterial3D { AlbedoColor = new Color(0.07f, 0.07f, 0.075f), Roughness = 0.55f, Metallic = 0.6f };
+        _shellMat ??= new StandardMaterial3D { AlbedoColor = new Color(0.62f, 0.08f, 0.06f), Roughness = 0.5f };
+        _brassMat ??= new StandardMaterial3D { AlbedoColor = new Color(0.78f, 0.6f, 0.28f), Roughness = 0.35f, Metallic = 0.85f };
+        return ReloadStyleOf(b) switch
+        {
+            1 => new CylinderMesh { TopRadius = 0.0105f, BottomRadius = 0.0105f, Height = 0.068f, RadialSegments = 10, Rings = 1, Material = _shellMat },
+            2 => new BoxMesh { Size = new Vector3(0.012f, 0.055f, 0.06f), Material = _brassMat },
+            _ => b.StartsWith("pistol") ? new BoxMesh { Size = new Vector3(0.03f, 0.11f, 0.022f), Material = _magMat }
+                : b.StartsWith("smg") ? new BoxMesh { Size = new Vector3(0.035f, 0.19f, 0.024f), Material = _magMat }
+                : b == "lmg_rpk" ? new BoxMesh { Size = new Vector3(0.06f, 0.24f, 0.028f), Material = _magMat }
+                : new BoxMesh { Size = new Vector3(0.062f, 0.17f, 0.026f), Material = _magMat },
+        };
+    }
+
+    /// <summary>The magazine in the support hand during a reload and the empty one falling away.</summary>
+    void ReloadProps(float dt)
+    {
+        if (_magHand is null)
+        {
+            _magHand = new MeshInstance3D { Visible = false, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off };
+            Camera.AddChild(_magHand);
+            _magFall = new MeshInstance3D { Visible = false, TopLevel = true };
+            AddChild(_magFall);
+        }
+        var t = _reloadT;
+        var style = ReloadStyleOf(_weaponId);
+        var fp = !ThirdPerson && _viewModel.Visible;
+        // Which part of the reload has something in the hand.
+        var look = WeaponModels.For(_weaponId);
+        var realMag = style == 0 && look is not null ? WeaponModels.MagMesh(look) : null;
+        bool held;
+        if (style == 1) { var c = (t - 0.14f) / 0.17f; var f = c - Mathf.Floor(c); held = t > 0.1f && t < 0.83f && (f < 0.62f || f > 0.9f); }
+        else if (style == 2) held = t > 0.28f && t < 0.64f;
+        else held = realMag is not null ? t > 0.22f && t < 0.3f || t > 0.44f && t < 0.62f : t > 0.44f && t < 0.62f;
+        // The gun's own magazine is hidden while it is out of the well.
+        var hideGunMag = fp && t < 1 && realMag is not null && t > 0.22f && t < 0.62f;
+        if (hideGunMag != _gunMagHidden && look is not null && _viewMesh.Mesh == look.Mesh)
+        {
+            _hiddenMat ??= new StandardMaterial3D { Transparency = BaseMaterial3D.TransparencyEnum.Alpha, AlbedoColor = new Color(0, 0, 0, 0), ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded };
+            for (var i = look.Mag.From; i < look.Mag.From + look.Mag.Count && i < look.Mesh.GetSurfaceCount(); i++)
+                _viewMesh.SetSurfaceOverrideMaterial(i, hideGunMag ? _hiddenMat : null);
+            _gunMagHidden = hideGunMag;
+        }
+        _magHand.Visible = fp && t < 1 && held;
+        var gunT = _viewModel.Transform * _viewMesh.Transform;
+        if (_magHand.Visible)
+        {
+            var key = _weaponId + (realMag is not null ? "#real" : "");
+            if (_magHand.Mesh is null || _magHand.GetMeta("w", "").AsString() != key) { _magHand.Mesh = (Mesh?)realMag ?? ReloadPropMesh(); _magHand.SetMeta("w", key); }
+            if (realMag is not null)
+            {
+                // Same orientation as in the gun; its centre rides above the hand that grips its lower half.
+                var gs = _gunUp.Cross(_gunDir).Normalized() * -1;
+                var centre = _reloadHand + _gunUp * _magHeight * 0.45f + gs * 0.018f + _gunDir * 0.02f;
+                _magHand.Transform = new Transform3D(gunT.Basis, centre - gunT.Basis * _magCentre);
+            }
+            else
+            {
+                var side = _gunUp.Cross(_gunDir).Normalized();
+                // Held in the fingers ahead of the wrist; a magazine stands up along the gun's "up", a shell lies along it.
+                var at = _reloadHand + _gunDir * 0.05f + _gunUp * (style == 1 ? 0.035f : 0.075f) - side * 0.01f;
+                var basis = style == 1 ? new Basis(side, _gunDir, -_gunUp) : new Basis(_gunDir, _gunUp, side);
+                _magHand.Transform = new Transform3D(basis.Orthonormalized(), at);
+            }
+        }
+        // The empty magazine falls away when the hand lets go of it.
+        var dropAt = realMag is not null ? 0.3f : 0.27f;
+        if (style == 0 && fp && _lastReloadT < dropAt && t >= dropAt && _magFall is not null)
+        {
+            _magFall.Mesh = (Mesh?)realMag ?? ReloadPropMesh();
+            var localT = realMag is not null ? _magHand.Transform : new Transform3D(new Basis(_gunDir, _gunUp, _gunUp.Cross(_gunDir)).Orthonormalized(), _reloadWell - _gunUp * 0.06f);
+            _magFall.GlobalTransform = Camera.GlobalTransform * localT;
+            _fallVel = Velocity + Camera.GlobalTransform.Basis * (-_gunUp * 1.0f - _gunDir * 0.3f);
+            _fallT = 0;
+            _magFall.Visible = true;
+            Sfx.Play2D(this, "click", -12, 0.6f);
+        }
+        if (_reloadT >= 0.6f && _lastReloadT < 0.6f && style == 0 && fp) Sfx.Play2D(this, "click", -8, 1.3f);   // seated
+        _lastReloadT = t;
+        if (_fallT >= 0 && _magFall is not null)
+        {
+            _fallT += dt;
+            var g = _magFall.GlobalTransform;
+            if (_fallVel != Vector3.Zero)
+            {
+                _fallVel += Vector3.Down * 9.8f * dt;
+                var next = g.Origin + _fallVel * dt;
+                var hit = GetWorld3D().DirectSpaceState.IntersectRay(PhysicsRayQueryParameters3D.Create(g.Origin, next + Vector3.Down * 0.02f, 1, [GetRid()]));
+                if (hit.Count > 0)
+                {
+                    // Lands and lies on its side on the ground.
+                    next = (Vector3)hit["position"] + Vector3.Up * 0.015f;
+                    var flat = new Basis(Vector3.Forward, Mathf.Pi / 2) * new Basis(Vector3.Up, (float)GD.RandRange(0, Mathf.Tau));
+                    g.Basis = flat.Scaled(g.Basis.Scale);
+                    _fallVel = Vector3.Zero;
+                    Sfx.PlayAt(this, "click", next, -10, 0.45f, 15);
+                }
+                else g.Basis = g.Basis.Rotated(Camera.GlobalTransform.Basis.X, dt * 3f);
+                g.Origin = next;
+                _magFall.GlobalTransform = g;
+            }
+            if (_fallT > 20f || _fallT > 2f && _fallVel != Vector3.Zero) { _magFall.Visible = false; _fallT = -1; }
+        }
+    }
+
     float ReloadPose => _reloadT >= 1 ? 0 : Mathf.SmoothStep(0, 1, Mathf.Clamp(_reloadT / 0.15f, 0, 1)) * (1 - Mathf.SmoothStep(0, 1, Mathf.Clamp((_reloadT - 0.84f) / 0.16f, 0, 1)));
     static float Pulse(float t, float at, float width) => Mathf.Max(0, 1 - Mathf.Abs(t - at) / width);
 
@@ -388,7 +532,8 @@ public partial class LocalPlayer : CharacterBody3D
         // Camera: pitch + recoil recovery + crouch height + shake.
         _recoil = Mathf.Lerp(_recoil, 0, 1 - Mathf.Exp(-dt * 7f));
         _gunKick = Mathf.Lerp(_gunKick, 0, 1 - Mathf.Exp(-dt * 14f));
-        if (_reloadT < 1) _reloadT = Mathf.Min(1, _reloadT + dt / Mathf.Max(0.3f, _reloadDur));
+        if (DebugReloadHold is { } hold) _reloadT = hold;
+        else if (_reloadT < 1) _reloadT = Mathf.Min(1, _reloadT + dt / Mathf.Max(0.3f, _reloadDur));
         _shake = Mathf.MoveToward(_shake, 0, dt * 2f);
         var shake = new Vector3((float)GD.RandRange(-1, 1), (float)GD.RandRange(-1, 1), 0) * _shake * 0.02f;
         _head.Rotation = new Vector3(_pitch + _recoil - _mantleTilt, 0, 0) + shake;
@@ -429,8 +574,14 @@ public partial class LocalPlayer : CharacterBody3D
         var rl = ReloadPose;
         var jolt = -0.02f * Pulse(_reloadT, 0.3f, 0.05f) + 0.03f * Pulse(_reloadT, 0.64f, 0.04f) - 0.025f * Pulse(_reloadT, 0.8f, 0.05f);
         var kick = _gunKick;
-        _viewModel.Position = basePos + slashPos + new Vector3(0.05f * d + sway - 0.07f * sp - 0.05f * rl, -bob - 0.28f * d - 0.04f * sp - 0.45f * lowered - 0.07f * rl + jolt + 0.006f * kick, _recoil * (0.6f - 0.35f * a) + 0.05f * d + 0.05f * sp + 0.04f * kick - 0.04f * rl);
-        _viewModel.Rotation = slashRot + new Vector3(_recoil * (2f - 1.2f * a) - 0.9f * d - 0.45f * sp - 0.6f * lowered + 0.07f * kick + 0.12f * rl + jolt * 3f, 0.85f * sp + sway * 2f + 0.18f * rl, 0.5f * d + 0.35f * sp + 0.5f * rl);
+        // Reload pose: the gun comes in towards the middle and cants clockwise, muzzle up a little, so the magazine
+        // well swings towards the support hand and into view.
+        var pistolRl = !(WeaponModels.For(_weaponId)?.TwoHanded ?? true);
+        var rlPos = pistolRl ? new Vector3(-0.06f, 0.02f, 0.05f) : new Vector3(-0.08f, 0.035f, 0.02f);
+        var rlRot = pistolRl ? new Vector3(0.35f, 0.25f, -0.35f) : new Vector3(0.16f, 0.22f, -0.6f);
+        _viewModel.Position = basePos + slashPos + rlPos * rl + new Vector3(0.05f * d + sway - 0.07f * sp, -bob - 0.28f * d - 0.04f * sp - 0.45f * lowered + jolt + 0.006f * kick, _recoil * (0.6f - 0.35f * a) + 0.05f * d + 0.05f * sp + 0.04f * kick);
+        _viewModel.Rotation = slashRot + rlRot * rl + new Vector3(_recoil * (2f - 1.2f * a) - 0.9f * d - 0.45f * sp - 0.6f * lowered + 0.07f * kick + jolt * 3f, 0.85f * sp + sway * 2f, 0.5f * d + 0.35f * sp);
+        ReloadProps(dt);
         // Third person: over-the-shoulder close-up while aiming.
         if (ThirdPerson)
         {
@@ -815,15 +966,59 @@ public partial class LocalPlayer : CharacterBody3D
         // for a fresh one and seats it, then returns to its place.
         Vector3 ReloadHand(Vector3 rest, Vector3 well)
         {
-            if (_reloadT >= 1) return rest;
+            _gunCam = gun; _gunDir = dir; _gunUp = up;
+            if (_reloadT >= 1) { _reloadHand = rest; return rest; }
             var pouch = new Vector3(-0.2f, -0.62f, -0.28f);
             var t = _reloadT;
             static float Seg(float t, float a, float b) => Mathf.SmoothStep(0, 1, Mathf.Clamp((t - a) / (b - a), 0, 1));
-            var p = rest.Lerp(well, Seg(t, 0.1f, 0.26f));
-            p = p.Lerp(pouch, Seg(t, 0.3f, 0.44f));
-            p = p.Lerp(well - up * 0.05f, Seg(t, 0.48f, 0.6f));
-            p = p.Lerp(well, Seg(t, 0.6f, 0.66f));
-            return p.Lerp(rest, Seg(t, 0.7f, 0.86f));
+            Vector3 p;
+            var style = ReloadStyleOf(_weaponId);
+            if (style == 1)
+            {
+                // Pump shotgun: shell after shell from the belt into the loading port under the receiver.
+                var port = grip + dir * 0.13f - up * 0.075f;
+                p = rest.Lerp(pouch, Seg(t, 0.06f, 0.14f));
+                const int n = 4;
+                for (var k = 0; k < n; k++)
+                {
+                    var a0 = 0.14f + k * 0.17f;
+                    p = p.Lerp(port - up * 0.03f, Seg(t, a0, a0 + 0.07f));
+                    p = p.Lerp(port, Seg(t, a0 + 0.07f, a0 + 0.1f));
+                    if (k < n - 1) p = p.Lerp(pouch, Seg(t, a0 + 0.11f, a0 + 0.17f));
+                }
+                p = p.Lerp(rest, Seg(t, 0.84f, 0.95f));
+            }
+            else if (style == 2)
+            {
+                // Bolt-action: bolt open, a stripper clip from the pouch pressed down into the top of the action.
+                var top = grip + dir * 0.05f + up * 0.065f - side * 0.03f;
+                p = rest.Lerp(pouch, Seg(t, 0.12f, 0.3f));
+                p = p.Lerp(top + up * 0.06f, Seg(t, 0.34f, 0.5f));
+                p = p.Lerp(top, Seg(t, 0.52f, 0.66f));
+                p = p.Lerp(rest, Seg(t, 0.72f, 0.88f));
+            }
+            else
+            {
+                // The real magazine: the hand closes on its lower half, pulls it down and lets it fall, fetches a
+                // fresh one from the vest, lines it up under the well and seats it.
+                var look = WeaponModels.For(_weaponId);
+                if (look is not null && WeaponModels.MagMesh(look) is { } magMesh)
+                {
+                    var box = magMesh.GetAabb();
+                    _magCentre = box.GetCenter();
+                    _magHeight = box.Size.Y * gun.Basis.Scale.Y;
+                    well = gun * _magCentre - up * _magHeight * 0.45f - side * 0.018f - dir * 0.02f;
+                }
+                p = rest.Lerp(well, Seg(t, 0.1f, 0.22f));
+                p = p.Lerp(well - up * 0.14f, Seg(t, 0.22f, 0.3f));        // pull the empty one out (it drops)
+                p = p.Lerp(pouch, Seg(t, 0.32f, 0.44f));
+                p = p.Lerp(well - up * 0.14f, Seg(t, 0.46f, 0.56f));       // fresh magazine lined up under the well
+                p = p.Lerp(well, Seg(t, 0.56f, 0.62f));                    // seated with a slap
+                p = p.Lerp(rest, Seg(t, 0.7f, 0.86f));
+            }
+            _reloadHand = p;
+            _reloadWell = well;
+            return p;
         }
         if (look.TwoHanded)
         {
@@ -835,7 +1030,13 @@ public partial class LocalPlayer : CharacterBody3D
             s = ReloadHand(s, grip + dir * 0.11f - up * 0.13f);
             var across = (side * SupportAcross + dir * (1 - SupportAcross) + up * 0.15f).Normalized();
             var lxR = up.Cross(across).Normalized() * SupportSign;
-            if (_reloadT < 1) { across = dir; lxR = up; }
+            if (_reloadT < 1)
+            {
+                // Holding a magazine: fingers up its front edge, palm against its left side.
+                var k = Mathf.SmoothStep(0, 1, Mathf.Clamp(_reloadT / 0.1f, 0, 1)) * (1 - Mathf.SmoothStep(0, 1, Mathf.Clamp((_reloadT - 0.7f) / 0.15f, 0, 1)));
+                across = across.Lerp((up * 0.85f + dir * 0.35f).Normalized(), k).Normalized();
+                lxR = lxR.Lerp(side * SupportSign, k).Normalized();
+            }
             return (toArms * w, toArms * s, toArms.Basis * dir, toArms.Basis * -up, toArms.Basis * lxR, twoHands, toArms.Basis * across);
         }
         // Pistols and blades: the hand stands up along the grip (wrist under and behind it, knuckles forward and up),
@@ -913,7 +1114,7 @@ public partial class LocalPlayer : CharacterBody3D
     public static float GripTilt = 10f, GripRoll = 270f, SupportRoll = 90f;
     /// <summary>Long-gun support hand: sign of its palm axis, how far the fingers turn across the gun (0 = along it,
     /// 1 = straight across), and the wrist's offset left of and below the measured point.</summary>
-    public static float SupportSign = 1f, SupportAcross = 0.7f, SupportSide = 0.05f, SupportDrop = 0.01f;
+    public static float SupportSign = 1f, SupportAcross = 0.7f, SupportSide = 0.0f, SupportDrop = 0.02f;
     public static Vector3 GripOffset = new(-0.085f, -0.015f, 0.03f), SupportOffset = new(-0.085f, -0.055f, -0.045f);
 
     /// <summary>Where the crosshair points: ray from the camera into the world.</summary>

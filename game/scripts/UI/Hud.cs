@@ -231,7 +231,11 @@ public partial class Hud : Control
         tw.TweenProperty(_flashRect, "color:a", 0f, 0.9f).SetEase(Tween.EaseType.Out);
     }
 
-    public void SetScope(bool on) { if (_scope.Visible != on) _scope.Visible = on; }
+    public void SetScope(bool on, float magnification = 0)
+    {
+        if (_scope.Visible != on) _scope.Visible = on;
+        if (on && Mathf.Abs(_scope.Mag - magnification) > 0.05f) { _scope.Mag = magnification; _scope.QueueRedraw(); }
+    }
 
     /// <summary>
     /// Looking through a rifle scope: black everywhere except a round eyepiece, a thin dark rim and a soft edge
@@ -239,6 +243,8 @@ public partial class Hud : Control
     /// </summary>
     sealed partial class ScopeView : Control
     {
+        public float Mag;
+
         public override void _Draw()
         {
             var size = Size;
@@ -278,6 +284,9 @@ public partial class Hud : Control
                     DrawCircle(c + p, 1.8f, thin);
             }
             DrawCircle(c, 1.6f, new Color(0.85f, 0.1f, 0.05f));
+            // Magnification ring (the mouse wheel turns it).
+            if (Mag > 0)
+                DrawString(GetThemeDefaultFont(), c + new Vector2(-60, r + 34), $"{Mag:0.0}x  ·  roda do mouse: zoom", HorizontalAlignment.Center, 120, 13, new Color(1, 1, 1, 0.55f));
         }
 
         public override void _Notification(int what)

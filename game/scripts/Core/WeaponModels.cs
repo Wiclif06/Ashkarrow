@@ -22,6 +22,9 @@ public static class WeaponModels
         /// Zero for guns (the grip is at the origin); blades move the hand down onto the handle.</summary>
         public Vector3 GripShift { get; init; }
 
+        /// <summary>Surfaces of <see cref="Mesh"/> that are the magazine (hidden while it is out during a reload).</summary>
+        public (int From, int Count) Mag { get; init; }
+
         Vector2? _support;
         /// <summary>Two-handed guns: where the support hand's wrist goes, in model units (forward along +X, up along +Y):
         /// under the handguard, just below the bore line (measured from the muzzle's height).</summary>
@@ -32,7 +35,7 @@ public static class WeaponModels
     {
         var end = gun.GetAabb().End.X;
         var bore = MuzzleY(gun, end);
-        return new Vector2(Mathf.Min(0.31f, end * 0.42f), bore - 0.05f);
+        return new Vector2(Mathf.Min(0.36f, end * 0.47f), bore - 0.05f);
     }
 
     static readonly Dictionary<string, Look?> Cache = new();
@@ -189,7 +192,7 @@ public static class WeaponModels
     }
 
     static readonly Vector3 HipPistol = new(0.17f, -0.17f, -0.36f);
-    static readonly Vector3 HipRifle = new(0.15f, -0.17f, -0.24f);
+    static readonly Vector3 HipRifle = new(0.13f, -0.125f, -0.30f);
 
     /// <summary>
     /// How a pack model becomes a held weapon. <paramref name="Src"/> is "ext:&lt;key&gt;" (tools/build-weapons.mjs) or
@@ -253,22 +256,54 @@ public static class WeaponModels
         ["melee_spear"] = new("ext:spear", Up, 1.6f, new(0.5f, 0.35f, 0.5f)),
     };
 
+    /// <summary>Magazine surfaces of the finished spec meshes (see <see cref="Look.Mag"/>).</summary>
+    static readonly Dictionary<Mesh, (int From, int Count)> MagRanges = new();
+    static readonly Dictionary<Mesh, ArrayMesh?> MagMeshes = new();
+
+    /// <summary>Just the magazine of a gun, in the gun's own coordinates (null when the model has none).</summary>
+    public static ArrayMesh? MagMesh(Look look)
+    {
+        if (look.Mag.Count == 0) return null;
+        if (MagMeshes.TryGetValue(look.Mesh, out var m)) return m;
+        var mesh = new ArrayMesh();
+        for (var i = look.Mag.From; i < look.Mag.From + look.Mag.Count && i < look.Mesh.GetSurfaceCount(); i++)
+        {
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, look.Mesh.SurfaceGetArrays(i));
+            mesh.SurfaceSetMaterial(mesh.GetSurfaceCount() - 1, look.Mesh.SurfaceGetMaterial(i));
+        }
+        return MagMeshes[look.Mesh] = mesh.GetSurfaceCount() > 0 ? mesh : null;
+    }
+
     /// <summary>The finished mesh of a spec (barrel +X, top +Y, grip at the origin), or null when its pack is missing.</summary>
     static ArrayMesh? SpecMesh(Spec s)
     {
+        var mesh = SpecMeshInner(s, out var mag);
+        if (mesh is not null && mag.Count > 0) MagRanges[mesh] = mag;
+        return mesh;
+    }
+
+    static ArrayMesh? SpecMeshInner(Spec s, out (int From, int Count) mag)
+    {
+        mag = default;
         Mesh? raw;
         var melee = s.Src.StartsWith("ext:") && !IsGunModel(s.Src) || s.Src == "ph:hatchet";
         if (s.Src.StartsWith("ext:"))
         {
             var key = s.Src[4..];
-            if (AssetLib.Model(ExtDir + key + "/model.fbx", s.Exclude ?? []) is not { } src) return null;
+            var path = ExtDir + key + "/model.fbx";
+            // Guns whose magazine is its own part: built without it, then the magazine appended as the last
+            // surfaces, so a reload can hide it while the real one is in the hand.
+            var magPart = IsGunModel(s.Src) && !(s.Exclude ?? []).Contains("Magazine") ? AssetLib.ModelPart(path, "Magazine") : null;
+            if (AssetLib.Model(path, magPart is null ? s.Exclude ?? [] : [.. s.Exclude ?? [], "Magazine"]) is not { } src) return null;
             var mat = ExtMaterial(key, s.Tint);
             var m = new ArrayMesh();
-            for (var i = 0; i < src.GetSurfaceCount(); i++)
-            {
-                m.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, src.SurfaceGetArrays(i));
-                m.SurfaceSetMaterial(i, mat);
-            }
+            foreach (var part in magPart is null ? new[] { src } : new[] { src, magPart })
+                for (var i = 0; i < part.GetSurfaceCount(); i++)
+                {
+                    m.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, part.SurfaceGetArrays(i));
+                    m.SurfaceSetMaterial(m.GetSurfaceCount() - 1, mat);
+                }
+            if (magPart is not null) mag = (src.GetSurfaceCount(), magPart.GetSurfaceCount());
             raw = m;
         }
         else
@@ -276,6 +311,7 @@ public static class WeaponModels
             var id = s.Src[3..];
             raw = AssetLib.Model($"{P}{id}/{id}.gltf", s.Exclude ?? (id == "service_pistol" ? ["_b", "magazine", "bullet"] : []));
             if (raw is null) return null;
+
             if (s.Tint is { } tint) raw = Tinted(raw, tint);
         }
         var mesh = Fit(raw, s.Rot, s.Length, s.Grip, centreOnHandle: melee);
@@ -434,6 +470,7 @@ public static class WeaponModels
         var handRot = new Vector3(0, 0, 90);
         if ((with ?? (Specs.TryGetValue(id, out var sp0) ? sp0 : null)) is { } spec && SpecMesh(spec) is { } built)
         {
+            var magR = MagRanges.GetValueOrDefault(built);
             var size = built.GetAabb().Size.X;
             if (ItemRules.Weapons.TryGetValue(id, out var w) && w.Mode == FireMode.Melee)
             {
@@ -446,8 +483,8 @@ public static class WeaponModels
                 };
             }
             if (id.StartsWith("pistol"))
-                return new Look(built, fpRot, 1.15f, handRot, new Vector3(0, 0.07f, 0.03f), 1.1f, HipPistol, Ads(built, fpRot, 1.15f, 0.34f), false, size);
-            return new Look(built, fpRot, 1f, handRot, new Vector3(0, 0.02f, 0.02f), 1f, HipRifle, Ads(built, fpRot, 1f, 0.2f, spec.Extra), true, size);
+                return new Look(built, fpRot, 1.15f, handRot, new Vector3(0, 0.07f, 0.03f), 1.1f, HipPistol, Ads(built, fpRot, 1.15f, 0.34f), false, size) { Mag = magR };
+            return new Look(built, fpRot, 1f, handRot, new Vector3(0, 0.02f, 0.02f), 1f, HipRifle, Ads(built, fpRot, 1f, 0.2f, spec.Extra), true, size) { Mag = magR };
         }
         // Fallbacks when the art packs are not installed (tools/fetch-assets.mjs, tools/build-weapons.mjs).
         if (id is "melee_knife" or "melee_machete")

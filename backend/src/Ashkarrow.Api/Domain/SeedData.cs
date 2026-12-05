@@ -173,6 +173,7 @@ public static class SeedData
         I("mat_concrete", "Mistura de concreto", ItemCategory.BuildingMaterial, Rarity.Rare, 2.0, 50),
         I("mat_steel", "Aço reforçado", ItemCategory.BuildingMaterial, Rarity.Epic, 2.5, 25),
         I("mat_nails", "Pregos", ItemCategory.BuildingMaterial, Rarity.Common, 0.01, 200),
+        I("base_chest", "Baú de madeira", ItemCategory.BuildingMaterial, Rarity.Uncommon, 9.0),
         // Explosives (virtual)
         I("exp_grenade", "Granada de fragmentação M-7", ItemCategory.Explosive, Rarity.Rare, 0.4, 3),
         I("exp_c4", "Carga de C4", ItemCategory.Explosive, Rarity.Epic, 1.0, 5),

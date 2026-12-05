@@ -324,7 +324,10 @@ public partial class Vehicle : VehicleBody3D
         void Box(Material m, Vector3 size, Vector3 at, float pitch = 0) =>
             root.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = size, Material = m }, Position = at, Rotation = new Vector3(pitch, 0, 0), CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
         var z0 = hips.Z + 0.62f;   // driver's side face of the dashboard
-        var z1 = hips.Z + 1.06f;   // foot of the windscreen
+        // Foot of the windscreen, kept behind the glass at the dashboard's height (it slopes back from the cowl):
+        // further forward the dashboard would stick out through the bonnet.
+        var (cowl, glassSlope) = Type switch { "Sedan" => (0.85f, 1.875f), "Pickup4x4" => (1.0f, 1.16f), _ => (hips.Z + 1.06f, 1f) };
+        var z1 = Mathf.Min(hips.Z + 1.06f, cowl - 0.13f * glassSlope - 0.02f);
         // Dashboard: a padded top under the windscreen and a face towards the cabin.
         Box(dashMat, new Vector3(inner, 0.1f, z1 - z0), new Vector3(0, belt + 0.05f, (z0 + z1) / 2));
         Box(trimMat, new Vector3(inner, 0.2f, 0.06f), new Vector3(0, belt - 0.02f, z0 - 0.02f), 0.25f);

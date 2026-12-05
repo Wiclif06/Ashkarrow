@@ -21,11 +21,52 @@ public static class CharacterChoice
         }
         set
         {
-            if (value is null) { DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(File)); return; }
             var cfg = new ConfigFile();
+            cfg.Load(File);
+            if (value is null)
+            {
+                if (cfg.HasSectionKey("character", "model")) cfg.EraseSectionKey("character", "model");
+                cfg.Save(File);
+                return;
+            }
             cfg.SetValue("character", "model", Survivors.Normalize(value));
             cfg.Save(File);
         }
+    }
+
+    /// <summary>The first and last name typed in the character creator for this login (sent when joining; the
+    /// backend gives it to the account's character the first time).</summary>
+    public static string? NameFor(string username)
+    {
+        var cfg = new ConfigFile();
+        if (cfg.Load(File) != Error.Ok) return null;
+        var n = (string)cfg.GetValue("names", username.ToLowerInvariant(), "");
+        return n == "" ? null : n;
+    }
+
+    /// <summary>The survivor picked in the creator for this login, or null.</summary>
+    public static string? ModelFor(string username)
+    {
+        var cfg = new ConfigFile();
+        if (cfg.Load(File) != Error.Ok) return null;
+        var m = (string)cfg.GetValue("models", username.ToLowerInvariant(), "");
+        return Survivors.IsValid(m) ? m : null;
+    }
+
+    public static void SetModel(string username, string model)
+    {
+        var cfg = new ConfigFile();
+        cfg.Load(File);
+        cfg.SetValue("models", username.ToLowerInvariant(), Survivors.Normalize(model));
+        cfg.Save(File);
+    }
+
+    public static void SetName(string username, string fullName)
+    {
+        var cfg = new ConfigFile();
+        cfg.Load(File);
+        cfg.SetValue("names", username.ToLowerInvariant(), fullName);
+        cfg.Save(File);
     }
 }
 

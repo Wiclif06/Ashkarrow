@@ -237,10 +237,16 @@ public partial class ClientGame : Node3D
         for (var i = 0; i < ids.Length; i++)
         {
             var id = ids[i];
-            if (id == me) continue;
+            var flags = (int)data[i * 6 + 5];
+            if (id == me)
+            {
+                if (_me is not null) SetOnFire(_me.BodyNode, id, (flags & 256) != 0);
+                if ((flags & 256) != 0 && GD.Randf() < 0.25f) _hud.Flash(new Color(1f, 0.45f, 0.1f), 0.25f);
+                SelfBurning = (flags & 256) != 0;
+                continue;
+            }
             seen.Add(id);
             var pos = new Vector3(data[i * 6], data[i * 6 + 1], data[i * 6 + 2]);
-            var flags = (int)data[i * 6 + 5];
             if (!_others.TryGetValue(id, out var o))
             {
                 var body = Humanoid.Create(HumanoidStyle.Survivor, _models.GetValueOrDefault(id));
@@ -260,6 +266,7 @@ public partial class ClientGame : Node3D
             o.Body.Airborne = (flags & 32) != 0;
             o.Body.Vaulting = (flags & 64) != 0;
             o.Body.Limp = (flags & 128) != 0;
+            SetOnFire(o.Body, id, (flags & 256) != 0);
             o.Body.AimPitch = data[i * 6 + 4];
             o.Body.AimTarget = (flags & 8) != 0 ? 1f : 0f;
             o.Tag.Text = _names.GetValueOrDefault(id, "?");
@@ -267,9 +274,26 @@ public partial class ClientGame : Node3D
         }
         foreach (var gone in _others.Keys.Where(k => !seen.Contains(k)).ToList())
         {
+            _burning.Remove(gone);
             _others[gone].Body.QueueFree();
             _others.Remove(gone);
         }
+    }
+
+    readonly Dictionary<int, Node3D> _burning = new();
+    public bool SelfBurning { get; private set; }
+
+    /// <summary>Flames and smoke on a burning body (and the crackle), removed when the fire goes out.</summary>
+    void SetOnFire(Node3D? body, int id, bool on)
+    {
+        var has = _burning.TryGetValue(id, out var fx) && IsInstanceValid(fx);
+        if (on && !has && body is not null)
+        {
+            var f = Ashkarrow.World.Explosion.Burning(body, Vector3.Up * 0.35f, 9999f, 0.55f);
+            _burning[id] = f;
+            Sfx.PlayAt(this, "boom_crack", body.GlobalPosition, -14, 1.6f, 30);
+        }
+        else if (!on && has) { fx!.QueueFree(); _burning.Remove(id); }
     }
 
     public void OnZombies(int[] ids, float[] data)
@@ -399,6 +423,7 @@ public partial class ClientGame : Node3D
         if (!_inv.IsOpen)
             _hud.SetPrompt(!_alive || _trader.IsOpen ? "" : _nearTrader ? (nearSpot!.Market == "legal" ? $"[E] Comprar — {nearSpot.Title.ToLowerInvariant()}" : "[E] Negociar no mercado negro") : _nearDoor >= 0 ? (_world!.DoorNodes.TryGetValue(_nearDoor, out var dn) && dn.IsOpen ? "[E] Fechar porta" : "[E] Abrir porta")
                 : _nearContainer is null ? "" : _corpses.ContainsKey(_nearContainer) ? "[E] Revistar corpo" : $"[E] Pegar {_loot[_nearContainer].Name}");
+        StructuresNear();
 
         VehicleTick(delta);
 
@@ -427,9 +452,10 @@ public partial class ClientGame : Node3D
         // Magnified scopes: once the rifle is at the eye, the view goes through the scope (picture + real zoom).
         var scoped = aiming && !_me.ThirdPerson && WeaponModels.Optic(_view) == "scope" && _me.AdsAmount > 0.85f;
         _me.ScopeView = scoped;
-        _hud.SetScope(scoped);
+        _hud.SetScope(scoped, scoped ? 75f / (WeaponModels.ScopeFov(_view) / _scopeZoom) : 0);
         _hud.SetCrosshair(!scoped);
-        if (scoped) _me.Camera.Fov = WeaponModels.ScopeFov(_view);
+        if (!aiming) _scopeZoom = 1;
+        if (scoped) _me.Camera.Fov = WeaponModels.ScopeFov(_view) / _scopeZoom;
         else
         {
             var fov = !aiming ? 75 : _weapon.StartsWith("sniper") ? 40 : _weapon.StartsWith("pistol") ? 62 : 54;
@@ -437,7 +463,11 @@ public partial class ClientGame : Node3D
         }
     }
 
-    bool CanAct() => _me is not null && _alive && !_inv.IsOpen && !_map.IsOpen && !_trader.IsOpen && !_staff.IsOpen && _driving is null && !_pause.Visible && !_chat.Visible && Input.MouseMode == Input.MouseModeEnum.Captured;
+    float _scopeZoom = 1;
+    public float ScopeZoom => _scopeZoom;
+    public void DebugScopeWheel(bool zoomIn) => _scopeZoom = Mathf.Clamp(_scopeZoom * (zoomIn ? 1.15f : 1 / 1.15f), 1f, _weapon.StartsWith("sniper") ? 3f : 1.75f);
+
+    bool CanAct() => _me is not null && _alive && !KeypadOpen && !_inv.IsOpen && !_map.IsOpen && !_trader.IsOpen && !_staff.IsOpen && _driving is null && !_pause.Visible && !_chat.Visible && Input.MouseMode == Input.MouseModeEnum.Captured;
 
     public override void _UnhandledInput(InputEvent e)
     {
@@ -445,7 +475,8 @@ public partial class ClientGame : Node3D
         if (e is InputEventKey { Pressed: true, Echo: false, PhysicalKeycode: Key.F3 }) { Graphics.Set(showFps: !Graphics.ShowFps); return; }
         if (e.IsActionPressed("ui_cancel"))
         {
-            if (_chat.Visible) { _chat.Visible = false; Input.MouseMode = Input.MouseModeEnum.Captured; }
+            if (KeypadOpen) CloseKeypad();
+            else if (_chat.Visible) { _chat.Visible = false; Input.MouseMode = Input.MouseModeEnum.Captured; }
             else if (_staff.IsOpen) _staff.Close();
             else if (_inv.IsOpen) _inv.Close();
             else if (_map.IsOpen) _map.Close();
@@ -457,7 +488,7 @@ public partial class ClientGame : Node3D
             GetViewport().SetInputAsHandled();
             return;
         }
-        if (_chat.Visible || _pause.Visible || !_alive || _staff.IsOpen) return;
+        if (_chat.Visible || _pause.Visible || !_alive || _staff.IsOpen || KeypadOpen) return;
         if (e.IsActionPressed("vehicle")) { ToggleVehicle(); GetViewport().SetInputAsHandled(); return; }
         if (e.IsActionPressed("map"))
         {
@@ -465,13 +496,22 @@ public partial class ClientGame : Node3D
             _map.Toggle();
         }
         else if (_map.IsOpen) return;
+        else if (_me.ScopeView && e is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown } wheel)
+        {
+            // Variable-power scope: the wheel turns the magnification ring (snipers go much further).
+            var max = _weapon.StartsWith("sniper") ? 3f : 1.75f;
+            _scopeZoom = Mathf.Clamp(_scopeZoom * (wheel.ButtonIndex == MouseButton.WheelUp ? 1.15f : 1 / 1.15f), 1f, max);
+            Sfx.Play2D(this, "click", -18, 1.8f);
+            GetViewport().SetInputAsHandled();
+        }
         else if (e.IsActionPressed("inventory"))
         {
-            if (_inv.IsOpen) _inv.Close(); else _inv.Open();
+            if (_inv.IsOpen) _inv.Close(); else if (!OpenChestInventory()) _inv.Open();
         }
         else if (e.IsActionPressed("interact") && _driving is null)
         {
             if (_inv.IsOpen && _inv.ContainerId is not null) _inv.Close();
+            else if (UseStructureNear()) { }
             else if (_nearDoor >= 0) ToServer(GameNet.MethodName.ToggleDoor, _nearDoor);
             else if (_nearTrader) ToServer(GameNet.MethodName.TraderOpen);
             else if (_nearContainer is not null && _loot.ContainsKey(_nearContainer)) PickUp(_nearContainer);
@@ -857,7 +897,8 @@ public partial class ClientGame : Node3D
             var quiet = kind >= 40;
             if (_predictedShots > 0 && _me is not null && a.DistanceTo(_me.Eye) < 2.5f) _predictedShots--;
             else Sfx.PlayGun(this, ItemRules.GunSounds[kind - (quiet ? 40 : 20)], a, GetViewport().GetCamera3D()?.GlobalPosition ?? a, quiet);
-            Tracer(a, b);
+            var gun = ItemRules.GunSounds[kind - (quiet ? 40 : 20)];
+            Tracer(a, b, quiet, gun.StartsWith("pistol") || gun.StartsWith("smg") ? "pistol" : gun.StartsWith("shotgun") ? "shotgun" : "rifle");
             if (!quiet) Flash(a);   // a suppressor also hides most of the muzzle flash
             return;
         }
@@ -891,17 +932,27 @@ public partial class ClientGame : Node3D
         }
     }
 
-    void Tracer(Vector3 from, Vector3 to)
+    /// <summary>
+    /// Shot visuals: the bullet's streak from the muzzle (not the eye — the shooter's own view would hide it), and
+    /// the smoke puff at the muzzle. <paramref name="eye"/> is the shot origin from the server.
+    /// </summary>
+    void Tracer(Vector3 eye, Vector3 to, bool quiet = false, string weapon = "")
     {
-        var len = from.DistanceTo(to);
-        if (len < 1) return;
-        var mat = new StandardMaterial3D { AlbedoColor = new Color(1f, 0.85f, 0.55f, 0.55f), ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, Transparency = BaseMaterial3D.TransparencyEnum.Alpha };
-        var mi = new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.012f, 0.012f, len) }, MaterialOverride = mat };
-        AddChild(mi);
-        mi.LookAtFromPosition((from + to) / 2, to, Mathf.Abs((to - from).Normalized().Y) > 0.99f ? Vector3.Right : Vector3.Up);
-        var tw = mi.CreateTween();
-        tw.TweenProperty(mat, "albedo_color:a", 0.0, 0.08);
-        tw.TweenCallback(Callable.From(mi.QueueFree));
+        var dir = (to - eye).Normalized();
+        if (dir == Vector3.Zero) return;
+        Vector3 muzzle;
+        var cam = GetViewport().GetCamera3D();
+        var mine = _me is not null && eye.DistanceTo(_me.Eye) < 2.5f;
+        if (mine && cam is not null && !_me!.ThirdPerson)
+            muzzle = cam.GlobalTransform * new Vector3(_me.Aiming ? 0.0f : 0.13f, _me.Aiming ? -0.06f : -0.12f, -0.75f);
+        else
+        {
+            var right = dir.Cross(Vector3.Up).Normalized();
+            muzzle = eye + dir * 0.85f + right * 0.12f + Vector3.Down * 0.2f;
+        }
+        var heavy = weapon.StartsWith("sniper") || weapon.StartsWith("shotgun") || weapon.StartsWith("rifle") || weapon.StartsWith("lmg");
+        Ashkarrow.World.Explosion.Tracer(this, muzzle, to, quiet);
+        Ashkarrow.World.Explosion.MuzzleSmoke(this, muzzle, dir, quiet ? 0.6f : heavy ? 1.3f : 0.85f);
     }
 
     void Flash(Vector3 at)

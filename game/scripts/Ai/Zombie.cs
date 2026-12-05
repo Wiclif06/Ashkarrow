@@ -38,7 +38,7 @@ public partial class Zombie : CharacterBody3D
     {
         var z = new Zombie { Id = id, Kind = kind, Health = MaxHealth(kind), CollisionLayer = Layer, CollisionMask = 1 };
         var scale = kind == ZombieKind.Brute ? 1.3f : 1f;
-        z.AddChild(new CollisionShape3D { Shape = new CapsuleShape3D { Radius = 0.32f * scale, Height = 1.8f * scale }, Position = new Vector3(0, 0.9f * scale, 0) });
+        z.AddChild(new CollisionShape3D { Shape = new CapsuleShape3D { Radius = 0.27f * scale, Height = 1.8f * scale }, Position = new Vector3(0, 0.9f * scale, 0) });
         z.Position = pos;
         z._home = pos;
         z._wanderTo = pos;
@@ -163,15 +163,110 @@ public partial class Zombie : CharacterBody3D
             }
         }
 
+        // Wall following: blocked earlier, it walks along the obstacle (same side) until the way to the target is
+        // clear, or until the way straight through the wall opens (a doorway, a gap in a fence) and it goes through.
+        // After a long stretch without an opening it turns round and tries the other way.
+        if (speed > 0 && now < _detourUntil)
+        {
+            if (Free(desired, 0.7f)) _detourUntil = 0;
+            else if (_wallNormal != Vector3.Zero && -_wallNormal.Dot(desired) > 0.15f && Free(-_wallNormal, 0.8f))
+            {
+                _detourDir = -_wallNormal;
+                _through = true;
+                desired = _detourDir;
+            }
+            else
+            {
+                if (!_through && now - _followSince > 7)
+                {
+                    _detourSide = -_detourSide;
+                    _detourDir = -_detourDir;
+                    _followSince = now;
+                }
+                // Hug the wall a little so the opening is felt as it goes by.
+                desired = _through || _wallNormal == Vector3.Zero ? _detourDir : (_detourDir - _wallNormal * 0.25f).Normalized();
+            }
+        }
         vel.X = desired.X * speed;
         vel.Z = desired.Z * speed;
         Velocity = vel;
         MoveAndSlide();
-        // Simple obstacle handling: hop / side-step when blocked.
+        for (var i = 0; i < GetSlideCollisionCount(); i++)
+        {
+            var nrm = GetSlideCollision(i).GetNormal();
+            if (Mathf.Abs(nrm.Y) < 0.5f) _wallNormal = (nrm with { Y = 0 }).Normalized();
+        }
+        // Blocked (a wall, a fence, a car): start (or keep) following it — along the wall on the side it already
+        // took, else the nearest free heading to the one wanted. A low obstacle with nothing free: hop.
         if (speed > 0 && GetRealVelocity().Length() < speed * 0.3f && IsOnFloor())
-            Velocity = Velocity with { Y = 4.5f };
+        {
+            var following = now < _detourUntil;
+            var found = false;
+            if (!following && _wallNormal != Vector3.Zero) _detourSide = PickSide(desired);
+            if (_wallNormal != Vector3.Zero)
+                foreach (var sgn in new[] { _detourSide, -_detourSide })
+                {
+                    var tan = _wallNormal.Cross(Vector3.Up) * sgn;
+                    if (!Free(tan, 0.45f)) continue;
+                    _detourDir = tan;
+                    _detourSide = sgn;
+                    found = true;
+                    break;
+                }
+            if (!found)
+                foreach (var deg in new[] { 25f, 55f, 90f, 120f, 150f })
+                {
+                    foreach (var sgn in new[] { _detourSide, -_detourSide })
+                    {
+                        var dir = desired.Rotated(Vector3.Up, Mathf.DegToRad(deg * sgn));
+                        if (!Free(dir, 0.45f)) continue;
+                        _detourDir = dir;
+                        _detourSide = sgn;
+                        found = true;
+                        break;
+                    }
+                    if (found) break;
+                }
+            if (found)
+            {
+                if (!following) _followSince = now;
+                _through = false;
+                _detourUntil = now + 12;
+            }
+            else Velocity = Velocity with { Y = 4.5f };
+        }
         return hit;
     }
+
+    /// <summary>
+    /// Which way to follow the wall just hit: feel along it both ways (up to 8 m) for an opening and take the nearer;
+    /// with none in reach, the side the target is on.
+    /// </summary>
+    float PickSide(Vector3 desired)
+    {
+        var tan = _wallNormal.Cross(Vector3.Up);
+        var toward = desired.Dot(tan) >= 0 ? 1f : -1f;
+        for (var d = 0.5f; d <= 8f; d += 0.5f)
+            foreach (var sgn in new[] { toward, -toward })
+            {
+                var at = GlobalTransform.Translated(tan * sgn * d + Vector3.Up * 0.35f);
+                if (!TestMove(at, -_wallNormal * 0.8f) && !TestMove(GlobalTransform.Translated(Vector3.Up * 0.35f), tan * sgn * d)) return sgn;
+            }
+        return toward;
+    }
+
+    double _detourUntil, _followSince;
+    bool _through;
+    Vector3 _detourDir;
+    Vector3 _wallNormal;
+    float _detourSide = 1;
+
+    /// <summary>Whether the body could move <paramref name="dist"/> metres that way (checked a little above the floor,
+    /// so kerbs and slopes do not count as walls).</summary>
+    bool Free(Vector3 dir, float dist) => !TestMove(GlobalTransform.Translated(Vector3.Up * 0.35f), dir * dist);
+
+    /// <summary>Capsule radius (for tests).</summary>
+    public const float BodyRadius = 0.27f;
 
     public float SpeedNow => new Vector2(Velocity.X, Velocity.Z).Length();
 

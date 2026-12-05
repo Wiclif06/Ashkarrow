@@ -3,7 +3,11 @@ using Godot;
 
 namespace Ashkarrow.UI;
 
-/// <summary>Main menu: login/registration against the backend, then host a local match or join one.</summary>
+/// <summary>
+/// Main menu. Returning players log in with user and password and go straight into the server. New players open the
+/// character creator: first name, last name, the survivor (browsed on the right), user and password — the account
+/// is created, the name and survivor are given to the character on the first join, and the game connects.
+/// </summary>
 public partial class MainMenu : Control
 {
     public Action<string, string, string, bool>? OnAuth;        // backendUrl, user, pass, register
@@ -11,9 +15,11 @@ public partial class MainMenu : Control
     public Action<string>? OnJoin;
     public Action? OnQuit;
 
-    LineEdit _user = null!, _pass = null!;
+    LineEdit _user = null!, _pass = null!, _first = null!, _last = null!, _newUser = null!, _newPass = null!, _newPass2 = null!;
     Label _status = null!;
-    VBoxContainer _authBox = null!, _playBox = null!;
+    VBoxContainer _authBox = null!, _playBox = null!, _createBox = null!;
+    /// <summary>Connect as soon as the login succeeds (the menu path; tests may turn it off).</summary>
+    public bool AutoConnect { get; set; } = true;
     Label _who = null!;
     Button _connectBtn = null!;
     bool _canHost;
@@ -118,8 +124,34 @@ public partial class MainMenu : Control
         _pass.Secret = true;
         _pass.TextSubmitted += _ => Submit(false);
         _authBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 8) });
-        _authBox.AddChild(Primary("ENTRAR", () => Submit(false)));
-        _authBox.AddChild(Ghost("CRIAR CONTA", () => Submit(true)));
+        _authBox.AddChild(Primary("ENTRAR NO SERVIDOR", () => Submit(false)));
+        _authBox.AddChild(Ghost("CRIAR PERSONAGEM", ShowCreator));
+
+        // Character creator.
+        _createBox = new VBoxContainer { Visible = false };
+        _createBox.AddThemeConstantOverride("separation", 6);
+        left.AddChild(_createBox);
+        _createBox.AddChild(Ui.Label("CRIAR PERSONAGEM", 18, Ui.Accent));
+        _createBox.AddChild(Ui.Label("Escolha o sobrevivente com as setas ao lado.", 12, Ui.Muted));
+        var names = new HBoxContainer();
+        names.AddThemeConstantOverride("separation", 10);
+        var firstCol = new VBoxContainer();
+        var lastCol = new VBoxContainer();
+        names.AddChild(firstCol);
+        names.AddChild(lastCol);
+        _createBox.AddChild(names);
+        _first = Field(firstCol, "Nome", "");
+        _last = Field(lastCol, "Sobrenome", "");
+        _first.CustomMinimumSize = _last.CustomMinimumSize = new Vector2(ColumnWidth / 2 - 5, 42);
+        _newUser = Field(_createBox, "Usuário (para entrar)", "");
+        _newPass = Field(_createBox, "Senha", "");
+        _newPass.Secret = true;
+        _newPass2 = Field(_createBox, "Confirmar senha", "");
+        _newPass2.Secret = true;
+        _newPass2.TextSubmitted += _ => Create();
+        _createBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 6) });
+        _createBox.AddChild(Primary("CRIAR E ENTRAR", Create));
+        _createBox.AddChild(TextButton("‹  Já tenho conta — entrar", ShowLogin));
 
         _playBox = new VBoxContainer { Visible = false };
         _playBox.AddThemeConstantOverride("separation", 10);
@@ -131,7 +163,7 @@ public partial class MainMenu : Control
         whoRow.AddChild(_who);
         _playBox.AddChild(whoRow);
         _playBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 4) });
-        _playBox.AddChild(Caption("ESCOLHA COM QUEM VOCÊ VAI NASCER"));
+        _playBox.AddChild(Caption("ENTRANDO NO SERVIDOR…"));
         _playBox.AddChild(new Control { CustomMinimumSize = new Vector2(0, 2) });
         _connectBtn = Primary("CONECTAR", Connect);
         _connectBtn.CustomMinimumSize = new Vector2(ColumnWidth, 54);
@@ -245,16 +277,64 @@ public partial class MainMenu : Control
         OnAuth?.Invoke(BackendUrl, _user.Text.Trim(), _pass.Text, register);
     }
 
+    void ShowCreator()
+    {
+        _authBox.Visible = false;
+        _createBox.Visible = true;
+        _picker.PickerVisible = true;
+        SetStatus("");
+        _first.GrabFocus();
+    }
+
+    void ShowLogin()
+    {
+        _createBox.Visible = false;
+        _authBox.Visible = true;
+        _picker.PickerVisible = false;
+        SetStatus("");
+    }
+
+    /// <summary>Test hook: the creator filled in (password left empty).</summary>
+    public void DebugShowCreator(string first, string last, string user)
+    {
+        ShowCreator();
+        _first.Text = first; _last.Text = last; _newUser.Text = user;
+    }
+
+    static string Cap(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+
+    void Create()
+    {
+        var first = Cap(_first.Text.Trim());
+        var last = Cap(_last.Text.Trim());
+        var user = _newUser.Text.Trim();
+        bool Letters(string t) => t.Length >= 2 && System.Linq.Enumerable.All(t, c => char.IsLetter(c) || c is '\'' or '-' or ' ');
+        if (!Letters(first) || !Letters(last)) { SetStatus("Digite nome e sobrenome (só letras, 2 ou mais cada)."); return; }
+        if ((first + " " + last).Length > 32) { SetStatus("Nome completo muito longo (máximo 32 letras)."); return; }
+        if (user.Length < 3) { SetStatus("O usuário precisa de 3 caracteres ou mais."); return; }
+        if (_newPass.Text.Length < 8) { SetStatus("A senha precisa de 8 caracteres ou mais."); return; }
+        if (_newPass.Text != _newPass2.Text) { SetStatus("As senhas não conferem."); return; }
+        CharacterChoice.SetName(user, $"{first} {last}");
+        CharacterChoice.SetModel(user, _picker.Selected);
+        _user.Text = user;
+        _pass.Text = _newPass.Text;
+        SetStatus("Criando personagem…");
+        OnAuth?.Invoke(BackendUrl, user, _newPass.Text, true);
+    }
+
     public void SetStatus(string text) => _status.Text = text;
 
     public void ShowPlay(string username, bool canHost)
     {
         _authBox.Visible = false;
+        _createBox.Visible = false;
         _playBox.Visible = true;
-        _picker.PickerVisible = true;
-        _who.Text = $"Conectado como {username}";
+        _picker.PickerVisible = false;
+        var name = CharacterChoice.NameFor(username);
+        _who.Text = name is null ? $"Conectado como {username}" : $"{name}  ·  {username}";
         _canHost = canHost;
         SetStatus("");
+        if (AutoConnect) CallDeferred(MethodName.Connect);
     }
 }
 

@@ -53,6 +53,9 @@ public partial class Main : Node
         GetTree().AutoAcceptQuit = false;
 
         if (_args.Contains("--server")) { StartDedicated(); return; }
+        // Borderless full screen like F11 (the autotest keeps a 1600x900 window for comparable screenshots).
+        if (!_args.Contains("--autotest") && !_args.Contains("--windowed-game"))
+            DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
         Graphics.Load();
         Graphics.ApplyViewport(GetViewport());
         Graphics.Changed += () => Graphics.ApplyViewport(GetViewport());
@@ -64,6 +67,16 @@ public partial class Main : Node
         if (_args.Contains("--autotest")) { _ = AutoTestSafe(); return; }
         if (_args.Contains("--autojoin")) { _ = AutoJoin(); return; }
         ShowMenu();
+    }
+
+    public override void _UnhandledKeyInput(InputEvent e)
+    {
+        if (e is InputEventKey { Pressed: true, Echo: false, PhysicalKeycode: Godot.Key.F11 })
+        {
+            var full = DisplayServer.WindowGetMode() is DisplayServer.WindowMode.Fullscreen or DisplayServer.WindowMode.ExclusiveFullscreen;
+            DisplayServer.WindowSetMode(full ? DisplayServer.WindowMode.Maximized : DisplayServer.WindowMode.Fullscreen);
+            GetViewport().SetInputAsHandled();
+        }
     }
 
     string? Arg(string name)
@@ -101,7 +114,7 @@ public partial class Main : Node
         _menu = new MainMenu { Theme = Ui.CreateTheme(), BackendUrl = _backendUrl, LastUser = LoadLastUser(), ServerAddress = server == "" ? "127.0.0.1" : server };
         _menuLayer.AddChild(_menu);
         _menu.SetStatus(status);
-        if (_auth is not null) _menu.ShowPlay(_auth.Username, !string.IsNullOrEmpty(_serverKey));
+        if (_auth is not null) { _menu.AutoConnect = false; _menu.ShowPlay(_auth.Username, !string.IsNullOrEmpty(_serverKey)); }
         _menu.OnQuit = Quit;
         _menu.OnAuth = async (url, user, pass, register) =>
         {
@@ -174,7 +187,7 @@ public partial class Main : Node
         Multiplayer.MultiplayerPeer = peer;
         StartServerSimulation();
         StartClient();
-        _net.RpcId(1, GameNet.MethodName.Hello, _auth!.Token, CharacterChoice.Saved ?? "");
+        _net.RpcId(1, GameNet.MethodName.Hello, _auth!.Token, CharacterChoice.ModelFor(_auth.Username) ?? CharacterChoice.Saved ?? "", CharacterChoice.NameFor(_auth.Username) ?? "");
         return null;
     }
 
@@ -194,7 +207,7 @@ public partial class Main : Node
     {
         Multiplayer.ConnectedToServer -= OnConnected;
         StartClient();
-        _net.RpcId(1, GameNet.MethodName.Hello, _auth!.Token, CharacterChoice.Saved ?? "");
+        _net.RpcId(1, GameNet.MethodName.Hello, _auth!.Token, CharacterChoice.ModelFor(_auth.Username) ?? CharacterChoice.Saved ?? "", CharacterChoice.NameFor(_auth.Username) ?? "");
     }
 
     void OnConnectionFailed()
@@ -349,7 +362,8 @@ public partial class Main : Node
 
         // Character picker: show a man and a woman, keep the woman for the match.
         var previousChoice = CharacterChoice.Saved;
-        _menu!.ShowPlay(_auth.Username, true);
+        _menu!.AutoConnect = false;
+        _menu.DebugShowCreator("Felipe", "Andrade", _auth.Username);
         _menu.SelectCharacter("m_leonard");
         await Wait(2.0);
         Shot("00b_character_male.png");
@@ -862,8 +876,12 @@ public partial class Main : Node
             me.ToggleView();
             await Wait(0.6);
             me.DebugMantle();
-            await Wait(0.25);
+            await Wait(0.12);
+            Shot("pulo_vault_3p_a.png");
+            await Wait(0.13);
             Shot("pulo_vault_3p.png");
+            await Wait(0.15);
+            Shot("pulo_vault_3p_c.png");
             await Wait(1.0);
             me.ToggleView();
             await Wait(0.3);
@@ -904,6 +922,227 @@ public partial class Main : Node
             await Wait(0.3);
             Log($"step: feet {me.GlobalPosition.Y:0.00} top {stepTop:0.00} z {st.Z:0.0} -> {me.GlobalPosition.Z:0.0}");
             if (me.GlobalPosition.Y < stepTop - 0.08f || me.GlobalPosition.Z > st.Z - 1.5f) Log("FAIL: did not walk up the 30 cm step");
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "vao")
+        {
+            // Infected squeezing through a narrow gap: a wall between it and the player with a 0.75 m opening 3 m to
+            // the side of the straight line. It has to find the gap and come through.
+            var cq = _client!;
+            var me = cq.Me!;
+            var sv = _server!;
+            await Wait(3.0);
+            var w = cq.World!;
+            // An open, flat spot: a road.
+            var road = w.Roads.OrderByDescending(r => r.A.DistanceTo(r.B)).First();
+            var a2 = road.A.Lerp(road.B, 0.55f);
+            var along = new Vector3((road.B - road.A).Normalized().X, 0, (road.B - road.A).Normalized().Y);
+            var centre = w.Ground(a2.X, a2.Y);
+            foreach (var (gap, label) in new[] { (0.75f, "vao de 75 cm"), (0.65f, "vao de 65 cm"), (0.9f, "porta estreita") })
+            {
+                var playerAt = centre + along * 5f;
+                cq.DebugTeleport(playerAt, Mathf.Atan2(along.X, along.Z));
+                sv.DebugClearZombies(centre, 40);
+                await Wait(1.0);
+                var zid = sv.DebugGapTest(1, centre, along, gap, 3f, centre - along * 6f + Vector3.Up * 0.3f);
+                var reached = -1.0;
+                for (var t = 0; t < 40; t++)
+                {
+                    await Wait(0.5);
+                    if (sv.DebugZombiePos(zid) is { } zp)
+                    {
+                        if ((zp - centre).Dot(along) > 0.6f) { reached = t * 0.5; break; }
+                        if (t % 4 == 3) Log($"  t={t * 0.5:0.0} along={(zp - centre).Dot(along):0.00} side={(zp - centre).Dot(along.Cross(Vector3.Up).Normalized()):0.00} y={zp.Y - centre.Y:0.00}");
+                    }
+                }
+                var zEnd = sv.DebugZombiePos(zid) ?? centre;
+                var sideEnd = (zEnd - centre).Dot(along.Cross(Vector3.Up).Normalized());
+                Log($"{label} ({gap:0.00} m): came through after {reached:0.0} s, side {sideEnd:0.0} (gap at 3)");
+                if (reached >= 0 && Mathf.Abs(sideEnd) > 12) Log("FAIL: it went round the wall instead of through the gap");
+                if (reached < 0) Log($"FAIL: the infected did not come through the {label}");
+                Shot($"zumbi_vao_{gap * 100:0}.png");
+                sv.DebugRemoveGapTest(zid);
+                await Wait(0.5);
+            }
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "auditoria")
+        {
+            // Map audit: ground props hanging in the air and utility poles standing on a road or street.
+            var w = _client!.World!;
+            var space = _client!.GetWorld3D().DirectSpaceState;
+            int floating = 0, checkedProps = 0;
+            var samples = new System.Collections.Generic.List<string>();
+            foreach (var (pos, half, yaw) in w.GroundProps)
+            {
+                checkedProps++;
+                var basis = new Basis(Vector3.Up, yaw);
+                var worst = 0f;
+                var hits = 0;
+                foreach (var (ax, az) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f), (0f, 0f) })
+                {
+                    var cpt = pos + basis * new Vector3(ax * half.X * 0.8f, 0, az * half.Y * 0.8f);
+                    var q = PhysicsRayQueryParameters3D.Create(cpt + Vector3.Up * 0.25f, cpt + Vector3.Down * 2f, WorldGen.LayerWorld);
+                    var r = space.IntersectRay(q);
+                    var gap = r.Count == 0 ? 2f : cpt.Y - ((Vector3)r["position"]).Y;
+                    if (gap < 0.2f) hits++;
+                    worst = Mathf.Max(worst, gap);
+                }
+                if (hits == 0)
+                {
+                    floating++;
+                    if (samples.Count < 12) samples.Add($"{pos} gap={worst:0.00}");
+                }
+            }
+            Log($"ground props={checkedProps} floating={floating}");
+            foreach (var s2 in samples) Log("  floating " + s2);
+            var onRoad = w.PoleSpots.Where(p => w.PavedClearance(p.X, p.Z) < 0).ToList();
+            Log($"poles={w.PoleSpots.Count} on the asphalt={onRoad.Count}");
+            foreach (var p in onRoad.Take(10)) Log($"  pole on road {p} clearance={w.PavedClearance(p.X, p.Z):0.0} road={w.RoadDistance(p.X, p.Z):0.0}");
+            if (floating > checkedProps / 50) Log("FAIL: too many floating props");
+            if (onRoad.Count > 0) Log("FAIL: poles on the road");
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "bases")
+        {
+            // IDs (owner = 1), the five bases, the door code, the chest, the night horde and running over.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            var sv = _server!;
+            Log("PROMOTE " + sv.Players[1].Name);
+            await Wait(4.0);
+            sv.DebugSetRole(1, "Owner");
+            sv.DebugClearStructures();
+            var gid = sv.DebugReassignId(1);
+            Log($"owner id={gid}");
+            if (gid != 1) Log("FAIL: the owner is not ID 1");
+            cq.DebugChat("/id");
+            await Wait(1.0);
+            Log("after /id: " + cq.DebugHudText());
+            var road = w.Roads.Where(r => r.Width > 6).OrderByDescending(r => r.A.DistanceTo(r.B)).First();
+            var along2 = (road.B - road.A).Normalized();
+            var along = new Vector3(along2.X, 0, along2.Y);
+            var side = along.Cross(Vector3.Up).Normalized();
+            var yawSide = Mathf.Atan2(side.X, side.Z);   // facing off the road to the side
+            var ids = new System.Collections.Generic.List<int>();
+            var prefabs = new[] { "pequena_1", "pequena_2", "pequena_3", "media_1", "media_2" };
+            for (var i = 0; i < prefabs.Length; i++)
+            {
+                var a = road.A.Lerp(road.B, 0.3f);
+                var at = new Vector3(a.X, 0, a.Y) + along * (i * 20f);
+                cq.DebugTeleport(at, yawSide + Mathf.Pi);   // face away from the road: the base goes on the verge
+                await Wait(1.2);
+                sv.DebugPlaceBase(1, prefabs[i], 1);
+                await Wait(1.5);
+                ids.Add(sv.DebugLastBaseId);
+            }
+            Log($"bases placed={sv.DebugBaseCount} on client={cq.DebugBaseNodes}");
+            if (cq.DebugBaseNodes < 5) Log("FAIL: bases missing on the client");
+            // Photos: from the road, looking at each base.
+            for (var i = 0; i < ids.Count; i++)
+            {
+                if (cq.DebugBaseDoorSpot(ids[i]) is not { } spot) continue;
+                var outward = new Vector3(Mathf.Sin(spot.Yaw), 0, Mathf.Cos(spot.Yaw));
+                var cam = spot.Pos + outward * (i < 3 ? 6f : 8.5f) + side * 2.5f;
+                var lookB = spot.Pos - cam;
+                cq.DebugTeleport(cam, Mathf.Atan2(-lookB.X, -lookB.Z));
+                await Wait(1.5);
+                Shot($"base_{prefabs[i]}.png");
+            }
+            // The owner sets the code and opens the door of the medium house.
+            var house = ids[3];
+            var door = cq.DebugBaseDoorSpot(house)!.Value;
+            cq.DebugTeleport(door.Pos, door.Yaw);
+            await Wait(1.2);
+            Log($"door spot={door.Pos} me={me.GlobalPosition}");
+            cq.DebugChat("/base senha 4321");
+            await Wait(1.0);
+            Log("after /base senha: " + cq.DebugHudText());
+            Log($"near base door={cq.DebugNearBaseDoor} (want {house})");
+            cq.DebugUseStructure();
+            await Wait(1.2);
+            Log($"owner opened: {sv.DebugBaseDoorOpen(house)} use={sv.DebugLastDoorUse}");
+            if (!sv.DebugBaseDoorOpen(house)) Log("FAIL: the owner could not open the door");
+            Shot("base_porta_aberta.png");
+            cq.DebugUseStructure();
+            await Wait(1.0);
+            // A visitor (not the owner): keypad, a wrong code, then the right one.
+            sv.DebugSetRole(1, "Player");
+            Log($"visitor id={sv.DebugReassignId(1)}");
+            cq.DebugUseStructure();
+            await Wait(1.0);
+            Log($"keypad open={cq.DebugKeypadOpen}");
+            if (!cq.DebugKeypadOpen) Log("FAIL: no keypad for a visitor");
+            Shot("base_teclado.png");
+            cq.DebugSubmitCode("0000");
+            await Wait(1.0);
+            Log("door uses: " + sv.DebugLastDoorUse);
+            Log($"wrong code: door open={sv.DebugBaseDoorOpen(house)} hud={cq.DebugHudText()}");
+            if (sv.DebugBaseDoorOpen(house)) Log("FAIL: a wrong code opened the door");
+            cq.DebugUseStructure();
+            await Wait(0.8);
+            cq.DebugSubmitCode("4321");
+            await Wait(1.2);
+            Log($"right code: door open={sv.DebugBaseDoorOpen(house)}");
+            if (!sv.DebugBaseDoorOpen(house)) Log("FAIL: the right code did not open the door");
+            sv.DebugSetRole(1, "Owner");
+            sv.DebugReassignId(1);
+            // Chest: placed on the road, opened from the front, items with Tab, refused from behind.
+            var ra = road.A.Lerp(road.B, 0.25f);
+            cq.DebugTeleport(new Vector3(ra.X, 0, ra.Y), Mathf.Atan2(along.X, along.Z));
+            await Wait(1.2);
+            Log("giving chest");
+            try { Log($"give chest ok={await sv.DebugGive(1, "base_chest")}"); }
+            catch (System.Exception e) { Log("give chest threw: " + e.Message); }
+            await Wait(1.0);
+            cq.DebugUse("base_chest");
+            await Wait(2.5);
+            var chest = sv.DebugLastChest;
+            Log($"chest placed={chest is not null} nodes={cq.DebugChestNodes}");
+            if (chest is null || cq.DebugChestSpot(chest.Value.ToString()) is not { } cs) { Log("FAIL: chest not placed"); Log("DONE"); return; }
+            var cf = new Vector3(Mathf.Sin(cs.Yaw), 0, Mathf.Cos(cs.Yaw));
+            cq.DebugTeleport(cs.Pos + cf * 1.3f, cs.Yaw);
+            me.Teleport(cs.Pos + cf * 1.3f + Vector3.Up * 0.1f);
+            await Wait(1.2);
+            Log($"near chest={cq.DebugNearChest}");
+            cq.DebugUseStructure();
+            await Wait(1.2);
+            Log($"chest open={sv.DebugChestOpen(chest.Value)}");
+            if (!sv.DebugChestOpen(chest.Value)) Log("FAIL: chest did not open from the front");
+            Shot("bau_aberto.png");
+            cq.DebugOpenChestInventory();
+            await Wait(2.0);
+            Log($"inventory with chest={cq.DebugInventoryHasContainer}");
+            if (!cq.DebugInventoryHasContainer) Log("FAIL: Tab did not show the chest");
+            Shot("bau_inventario.png");
+            cq.InventoryScreen.Close();
+            cq.DebugUseStructure();
+            await Wait(1.0);
+            cq.DebugTeleport(cs.Pos - cf * 1.3f, cs.Yaw);
+            await Wait(1.0);
+            cq.DebugUseChestId(chest.Value.ToString());
+            await Wait(1.0);
+            Log($"from behind: open={sv.DebugChestOpen(chest.Value)} hud={cq.DebugHudText()}");
+            if (sv.DebugChestOpen(chest.Value)) Log("FAIL: chest opened from behind");
+            // Night: more infected around the player.
+            cq.StaffScreen.DebugAct("time", ("hour", 22.0));
+            await Wait(1.5);
+            cq.StaffScreen.Close();
+            sv.DebugTickNight();
+            await Wait(2.0);
+            Log($"night={sv.IsNight} extra infected={sv.DebugNightZombies}");
+            if (sv.DebugNightZombies == 0) Log("FAIL: no night horde");
+            Shot("noite.png");
+            cq.StaffScreen.DebugAct("time", ("hour", 12.0));
+            // Running over an infected.
+            Log("run over: " + sv.DebugRunOverTest(1));
+            // Clean up the test's own bases and chest.
+            foreach (var id in ids) sv.DebugRemoveBase(id);
+            sv.DebugRemoveChest(chest.Value);
             Log("DONE");
             return;
         }
@@ -959,6 +1198,13 @@ public partial class Main : Node
             await Wait(2.5);
             Log("hud after base delete: " + cq.DebugHudText());
             cq.StaffScreen.ShowTab(3);
+            cq.StaffScreen.DebugAct("weather", ("mode", "Rain"), ("label", "Chuva"));
+            await Wait(2.0);
+            Log($"weather after panel: {_server.CurrentWeather}");
+            if (_server.CurrentWeather != "Rain") Log("FAIL: panel weather did not change");
+            Shot("painel_mundo.png");
+            cq.StaffScreen.DebugAct("weather", ("mode", "auto"), ("label", "auto"));
+            cq.StaffScreen.ShowTab(4);
             cq.StaffScreen.DebugAct("vehicle", ("type", "Sedan"));
             await Wait(2.5);
             Shot("painel_veiculos.png");
@@ -1306,6 +1552,16 @@ public partial class Main : Node
                 await Wait(1.0);
                 cq.DebugToggleVehicle();
                 await Wait(1.5);
+                if (cq.Driving != v)
+                {
+                    // Something parked on that side (a car, a wall): try from the other side.
+                    nearV = v.GlobalPosition + v.GlobalBasis.X * (v.Spec.Width / 2 + 1.2f) + Vector3.Up * 0.5f;
+                    cq.DebugServerTeleport?.Invoke(nearV);
+                    me.Teleport(nearV);
+                    await Wait(1.0);
+                    cq.DebugToggleVehicle();
+                    await Wait(1.5);
+                }
                 if (cq.Driving != v) { Log($"FAIL: could not get on the {t}"); continue; }
                 var cc = v.GlobalPosition + Vector3.Up * (v.Spec.Height * 0.55f);
                 cam.GlobalPosition = cc + v.GlobalBasis * new Vector3(v.Spec.Length * 0.9f + 1.5f, 0.6f, 0.8f);
@@ -1423,12 +1679,13 @@ public partial class Main : Node
             me.Teleport(p0);
             me.Rotation = new Vector3(0, Mathf.Atan2(flat.X, flat.Z), 0);
             if (me.ThirdPerson) me.ToggleView();
-            foreach (var (gun, ammo) in new[] { ("rifle_ranger", "ammo_556"), ("pistol_vk9", "ammo_9mm") })
+            foreach (var (gun, ammo) in new[] { ("rifle_ranger", "ammo_556"), ("pistol_vk9", "ammo_9mm"), ("shotgun_brakk", "ammo_12g"), ("rifle_mosin", "ammo_308") })
             {
+                if (OS.GetEnvironment("ASH_GUNS") is { Length: > 0 } only && !only.Split(',').Contains(gun)) continue;
                 await _server!.DebugGive(1, gun);
-                for (var i = 0; i < 3; i++) await _server.DebugGive(1, ammo);
+                for (var i = 0; i < 2; i++) await _server.DebugGive(1, ammo);
                 await Wait(1.0);
-                cq.DebugEquip(gun);
+                if (!cq.DebugEquip(gun)) Log($"FAIL: could not equip {gun}");
                 await Wait(1.5);
                 var pitch0 = me.DebugPitch;
                 var yaw0 = me.Rotation.Y;
@@ -1443,15 +1700,19 @@ public partial class Main : Node
                 cq.DebugReload();
                 await Wait(0.15);
                 var started = false;
-                foreach (var f in new[] { 0.2f, 0.38f, 0.62f })
+                started = me.DebugReloadT < 1;
+                foreach (var f in new[] { 0.2f, 0.29f, 0.38f, 0.52f, 0.6f, 0.8f })
                 {
-                    while (me.DebugReloadT < f && me.DebugReloadT < 1) await Wait(0.03);
-                    started |= me.DebugReloadT < 1;
+                    me.DebugReloadHold = f;
+                    await Wait(0.3);
                     Shot($"rec_{gun}_{(int)(f * 100)}.png");
                 }
+                me.DebugReloadHold = null;
                 Log($"{gun}: reload animation started={started}");
                 if (!started) Log("FAIL: reload animation did not run");
                 await Wait(spec.ReloadSeconds + 0.5);
+                cq.DebugDrop(gun);
+                await Wait(0.6);
             }
             Log("DONE");
             return;
@@ -2231,7 +2492,7 @@ public partial class Main : Node
             cq.DebugTeleport(new Vector3(-300, 0, 900), 0.3f);
             if (cq.Me!.ThirdPerson) cq.Me.ToggleView();
             await Wait(3.0);
-            foreach (var gun in new[] { "rifle_ranger", "rifle_akm", "sniper_longwatch", "shotgun_tactical", "smg_rook", "lmg_rpk", "rifle_mosin" })
+            foreach (var gun in (OS.GetEnvironment("ASH_GUNS") is { Length: > 0 } gl ? gl.Split(",") : new[] { "rifle_ranger", "rifle_akm", "sniper_longwatch", "shotgun_tactical", "smg_rook", "lmg_rpk", "rifle_mosin" }))
             {
                 if (!await _server!.DebugGive(1, gun)) { Log($"FAIL: could not give {gun}"); continue; }
                 await Wait(0.8);
