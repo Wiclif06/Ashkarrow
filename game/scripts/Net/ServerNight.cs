@@ -108,6 +108,25 @@ public partial class ServerGame
 
     StaticBody3D? _gapWall;
 
+    /// <summary>Test hook: a raised slab (a kerb of the given height) covering the far side of a line, an infected on
+    /// the low side. Remove with <see cref="DebugRemoveGapTest"/>.</summary>
+    public int DebugStepTest(Vector3 lineCentre, Vector3 across, float height, Vector3 zombieAt)
+    {
+        var slab = new StaticBody3D { Name = "StepTest", CollisionLayer = WorldGen.LayerWorld, CollisionMask = 0 };
+        var fwd = across.Normalized();
+        var side = fwd.Cross(Vector3.Up).Normalized();
+        var size = new Vector3(40f, height + 1f, 20f);
+        var xf = new Transform3D(new Basis(side, Vector3.Up, fwd), lineCentre + fwd * 10f + Vector3.Up * (height - size.Y / 2));
+        slab.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size }, Transform = xf });
+        slab.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = size }, Transform = xf });
+        AddChild(slab);
+        _gapWall = slab;
+        var z = Zombie.Create(_nextZombieId++, ZombieKind.Common, zombieAt);
+        _zombies[z.Id] = z;
+        AddChild(z);
+        return z.Id;
+    }
+
     public Vector3? DebugZombiePos(int id) => _zombies.TryGetValue(id, out var z) ? z.GlobalPosition : null;
 
     public void DebugRemoveGapTest(int id)

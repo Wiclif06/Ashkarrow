@@ -60,6 +60,11 @@ public partial class ClientGame
         _vehicles[id] = v;
     }
 
+    public void OnVehicleFuel(int id, float litres)
+    {
+        if (_vehicles.TryGetValue(id, out var v)) v.Fuel = litres;
+    }
+
     public void OnVehicleDamage(int id, float damage)
     {
         if (_vehicles.TryGetValue(id, out var v)) v.SetDamage(damage);
@@ -153,7 +158,7 @@ public partial class ClientGame
             }
             // Speed, revs and gear live in the HUD's instrument cluster, not over the car.
             _hud.SetDash(new UI.DashState(v.Spec.Kind, v.Kmh, v.Rpm, Vehicle.Redline, v.GearLabel, v.Manual, v.EngineRunning, v.Crank,
-                v.Clutch, v.Handbrake, v.Damage, v.Spec.Kind == "heli" ? v.AboveGround() : 0, v.RotorSpeed));
+                v.Clutch, v.Handbrake, v.Damage, v.Spec.Kind == "heli" ? v.AboveGround() : 0, v.RotorSpeed, v.FuelFraction, Mathf.Max(v.Fuel, 0)));
         }
         else _hud.SetDash(null);
         _hud.Mini.Speed = _driving is { } dr ? dr.LinearVelocity.Length() : 0;

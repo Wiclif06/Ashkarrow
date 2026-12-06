@@ -29,7 +29,8 @@ public partial class Zombie : CharacterBody3D
     readonly RandomNumberGenerator _rng = new();
 
     public float WalkSpeed => Kind switch { ZombieKind.Runner => 1.6f, ZombieKind.Brute => 1.0f, _ => 1.2f };
-    public float RunSpeed => Kind switch { ZombieKind.Runner => 6.6f, ZombieKind.Military => 4.6f, ZombieKind.Brute => 3.4f, _ => 4.0f };
+    // 20 % slower than before (6.6, 4.6, 3.4, 4.0): a sprinting survivor (5.2 m/s) can outrun all but the runners.
+    public float RunSpeed => Kind switch { ZombieKind.Runner => 5.3f, ZombieKind.Military => 3.7f, ZombieKind.Brute => 2.7f, _ => 3.2f };
     public float Damage => Kind switch { ZombieKind.Brute => 24, ZombieKind.Military => 15, ZombieKind.Runner => 9, _ => 11 };
     public static float MaxHealth(ZombieKind k) => k switch { ZombieKind.Brute => 320, ZombieKind.Military => 140, ZombieKind.Runner => 70, _ => 100 };
     public float HeadHeight => Kind == ZombieKind.Brute ? 1.9f : 1.48f;
@@ -198,7 +199,8 @@ public partial class Zombie : CharacterBody3D
         }
         // Blocked (a wall, a fence, a car): start (or keep) following it — along the wall on the side it already
         // took, else the nearest free heading to the one wanted. A low obstacle with nothing free: hop.
-        if (speed > 0 && GetRealVelocity().Length() < speed * 0.3f && IsOnFloor())
+        if (speed > 0 && GetRealVelocity().Length() < speed * 0.5f && IsOnFloor() && TryStep(desired)) { }
+        else if (speed > 0 && GetRealVelocity().Length() < speed * 0.3f && IsOnFloor())
         {
             var following = now < _detourUntil;
             var found = false;
@@ -236,6 +238,29 @@ public partial class Zombie : CharacterBody3D
             else Velocity = Velocity with { Y = 4.5f };
         }
         return hit;
+    }
+
+    /// <summary>Highest step (kerb, doorstep, low ledge) the infected walks up without a hop.</summary>
+    public const float StepHeight = 0.45f;
+
+    /// <summary>
+    /// Kerbs and steps: when the body is stopped by something low, lift it onto it — if there is head room above and
+    /// the way ahead is clear at that height (a real wall stays a wall).
+    /// </summary>
+    bool TryStep(Vector3 desired)
+    {
+        if (desired == Vector3.Zero) return false;
+        var flat = (desired with { Y = 0 }).Normalized();
+        var at = GlobalTransform;
+        // Something in the way just above the feet? (Not a slope or nothing at all.)
+        if (!TestMove(at.Translated(Vector3.Up * 0.03f), flat * 0.3f)) return false;
+        if (TestMove(at, Vector3.Up * StepHeight)) return false;                         // no head room
+        var raised = at.Translated(Vector3.Up * StepHeight);
+        if (TestMove(raised, flat * 0.35f)) return false;                                // still blocked up there: a wall
+        GlobalPosition += Vector3.Up * StepHeight + flat * 0.18f;
+        Velocity = Velocity with { Y = -1f };
+        _detourUntil = 0;
+        return true;
     }
 
     /// <summary>

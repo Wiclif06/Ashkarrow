@@ -16,7 +16,7 @@ namespace Ashkarrow.Net;
 /// </summary>
 public partial class ClientGame
 {
-    readonly Dictionary<int, (Node3D Root, Door Door, BasePrefabs.Spec Spec, Vector3 Pos, float Yaw, int Owner, string OwnerName)> _baseNodes = new();
+    readonly Dictionary<int, (Node3D Root, Door? Door, BasePrefabs.Spec Spec, Vector3 Pos, float Yaw, int Owner, string OwnerName, string Breaches)> _baseNodes = new();
     readonly Dictionary<string, (Chest Node, Vector3 Pos, float Yaw)> _chestNodes = new();
     int _nearBaseDoor = -1;
     string? _nearChest;
@@ -40,23 +40,38 @@ public partial class ClientGame
             var pos = new Vector3(b.GetProperty("x").GetSingle(), b.GetProperty("y").GetSingle(), b.GetProperty("z").GetSingle());
             var yaw = b.GetProperty("yaw").GetSingle();
             var open = b.GetProperty("open").GetBoolean();
-            if (_baseNodes.TryGetValue(id, out var have))
+            var breachList = b.TryGetProperty("breaches", out var br) ? br.EnumerateArray().Select(x => x.GetString()!).ToList() : new List<string>();
+            var breachKey = string.Join(",", breachList.OrderBy(x => x));
+            if (_baseNodes.TryGetValue(id, out var have) && have.Breaches != breachKey)
             {
-                if (have.Door.IsOpen != open) have.Door.SetOpen(open, instant: true);
+                // A wall section came down (or was repaired): rebuild the shell with its holes.
+                have.Root.QueueFree();
+                have.Door?.QueueFree();
+                _baseNodes.Remove(id);
+                have = default;
+            }
+            if (have.Root is not null)
+            {
+                if (have.Door is not null && have.Door.IsOpen != open) have.Door.SetOpen(open, instant: true);
                 _baseNodes[id] = have with { Owner = b.GetProperty("owner").GetInt32(), OwnerName = b.GetProperty("ownerName").GetString() ?? "" };
                 continue;
             }
-            var root = BasePrefabs.Build(spec, pos, yaw);
+            var root = BasePrefabs.Build(spec, pos, yaw, breaches: breachList);
             AddChild(root);
-            var door = Door.Create(new DoorDef(BaseDoorIdOffset + id, BasePrefabs.DoorHinge(spec, pos, yaw), BasePrefabs.DoorW, BasePrefabs.DoorH), visuals: true, collision: true);
+            Door? door = null;
+            if (!breachList.Contains(BasePrefabs.DoorCellKey(spec)))
+            {
+            door = Door.Create(new DoorDef(BaseDoorIdOffset + id, BasePrefabs.DoorHinge(spec, pos, yaw), BasePrefabs.DoorW, BasePrefabs.DoorH), visuals: true, collision: true);
             AddChild(door);
+            door.Dress(spec.Style, BasePrefabs.DoorW, BasePrefabs.DoorH);
             door.SetOpen(open, instant: true);
-            _baseNodes[id] = (root, door, spec, pos, yaw, b.GetProperty("owner").GetInt32(), b.GetProperty("ownerName").GetString() ?? "");
+            }
+            _baseNodes[id] = (root, door, spec, pos, yaw, b.GetProperty("owner").GetInt32(), b.GetProperty("ownerName").GetString() ?? "", breachKey);
         }
         foreach (var gone in _baseNodes.Keys.Where(k => !seenBases.Contains(k)).ToList())
         {
             _baseNodes[gone].Root.QueueFree();
-            _baseNodes[gone].Door.QueueFree();
+            _baseNodes[gone].Door?.QueueFree();
             _baseNodes.Remove(gone);
         }
         var seenChests = new HashSet<string>();
@@ -68,7 +83,7 @@ public partial class ClientGame
             if (_chestNodes.TryGetValue(id, out var have)) { if (have.Node.IsOpen != open) have.Node.SetOpen(open, instant: true); continue; }
             var pos = new Vector3(c.GetProperty("x").GetSingle(), c.GetProperty("y").GetSingle(), c.GetProperty("z").GetSingle());
             var yaw = c.GetProperty("yaw").GetSingle();
-            var node = Chest.Create(id, pos, yaw);
+            var node = Chest.Create(id, pos, yaw, c.TryGetProperty("kind", out var kp) ? kp.GetString() : null);
             AddChild(node);
             node.SetOpen(open, instant: true);
             _chestNodes[id] = (node, pos, yaw);
@@ -82,7 +97,7 @@ public partial class ClientGame
 
     public void OnBaseDoor(int id, bool open)
     {
-        if (_baseNodes.TryGetValue(id, out var b)) b.Door.SetOpen(open);
+        if (_baseNodes.TryGetValue(id, out var b)) b.Door?.SetOpen(open);
     }
 
     public void OnChestState(string id, bool open)
@@ -153,13 +168,14 @@ public partial class ClientGame
         var best = 1.9f;
         foreach (var (id, b) in _baseNodes)
         {
+            if (b.Door is null) continue;
             var d = BasePrefabs.DoorCenter(b.Spec, b.Pos, b.Yaw).DistanceTo(chestPt);
             if (d < best) { best = d; _nearBaseDoor = id; }
         }
         foreach (var (id, c) in _chestNodes)
         {
-            if (!Chest.InFront(c.Pos, c.Yaw, _me.GlobalPosition, 1.9f)) continue;
-            var d = c.Pos.DistanceTo(_me.GlobalPosition);
+            if (!Chest.InFront(c.Pos, c.Yaw, _me.GlobalPosition, 1.5f + c.Node.Kind.D / 2)) continue;
+            var d = c.Pos.DistanceTo(_me.GlobalPosition) - c.Node.Kind.D / 2;
             if (d < best) { best = d; _nearChest = id; _nearBaseDoor = -1; }
         }
         if (_inv.IsOpen) return;
@@ -167,14 +183,16 @@ public partial class ClientGame
         {
             var b = _baseNodes[_nearBaseDoor];
             var mine = b.OwnerName != "" ? $" — base de {b.OwnerName}" : "";
-            _hud.SetPrompt(b.Door.IsOpen ? "[E] Fechar porta" : $"[E] Abrir porta{mine}");
+            _hud.SetPrompt(b.Door!.IsOpen ? "[E] Fechar porta" : $"[E] Abrir porta{mine}");
             _nearDoor = -1;
             _nearContainer = null;
             _nearTrader = false;
         }
         else if (_nearChest is not null)
         {
-            _hud.SetPrompt(_chestNodes[_nearChest].Node.IsOpen ? "[E] Fechar o baú   ·   [Tab] Ver o que tem dentro" : "[E] Abrir o baú");
+            var k = _chestNodes[_nearChest].Node.Kind;
+            var what = k.Name.ToLowerInvariant();
+            _hud.SetPrompt(_chestNodes[_nearChest].Node.IsOpen ? $"[E] Fechar {what}   ·   [Tab] Ver o que tem dentro" : k.Safe ? $"[E] Abrir {what} (trancado: só o dono)" : $"[E] Abrir {what}");
             _nearDoor = -1;
             _nearContainer = null;
             _nearTrader = false;
@@ -209,7 +227,7 @@ public partial class ClientGame
     public void DebugSubmitCode(string code) => SubmitCode(code);
     public void DebugUseChestId(string id) => ToServer(GameNet.MethodName.UseStructure, "chest", id, "");
     public bool DebugInventoryHasContainer => _inv.IsOpen && _inv.ContainerId is not null;
-    public bool DebugClientBaseDoorOpen(int id) => _baseNodes.TryGetValue(id, out var b) && b.Door.IsOpen;
+    public bool DebugClientBaseDoorOpen(int id) => _baseNodes.TryGetValue(id, out var b) && b.Door?.IsOpen == true;
     public (Vector3 Pos, float Yaw)? DebugBaseDoorSpot(int id)
     {
         if (!_baseNodes.TryGetValue(id, out var b)) return null;

@@ -84,6 +84,12 @@ public partial class GameNet : Node
     public void ChestState(string id, bool open) => Client?.OnChestState(id, open);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Charges(string json) => Client?.OnCharges(json);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void BaseBreach(int baseId, string cell) => Client?.OnBaseBreach(baseId, cell);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void CodePrompt(int baseId, string title) => Client?.OnCodePrompt(baseId, title);
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
@@ -212,6 +218,9 @@ public partial class GameNet : Node
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void VehicleBurnt(int id) => Client?.OnVehicleBurnt(id);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void VehicleFuel(int id, float litres) => Client?.OnVehicleFuel(id, litres);
 
     /// <summary>kind 0 LPG bottle, 1 propane, 2 fuel pump (index = explosive id), 3 vehicle (index = vehicle id).</summary>
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]

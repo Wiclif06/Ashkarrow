@@ -87,7 +87,8 @@ public partial class GraphicsPanel : PanelContainer
             Quality.Low => "Baixo: sombras curtas, sem neblina volumétrica nem oclusão de ambiente, grama só perto. Para PCs fracos.",
             Quality.Medium => "Médio: sombras médias, oclusão de ambiente, sem neblina volumétrica.",
             Quality.High => "Alto: sombras em 4 camadas, neblina volumétrica, reflexos em tela.",
-            _ => "Ultra: sombras longas e suaves, iluminação indireta (SSIL), mais grama. Exige placa de vídeo forte.",
+            Quality.Ultra => "Ultra: sombras longas e suaves, iluminação indireta (SSIL), mais grama. Exige placa de vídeo forte.",
+            _ => "Ultra realista: luz indireta e oclusão de ambiente na qualidade máxima, sombras que endurecem no contato e suavizam com a distância, máxima distância de visão e grama densa. Para placas de vídeo topo de linha.",
         } + "  Se travar, reduza a resolução 3D para 75% — o FSR 2 mantém a imagem nítida.";
         _syncing = false;
     }

@@ -5,7 +5,7 @@ namespace Ashkarrow.UI;
 /// <summary>What the instrument cluster shows (filled by the client from the vehicle being driven).</summary>
 public record struct DashState(
     string Kind, float Kmh, float Rpm, float Redline, string Gear, bool Manual, bool Running, float Crank,
-    float Clutch, bool Handbrake, float Damage, float Altitude, float Rotor);
+    float Clutch, bool Handbrake, float Damage, float Altitude, float Rotor, float Fuel = 1, float FuelL = 0);
 
 /// <summary>
 /// Instrument cluster in the bottom-right corner while driving: a tachometer with the red zone, the gear in its
@@ -115,6 +115,7 @@ public partial class Dashboard : Control
             ("EMBREAGEM", Amber, _s.Clutch > 0.5f),
             ("FREIO", Red, _s.Handbrake),
             ("AVARIA", _s.Damage >= 1 ? Red : Amber, _s.Damage >= 0.5f),
+            ("RESERVA", _s.Fuel <= 0.01f ? Red : Amber, _s.Fuel < 0.12f),
         };
         var ly = 140f;
         var lx = x0;
@@ -127,6 +128,16 @@ public partial class Dashboard : Control
             DrawCircle(new Vector2(lx + 5, ly - 4), 4, lit ? on : Off);
             DrawString(font, new Vector2(lx + 13, ly), label, HorizontalAlignment.Left, -1, 11, lit ? new Color(1, 1, 1, 0.9f) : new Color(1, 1, 1, 0.3f));
             lx += w;
+        }
+
+        // Fuel gauge: a bar from E to F with the litres left.
+        {
+            var fy = ly + 22; var fx = x0; const float fw = 150;
+            DrawString(font, new Vector2(fx, fy), "E", HorizontalAlignment.Left, -1, 11, new Color(1, 1, 1, 0.6f));
+            DrawRect(new Rect2(fx + 12, fy - 9, fw, 8), new Color(1, 1, 1, 0.12f));
+            var fc = _s.Fuel < 0.12f ? (_s.Fuel <= 0.01f ? Red : Amber) : new Color(0.85f, 0.85f, 0.82f);
+            DrawRect(new Rect2(fx + 12, fy - 9, fw * Mathf.Clamp(_s.Fuel, 0, 1), 8), fc);
+            DrawString(font, new Vector2(fx + fw + 16, fy), $"F  {_s.FuelL:0} L", HorizontalAlignment.Left, -1, 11, new Color(1, 1, 1, 0.6f));
         }
 
         // Controls line under the gauges.

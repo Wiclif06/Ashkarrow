@@ -35,6 +35,9 @@ public partial class ServerGame
         public int Owner { get; set; }
         public string? CodeHash { get; set; }
         public string Salt { get; set; } = "";
+        /// <summary>Blown-out wall sections ("face:index") and the C4 hits taken by the others.</summary>
+        public List<string> Breaches { get; set; } = new();
+        public Dictionary<string, int> Hits { get; set; } = new();
         [System.Text.Json.Serialization.JsonIgnore] public Vector3 Pos => new(X, Y, Z);
     }
 
@@ -46,7 +49,13 @@ public partial class ServerGame
         public float Z { get; set; }
         public float Yaw { get; set; }
         public int PlacedBy { get; set; }
+        /// <summary>Item id of the container (<see cref="StorageKinds"/>); old saves have none: the wooden chest.</summary>
+        public string Kind { get; set; } = "base_chest";
+        /// <summary>Safes: C4 blasts taken, and cracked open for good.</summary>
+        public int Blasts { get; set; }
+        public bool Broken { get; set; }
         [System.Text.Json.Serialization.JsonIgnore] public Vector3 Pos => new(X, Y, Z);
+        [System.Text.Json.Serialization.JsonIgnore] public StorageKind Spec => StorageKinds.Get(Kind);
     }
 
     List<PlacedBase>? _bases;
@@ -86,8 +95,8 @@ public partial class ServerGame
 
     string StructuresJson() => JsonSerializer.Serialize(new
     {
-        bases = Bases.Select(b => new { id = b.Id, prefab = b.Prefab, x = b.X, y = b.Y, z = b.Z, yaw = b.Yaw, owner = b.Owner, ownerName = NameById(b.Owner), open = _baseDoorOpen.Contains(b.Id) }),
-        chests = Chests.Select(c => new { id = c.Id, x = c.X, y = c.Y, z = c.Z, yaw = c.Yaw, open = _chestOpen.Contains(c.Id) }),
+        bases = Bases.Select(b => new { id = b.Id, prefab = b.Prefab, x = b.X, y = b.Y, z = b.Z, yaw = b.Yaw, owner = b.Owner, ownerName = NameById(b.Owner), open = _baseDoorOpen.Contains(b.Id), breaches = b.Breaches }),
+        chests = Chests.Select(c => new { id = c.Id, kind = c.Kind, x = c.X, y = c.Y, z = c.Z, yaw = c.Yaw, open = _chestOpen.Contains(c.Id), owner = c.PlacedBy, broken = c.Broken }),
     }, Json);
 
     void SendStructuresTo(int peer) => _net.RpcId(peer, GameNet.MethodName.Structures, StructuresJson());
@@ -114,7 +123,7 @@ public partial class ServerGame
                 top = Mathf.Max(top, _world.Height(w.X, w.Z));
             }
         if (top < WorldGen.WaterLevel + 0.2f) { Notice(staff, "Não dá para construir na água."); return; }
-        if (Bases.Any(b => new Vector2(b.X - centre.X, b.Z - centre.Z).Length() < 14)) { Notice(staff, "Já existe uma base muito perto daqui."); return; }
+        if (Bases.Any(b => BasePrefabs.All.TryGetValue(b.Prefab, out var other) && new Vector2(b.X - centre.X, b.Z - centre.Z).Length() < BasePrefabs.Radius(other) + BasePrefabs.Radius(spec) + 3)) { Notice(staff, "Já existe uma base muito perto daqui."); return; }
         var b = new PlacedBase { Id = Bases.Count == 0 ? 1 : Bases.Max(x => x.Id) + 1, Prefab = prefab, X = centre.X, Y = top + 0.02f, Z = centre.Z, Yaw = yaw, Owner = ownerId, Salt = Guid.NewGuid().ToString("N") };
         Bases.Add(b);
         Save("bases-placed.json", Bases);
@@ -159,7 +168,8 @@ public partial class ServerGame
             Notice(p, $"Senha da base #{b.Id} definida. Quem souber a senha pode abrir a porta.");
             return;
         }
-        Notice(p, "Use: /base  ·  /base senha 1234");
+        if (a[0] is "reparar" or "consertar") { _ = RepairBase(p); return; }
+        Notice(p, "Use: /base  ·  /base senha 1234  ·  /base reparar");
     }
 
     bool OwnsOrStaff(ServerPlayer p, PlacedBase b) => p.GameId == b.Owner || IsOwner(p);
@@ -171,6 +181,7 @@ public partial class ServerGame
         DebugLastDoorUse += b is null ? $" | no base {id}" : $" | base {id} owner {b.Owner} me#{p.GameId} {p.Role} open={_baseDoorOpen.Contains(id)} code={b.CodeHash is not null}";
         if (b is null || !BasePrefabs.All.TryGetValue(b.Prefab, out var spec)) return;
         if (BasePrefabs.DoorCenter(spec, b.Pos, b.Yaw).DistanceTo(p.Pos + Vector3.Up) > 2.6f) { DebugLastDoorUse += $" too far from {BasePrefabs.DoorCenter(spec, b.Pos, b.Yaw)}"; return; }
+        if (b.Breaches.Contains(BasePrefabs.DoorCellKey(spec))) { Notice(p, "A porta foi arrancada por uma explosão. /base reparar para refazer."); return; }
         if (_baseDoorOpen.Contains(id)) { SetBaseDoor(b, false); return; }   // anybody can pull a door shut
         if (OwnsOrStaff(p, b) || _baseUnlocked.Contains((id, p.Peer))) { SetBaseDoor(b, true); return; }
         if (b.CodeHash is null) { Notice(p, "Porta trancada. O dono ainda não definiu uma senha."); return; }
@@ -197,9 +208,33 @@ public partial class ServerGame
         Notice(p, fails >= 3 ? "Senha errada 3 vezes: teclado bloqueado por 1 minuto." : "Senha errada.");
     }
 
+    /// <summary>When each base door was opened (it has a door closer: see <see cref="TickBaseDoors"/>).</summary>
+    readonly Dictionary<int, double> _baseDoorOpenedAt = new();
+    /// <summary>Seconds a base door stays open before its closer pulls it shut (while nobody stands in the doorway).</summary>
+    public const double DoorCloseAfter = 12;
+
+    /// <summary>
+    /// Base doors have a closer, as real security doors do: left open, they swing shut by themselves after a while,
+    /// unless someone is standing in the doorway. A forgotten door no longer leaves the base open all night.
+    /// </summary>
+    void TickBaseDoors()
+    {
+        if (_baseDoorOpen.Count == 0) return;
+        foreach (var id in _baseDoorOpen.ToList())
+        {
+            var b = Bases.FirstOrDefault(x => x.Id == id);
+            if (b is null || !BasePrefabs.All.TryGetValue(b.Prefab, out var spec)) continue;
+            if (_now - _baseDoorOpenedAt.GetValueOrDefault(id, _now) < DoorCloseAfter) continue;
+            var door = BasePrefabs.DoorCenter(spec, b.Pos, b.Yaw);
+            if (_players.Values.Any(p => p.Alive && (p.Pos + Vector3.Up).DistanceTo(door) < 1.6f)) { _baseDoorOpenedAt[id] = _now - DoorCloseAfter + 2; continue; }
+            SetBaseDoor(b, false);
+        }
+    }
+
     void SetBaseDoor(PlacedBase b, bool open)
     {
-        if (open) _baseDoorOpen.Add(b.Id); else _baseDoorOpen.Remove(b.Id);
+        if (open) { _baseDoorOpen.Add(b.Id); _baseDoorOpenedAt[b.Id] = _now; } else _baseDoorOpen.Remove(b.Id);
+        if (_baseBodies.TryGetValue(b.Id, out var body)) body.Door?.SetOpen(open, instant: true);
         _net.Rpc(GameNet.MethodName.BaseDoor, b.Id, open);
     }
 
@@ -207,24 +242,32 @@ public partial class ServerGame
 
     async Task PlaceChest(ServerPlayer p, ItemDto item)
     {
+        var kind = StorageKinds.Get(item.DefinitionId);
         var fwd = (-new Basis(Vector3.Up, p.Yaw).Z with { Y = 0 }).Normalized();
-        var at = p.Pos + fwd * 1.2f;
+        var at = p.Pos + fwd * (0.75f + kind.D / 2);
         // Rest on whatever floor is there (terrain or a base slab).
         var space = GetWorld3D().DirectSpaceState;
         var hit = space.IntersectRay(PhysicsRayQueryParameters3D.Create(at + Vector3.Up * 1.4f, at + Vector3.Down * 3f, WorldGen.LayerWorld));
         var y = hit.Count > 0 ? ((Vector3)hit["position"]).Y : _world.Height(at.X, at.Z);
         at = at with { Y = y };
-        if (Mathf.Abs(y - p.Pos.Y) > 1.2f) { Notice(p, "Não dá para colocar o baú aí."); return; }
-        if (Chests.Any(c => c.Pos.DistanceTo(at) < 1.1f)) { Notice(p, "Já tem um baú aqui."); return; }
+        if (Mathf.Abs(y - p.Pos.Y) > 1.2f) { Notice(p, $"Não dá para colocar {kind.Name.ToLowerInvariant()} aí."); return; }
+        // Room for it: nothing solid where the body would stand, and no other container overlapping.
+        // (from 20 cm up, so the slope of the ground or a kerb does not count as "in the way").
+        var box = new BoxShape3D { Size = new Vector3(kind.W - 0.04f, Mathf.Max(0.1f, kind.TotalH - 0.22f), kind.D - 0.04f) };
+        var shapeQ = new PhysicsShapeQueryParameters3D { Shape = box, Transform = new Transform3D(new Basis(Vector3.Up, p.Yaw), at + Vector3.Up * (0.2f + box.Size.Y / 2)), CollisionMask = WorldGen.LayerWorld };
+        if (space.IntersectShape(shapeQ, 1).Count > 0) { Notice(p, "Sem espaço aqui. Procure um lugar livre."); return; }
+        if (Chests.Any(c => new Vector2(c.X - at.X, c.Z - at.Z).Length() < (c.Spec.W + kind.W) * 0.4f && Mathf.Abs(c.Y - at.Y) < 1f)) { Notice(p, "Já tem um baú aqui."); return; }
         p.Busy = true;
         try
         {
-            var created = await _api.CreateStorage(new Vec3(at.X, at.Y, at.Z), 120, 30);
+            var created = await _api.CreateStorage(new Vec3(at.X, at.Y, at.Z), kind.MaxKg, kind.Slots);
             await _api.Consume(BackendClient.NewOp(), item.Id, 1, p.CharacterId);
-            Chests.Add(new PlacedChest { Id = created.Id, X = at.X, Y = at.Y, Z = at.Z, Yaw = p.Yaw, PlacedBy = p.GameId });
+            Chests.Add(new PlacedChest { Id = created.Id, X = at.X, Y = at.Y, Z = at.Z, Yaw = p.Yaw, PlacedBy = p.GameId, Kind = kind.Id });
             Save("chests.json", Chests);
             BroadcastStructures();
-            Notice(p, "Baú colocado. [E] na frente dele abre e fecha a tampa; aberto, Tab mostra o que tem dentro.");
+            Notice(p, kind.Safe
+                ? $"{kind.Name} instalado ({kind.Slots} espaços, {kind.MaxKg:0} kg). Só você (e o dono da base onde ele está) abre. [E] abre e fecha a porta; aberto, Tab mostra o que tem dentro."
+                : $"{kind.Name} colocado ({kind.Slots} espaços, {kind.MaxKg:0} kg). [E] na frente abre e fecha; aberto, Tab mostra o que tem dentro.");
         }
         catch (BackendException e) { Notice(p, "Falhou: " + e.Message); }
         finally { p.Busy = false; }
@@ -235,20 +278,21 @@ public partial class ServerGame
     /// <summary>In front of the chest, within reach, with a clear line from the eyes to the lid.</summary>
     bool ChestReachable(ServerPlayer p, PlacedChest c)
     {
-        if (!Chest.InFront(c.Pos, c.Yaw, p.Pos)) return false;
+        if (!Chest.InFront(c.Pos, c.Yaw, p.Pos, 1.6f + c.Spec.D / 2)) return false;
         var eye = p.Pos + Vector3.Up * (p.Crouch ? 1.0f : 1.55f);
-        var target = c.Pos + Vector3.Up * (Chest.H + 0.05f);
+        var target = c.Pos + Vector3.Up * Mathf.Min(c.Spec.TotalH * 0.8f, 1.3f) + new Basis(Vector3.Up, c.Yaw) * new Vector3(0, 0, c.Spec.D / 2 + 0.03f);
         var space = GetWorld3D().DirectSpaceState;
         var q = PhysicsRayQueryParameters3D.Create(eye, target, WorldGen.LayerWorld);
         var hit = space.IntersectRay(q);
-        return hit.Count == 0 || ((Vector3)hit["position"]).DistanceTo(target) < 0.75f;   // the chest itself is not "in the way"
+        return hit.Count == 0 || ((Vector3)hit["position"]).DistanceTo(target) < 0.35f;   // the container's own front is not "in the way"
     }
 
     void UseChest(ServerPlayer p, Guid id)
     {
         var c = Chests.FirstOrDefault(x => x.Id == id);
         if (c is null) return;
-        if (!ChestReachable(p, c)) { Notice(p, "Fique de frente para o baú, perto dele."); return; }
+        if (!ChestReachable(p, c)) { Notice(p, $"Fique de frente para {Article(c.Spec)}, perto."); return; }
+        if (c.Spec.Safe && !_chestOpen.Contains(id) && !MaySafe(p, c)) { Notice(p, $"{c.Spec.Name} trancado. Só o dono abre."); LockedRattle(p, c); return; }
         var open = !_chestOpen.Contains(id);
         if (open) _chestOpen.Add(id); else _chestOpen.Remove(id);
         _net.Rpc(GameNet.MethodName.ChestState, id.ToString(), open);
@@ -262,9 +306,23 @@ public partial class ServerGame
         title = "";
         var c = Chests.FirstOrDefault(x => x.Id == id);
         if (c is null || !_chestOpen.Contains(id) || !ChestReachable(p, c)) return false;
-        title = "Baú";
+        title = c.Spec.Name;
         return true;
     }
+
+    static string Article(StorageKind k) => (k.Name.StartsWith("Caixa") ? "a " : "o ") + k.Name.ToLowerInvariant();
+
+    /// <summary>Safes open only for whoever installed them, the owner of the base they stand in, and the staff.</summary>
+    bool MaySafe(ServerPlayer p, PlacedChest c)
+    {
+        if (c.Broken || p.GameId == c.PlacedBy || p.IsAdmin) return true;
+        foreach (var b in Bases)
+            if (b.Owner == p.GameId && BasePrefabs.All.TryGetValue(b.Prefab, out var spec) && BasePrefabs.Inside(spec, b.Pos, b.Yaw, c.Pos)) return true;
+        return false;
+    }
+
+    /// <summary>A locked safe rattles: the denied click for whoever tried it.</summary>
+    void LockedRattle(ServerPlayer p, PlacedChest c) => _net.RpcId(p.Peer, GameNet.MethodName.Effect, 9, c.Pos + Vector3.Up * 0.6f, c.Pos + Vector3.Up * 0.6f);
 
     public void OnUseStructure(int peer, string kind, string id, string arg)
     {
@@ -306,6 +364,8 @@ public partial class ServerGame
     public void DebugCommand(int peer, string text) { if (_players.TryGetValue(peer, out var p)) TryCommand(p, text); }
     public bool DebugChestOpen(Guid id) => _chestOpen.Contains(id);
     public Guid? DebugLastChest => Chests.Count == 0 ? null : Chests[^1].Id;
+    public string DebugChestKind(Guid id) => Chests.FirstOrDefault(c => c.Id == id)?.Kind ?? "";
+    public void DebugSetChestOwner(Guid id, int gameId) { if (Chests.FirstOrDefault(c => c.Id == id) is { } c) c.PlacedBy = gameId; }
     public void DebugRemoveChest(Guid id)
     {
         Chests.RemoveAll(c => c.Id == id);

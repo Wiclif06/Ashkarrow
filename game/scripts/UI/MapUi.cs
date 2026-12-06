@@ -18,6 +18,10 @@ public partial class MapUi : Control
     public bool IsOpen => Visible;
     /// <summary>The rendered map (null until it is built), shared with the HUD minimap.</summary>
     public Texture2D? Texture => _texture;
+    /// <summary>Flat, clean rendering for the minimap.</summary>
+    public Texture2D? CleanTexture => _clean;
+    ImageTexture? _clean;
+    System.Threading.Tasks.Task<Image>? _buildClean;
     /// <summary>Current position and yaw of the local player (null when there is none).</summary>
     public Func<(Vector3 Pos, float Yaw)?>? Player;
     /// <summary>Temporary waypoint (right click), world X/Z. Shown here, on the compass and as a light beam in the world.</summary>
@@ -81,6 +85,7 @@ public partial class MapUi : Control
     {
         _world = world;
         _build = Task.Run(() => world.MapImage(ImageSize));
+        _buildClean = Task.Run(() => world.MapImage(3072, clean: true));
     }
 
     public bool Ready => _texture is not null;
@@ -115,6 +120,12 @@ public partial class MapUi : Control
             if (!b.IsFaulted) _texture = ImageTexture.CreateFromImage(b.Result);
             else GD.PushError($"map image failed: {b.Exception}");
             _build = null;
+        }
+        if (_clean is null && _buildClean is { IsCompleted: true } bc)
+        {
+            if (!bc.IsFaulted) { var img = bc.Result; img.GenerateMipmaps(); _clean = ImageTexture.CreateFromImage(img); }
+            else GD.PushError($"minimap image failed: {bc.Exception}");
+            _buildClean = null;
         }
         if (!Visible) return;
         if (Player?.Invoke() is { } p)

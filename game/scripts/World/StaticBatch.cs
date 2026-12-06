@@ -58,6 +58,22 @@ public class StaticBatch(int blockSize, float worldHalf)
         Quad(s, P(1, -1, -1), P(-1, -1, -1), P(-1, 1, -1), P(1, 1, -1), D(Vector3.Forward), D(Vector3.Left));
     }
 
+    /// <summary>One flat quad facing +Z of <paramref name="xf"/> (centre at its origin): decals such as rain streaks.
+    /// UV: u runs 0..1 across, v 0 at the top to 1 at the bottom.</summary>
+    public void Panel(Material m, Transform3D xf, Vector2 size)
+    {
+        var s = For(m, xf.Origin);
+        var h = size / 2;
+        var i0 = s.V.Count;
+        var n = (xf.Basis * Vector3.Back).Normalized();
+        var t = (xf.Basis * Vector3.Right).Normalized();
+        s.V.Add(xf * new Vector3(-h.X, -h.Y, 0)); s.V.Add(xf * new Vector3(h.X, -h.Y, 0)); s.V.Add(xf * new Vector3(h.X, h.Y, 0)); s.V.Add(xf * new Vector3(-h.X, h.Y, 0));
+        for (var k = 0; k < 4; k++) { s.N.Add(n); s.T.Add(t.X); s.T.Add(t.Y); s.T.Add(t.Z); s.T.Add(1); }
+        s.UV.Add(new Vector2(0, 1)); s.UV.Add(new Vector2(1, 1)); s.UV.Add(new Vector2(1, 0)); s.UV.Add(new Vector2(0, 0));
+        s.I.Add(i0); s.I.Add(i0 + 2); s.I.Add(i0 + 1);
+        s.I.Add(i0); s.I.Add(i0 + 3); s.I.Add(i0 + 2);
+    }
+
     /// <summary>Double-sided triangle (gable end of a pitched roof).</summary>
     public void Triangle(Material m, Vector3 a, Vector3 b, Vector3 c)
     {
@@ -76,8 +92,10 @@ public class StaticBatch(int blockSize, float worldHalf)
 
     public void Flush(Node3D root, float visibleTo)
     {
+        var done = 0;
         foreach (var ((bx, bz), mats) in _blocks)
         {
+            if (++done % 40 == 0) Ashkarrow.Core.AssetLib.GpuSync();   // keep the GPU upload queue short (see AssetLib.GpuSync)
             var mesh = new ArrayMesh();
             var part = 0;
             void Emit()

@@ -23,6 +23,9 @@ public class ServerVehicle
     public float Damage;
     /// <summary>Blew up: a charred wreck that cannot be driven.</summary>
     public bool Burnt;
+    /// <summary>Litres in the tank, burnt as it moves (see VehicleSpecs.Fuel); the last value sent to the clients.</summary>
+    public float Fuel, FuelSent = -1;
+    public double LastMove;
 }
 
 /// <summary>
@@ -320,7 +323,10 @@ public partial class ServerGame
             Paint = VehicleSpecs.Get(type).Kind == "car" && type != "ArmoredCarrier" ? CarPaints[_rng.RandiRange(0, CarPaints.Length - 1)] : VehicleSpecs.Get(type).Paint,
         };
         _vehicles[v.Id] = v;
+        // Found with a third to three quarters of a tank.
+        v.Fuel = VehicleSpecs.Fuel(type).TankL * _rng.RandfRange(0.35f, 0.75f);
         _net.Rpc(GameNet.MethodName.VehicleSpawned, v.Id, v.Type, v.Pos, v.Rot, v.Paint);
+        SendFuel(v);
         return v;
     }
 
@@ -333,7 +339,56 @@ public partial class ServerGame
             if (v.Driver != 0) _net.RpcId(peer, GameNet.MethodName.VehicleDriver, v.Id, v.Driver);
             if (v.Damage > 0) _net.RpcId(peer, GameNet.MethodName.VehicleDamage, v.Id, v.Damage);
             if (v.Burnt) _net.RpcId(peer, GameNet.MethodName.VehicleBurnt, v.Id);
+            _net.RpcId(peer, GameNet.MethodName.VehicleFuel, v.Id, v.Fuel);
         }
+    }
+
+    void SendFuel(ServerVehicle v)
+    {
+        v.FuelSent = v.Fuel;
+        _net.Rpc(GameNet.MethodName.VehicleFuel, v.Id, v.Fuel);
+    }
+
+    /// <summary>
+    /// Burns fuel for a driver's position update: litres per 100 km for the distance covered, plus idling while it
+    /// moves at all. Tells everyone every quarter litre, and the driver when it is low or runs dry.
+    /// </summary>
+    void BurnFuel(ServerVehicle v, ServerPlayer driver, float dist)
+    {
+        var (tank, per100, idle) = VehicleSpecs.Fuel(v.Type);
+        var dt = (float)Math.Clamp(_now - v.LastMove, 0, 1);
+        v.LastMove = _now;
+        if (v.Fuel <= 0 || dist < 0.02f) return;
+        var before = v.Fuel;
+        v.Fuel = Mathf.Max(0, v.Fuel - dist / 1000f * per100 / 100f - idle * dt / 3600f);
+        if (before >= tank * 0.12f && v.Fuel < tank * 0.12f) Notice(driver, "Combustível na reserva.");
+        if (v.Fuel == 0) Notice(driver, "O combustível acabou!");
+        if (v.Fuel == 0 || Mathf.Abs(v.FuelSent - v.Fuel) >= 0.25f) SendFuel(v);
+    }
+
+    /// <summary>Fuel can: 20 litres into the nearest vehicle (up to 6 m away, stopped), takes a few seconds.</summary>
+    async Task RefuelVehicle(ServerPlayer p, ItemDto can)
+    {
+        var v = _vehicles.Values.Where(x => !x.Burnt && x.Pos.DistanceTo(p.Pos) < 6f && x.Vel.Length() < 1f).OrderBy(x => x.Pos.DistanceTo(p.Pos)).FirstOrDefault();
+        if (v is null) { Notice(p, "Nenhum veículo parado por perto (chegue a até 6 m)."); return; }
+        var tank = VehicleSpecs.Fuel(v.Type).TankL;
+        if (v.Fuel >= tank - 0.5f) { Notice(p, "O tanque já está cheio."); return; }
+        p.Busy = true;
+        try
+        {
+            const double seconds = 6;
+            _net.RpcId(p.Peer, GameNet.MethodName.ConsumeStart, can.DefinitionId, seconds);
+            await ToSignal(GetTree().CreateTimer(seconds), SceneTreeTimer.SignalName.Timeout);
+            if (!_players.ContainsKey(p.Peer) || !p.Alive || p.Items.All(i => i.Id != can.Id) || !_vehicles.ContainsKey(v.Id)) return;
+            await _api.Consume(BackendClient.NewOp(), can.Id, 1, p.CharacterId);
+            v.Fuel = Mathf.Min(tank, v.Fuel + 20);
+            SendFuel(v);
+            Notice(p, $"{VehicleSpecs.Get(v.Type).Name}: {v.Fuel:0} de {tank:0} litros.");
+        }
+        catch (BackendException e) { Notice(p, e.Message); }
+        finally { p.Busy = false; }
+        await RefreshInventory(p);
+        SendInventory(p);
     }
 
     /// <summary>Adds engine damage, tells everyone (smoke) and warns the driver when it starts smoking or dies.</summary>
@@ -435,6 +490,8 @@ public partial class ServerGame
         return true;
     }
 
+    public float DebugVehicleFuel(int id) => _vehicles.TryGetValue(id, out var v) ? v.Fuel : -1;
+    public void DebugSetFuel(int id, float litres) { if (_vehicles.TryGetValue(id, out var v)) { v.Fuel = litres; SendFuel(v); } }
     public float DebugVehicleDamage(int id) => _vehicles.TryGetValue(id, out var v) ? v.Damage : -1;
 
     public void OnEnterVehicle(int peer, int id)
@@ -470,6 +527,7 @@ public partial class ServerGame
         if (!_players.TryGetValue(peer, out var p) || p.Vehicle != id || !_vehicles.TryGetValue(id, out var v) || v.Driver != peer) return;
         // Cars are fast but not teleports: past 70 m/s the update is ignored.
         if (pos.DistanceTo(v.Pos) > 70 * 0.5f + 5) return;
+        BurnFuel(v, p, pos.DistanceTo(v.Pos));
         v.Pos = pos; v.Rot = rot.Normalized(); v.Vel = vel;
         p.JumpedSinceSave = true;   // the backend's walking-speed check does not apply in a car
     }

@@ -285,6 +285,10 @@ public partial class Atmosphere : Node3D
         _sun.DirectionalShadowMaxDistance = Core.Graphics.ShadowDistance;
         _sun.DirectionalShadowMode = q >= Core.Quality.High ? DirectionalLight3D.ShadowMode.Parallel4Splits : DirectionalLight3D.ShadowMode.Parallel2Splits;
         _sun.ShadowBlur = q == Core.Quality.Low ? 0.5f : 1.5f;
+        // Ultra realista: a sun with a real angular size, so shadows are sharp at the contact and soften with
+        // distance, and longer screen-space reflections. (SDFGI was tried: it leaves interiors pitch black.)
+        if (q >= Core.Quality.Realistic) _env.SsrMaxSteps = 96;
+        _sun.LightAngularDistance = q >= Core.Quality.Realistic ? 0.55f : 0f;
         _rain.Amount = q switch { Core.Quality.Low => 1500, Core.Quality.Medium => 3000, _ => 6000 };
     }
 

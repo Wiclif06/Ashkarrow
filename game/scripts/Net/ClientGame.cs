@@ -95,7 +95,8 @@ public partial class ClientGame : Node3D
         };
         root.AddChild(_inv);
         _map = new MapUi { Player = () => _me is null ? null : (_me.GlobalPosition, _me.Rotation.Y) };
-        _hud.Mini.Texture = () => _map.Texture;
+        _hud.Mini.Texture = () => _map.CleanTexture ?? _map.Texture;
+        _hud.Mini.Places = () => _world is null ? [] : _world.Regions.Select(r => (r.Name, new Vector2(r.Center.X, r.Center.Z), r.Radius > 150));
         _hud.Mini.WorldSize = Ashkarrow.World.WorldGen.Size;
         // In a vehicle the minimap turns with the vehicle, not with the (seated) body.
         _hud.Mini.Player = () => _driving is { } dv ? (dv.GlobalPosition, Mathf.Atan2(-dv.GlobalBasis.Z.X, -dv.GlobalBasis.Z.Z)) : _me is null ? null : (_me.GlobalPosition, _me.Rotation.Y);
@@ -390,32 +391,45 @@ public partial class ClientGame : Node3D
         }
         else _hud.SetMarker(null, 0);
 
-        // Interaction prompt.
+        // Interaction prompt: the item, body or door the player is facing wins over one that is merely closer, and
+        // nothing is reachable through a wall or a closed door.
         _nearContainer = null;
-        var best = 2.6f;
+        _nearDoor = -1;
+        var eyeAt = _me.Eye;
+        var look = -_me.Camera.GlobalBasis.Z;
+        var lookFlat = new Vector2(look.X, look.Z).Normalized();
+        float Score(Vector3 target, float dist)
+        {
+            var to = new Vector2(target.X - eyeAt.X, target.Z - eyeAt.Z);
+            var facing = to.LengthSquared() > 1e-4f ? lookFlat.Dot(to.Normalized()) : 1f;
+            return dist * (1.75f - 0.75f * facing);
+        }
+        var bestScore = float.MaxValue;
         foreach (var (id, l) in _loot)
         {
             if (l.Item == "") continue;   // empty spot: nothing lies there
             var d = l.Pos.DistanceTo(_me.GlobalPosition);
-            if (d < best) { best = d; _nearContainer = id; }
+            if (d >= 2.6f) continue;
+            var sc = Score(l.Pos, d);
+            if (sc < bestScore && CanReach(eyeAt, l.Pos + Vector3.Up * 0.12f)) { bestScore = sc; _nearContainer = id; }
         }
         foreach (var (id, c) in _corpses)
         {
             var d = c.Pos.DistanceTo(_me.GlobalPosition);
-            if (d < best) { best = d; _nearContainer = id; }
+            if (d >= 2.6f) continue;
+            var sc = Score(c.Pos, d);
+            if (sc < bestScore && CanReach(eyeAt, c.Pos + Vector3.Up * 0.25f)) { bestScore = sc; _nearContainer = id; }
         }
-        // A door wins when it is nearer than any item (doors are measured from the middle of the leaf).
-        _nearDoor = -1;
         if (_world is not null)
         {
-            var doorBest = Mathf.Min(best, 1.9f);
             var chest = _me.GlobalPosition + Vector3.Up;
             foreach (var def in _world.Doors)
             {
                 var dd = def.Center.DistanceTo(chest);
-                if (dd < doorBest) { doorBest = dd; _nearDoor = def.Id; }
+                if (dd >= 1.9f) continue;
+                var sc = Score(def.Center, dd);
+                if (sc < bestScore) { bestScore = sc; _nearDoor = def.Id; _nearContainer = null; }
             }
-            if (_nearDoor >= 0) _nearContainer = null;
         }
         var nearSpot = _world is null || _nearDoor >= 0 ? null : _world.Traders.FirstOrDefault(t => t.Pos.DistanceTo(_me.GlobalPosition) < 3.8f);
         _nearTrader = nearSpot is not null;
@@ -424,18 +438,22 @@ public partial class ClientGame : Node3D
             _hud.SetPrompt(!_alive || _trader.IsOpen ? "" : _nearTrader ? (nearSpot!.Market == "legal" ? $"[E] Comprar — {nearSpot.Title.ToLowerInvariant()}" : "[E] Negociar no mercado negro") : _nearDoor >= 0 ? (_world!.DoorNodes.TryGetValue(_nearDoor, out var dn) && dn.IsOpen ? "[E] Fechar porta" : "[E] Abrir porta")
                 : _nearContainer is null ? "" : _corpses.ContainsKey(_nearContainer) ? "[E] Revistar corpo" : $"[E] Pegar {_loot[_nearContainer].Name}");
         StructuresNear();
+        TickCharges();
+        if (!_inv.IsOpen && _alive && ChargePrompt() is { } chargeLine) _hud.SetPrompt(chargeLine);
 
         VehicleTick(delta);
 
         // Firing (automatic weapons fire while held).
         var w = ItemRules.Weapons.GetValueOrDefault(_weapon, ItemRules.Fists);
         var wantsFire = w.Mode == FireMode.Auto ? Input.IsActionPressed("fire") : Input.IsActionJustPressed("fire");
-        if (wantsFire && CanAct() && !_me.Consuming && !_me.Mantling && Time.GetTicksMsec() / 1000.0 >= _nextShot)
+        if (wantsFire && CanAct() && !_me.Consuming && !_me.Mantling && !IsReloading && Time.GetTicksMsec() / 1000.0 >= _nextShot)
         {
             _nextShot = Time.GetTicksMsec() / 1000.0 + w.SecondsPerShot;
-            var aim = _me.AimPoint(w.Range);
-            var dir = (aim - _me.Eye).Normalized();
-            ToServer(GameNet.MethodName.Fire, _me.Eye, dir);
+            var origin = _me.ShotOrigin;
+            var aim = AimTarget(_me.AimPoint(w.Range));
+            var dir = (aim - origin).Normalized();
+            ToServer(GameNet.MethodName.Fire, origin, dir);
+            DebugShotsSent++;
             if (w.Mode == FireMode.Melee) _me.Swing();
             else if (_mag > 0)
             {
@@ -466,6 +484,16 @@ public partial class ClientGame : Node3D
     float _scopeZoom = 1;
     public float ScopeZoom => _scopeZoom;
     public void DebugScopeWheel(bool zoomIn) => _scopeZoom = Mathf.Clamp(_scopeZoom * (zoomIn ? 1.15f : 1 / 1.15f), 1f, _weapon.StartsWith("sniper") ? 3f : 1.75f);
+
+    /// <summary>Clear line from the eye to the item: no wall, floor or closed door in between.</summary>
+    bool CanReach(Vector3 from, Vector3 to)
+    {
+        var q = PhysicsRayQueryParameters3D.Create(from, to, WorldGen.LayerWorld);
+        q.CollideWithAreas = false;
+        if (_me is not null) q.Exclude = [_me.GetRid()];
+        var hit = GetWorld3D().DirectSpaceState.IntersectRay(q);
+        return hit.Count == 0 || ((Vector3)hit["position"]).DistanceTo(to) < 0.3f;
+    }
 
     bool CanAct() => _me is not null && _alive && !KeypadOpen && !_inv.IsOpen && !_map.IsOpen && !_trader.IsOpen && !_staff.IsOpen && _driving is null && !_pause.Visible && !_chat.Visible && Input.MouseMode == Input.MouseModeEnum.Captured;
 
@@ -517,7 +545,7 @@ public partial class ClientGame : Node3D
             else if (_nearContainer is not null && _loot.ContainsKey(_nearContainer)) PickUp(_nearContainer);
             else if (_nearContainer is not null) ToServer(GameNet.MethodName.OpenContainer, _nearContainer);
         }
-        else if (e.IsActionPressed("reload")) ToServer(GameNet.MethodName.Reload);
+        else if (e.IsActionPressed("reload")) StartReload();
         else if (e.IsActionPressed("weapon_1")) DrawSlot(1);
         else if (e.IsActionPressed("weapon_2")) DrawSlot(2);
         else if (e.IsActionPressed("weapon_3")) DrawSlot(3);
@@ -583,6 +611,9 @@ public partial class ClientGame : Node3D
 
     /// <summary>Test hook: door nearest to the player, or -1.</summary>
     public int DebugNearDoor => _nearDoor;
+    public string DebugPrompt => _hud.LastPrompt;
+    public string? DebugNearContainer => _nearContainer;
+    public List<(string Id, Vector3 Pos)> DebugLootSpots() => _loot.Where(kv => kv.Value.Item != "").Select(kv => (kv.Key, kv.Value.Pos)).ToList();
 
     /// <summary>Test hook: stand in front of a house door (outside), facing it.</summary>
     public bool DebugGoToDoor(int index)
@@ -693,7 +724,22 @@ public partial class ClientGame : Node3D
     }
 
     public void DebugRespawn() => ToServer(GameNet.MethodName.RequestRespawn);
-    public void DebugReload() => ToServer(GameNet.MethodName.Reload);
+    public void DebugReload() => StartReload();
+
+    // Reloading: the trigger is dead from the key press (before the server confirms) until the server says it is done.
+    double _reloadPressedAt = -10;
+    bool IsReloading => _me is not null && (_me.Reloading || Time.GetTicksMsec() / 1000.0 - _reloadPressedAt < 0.6);
+    public bool DebugReloading => IsReloading;
+    public int DebugMagCount => _mag;
+    public int DebugShotsSent { get; private set; }
+    public string DebugFireState => $"canAct={CanAct()} mouse={Input.MouseMode} consuming={_me?.Consuming} mantle={_me?.Mantling} reloading={IsReloading} weapon={_weapon} alive={_alive}";
+
+    void StartReload()
+    {
+        var w = ItemRules.Weapons.GetValueOrDefault(_weapon, ItemRules.Fists);
+        if (w.Mode != FireMode.Melee && _weapon != "" && _mag < w.Magazine) _reloadPressedAt = Time.GetTicksMsec() / 1000.0;
+        ToServer(GameNet.MethodName.Reload);
+    }
 
     public string DebugWeapon => $"{_weapon} mag={_mag}";
 
@@ -835,10 +881,16 @@ public partial class ClientGame : Node3D
     // ------------------------------------------------------------------ loot & corpses
 
     /// <summary>A loot spot: the item lies on the floor at the same place every restock (nothing shows when it is empty).</summary>
+    public int DebugFloatingLoot;
+    public Vector3 DebugFloatingAt;
     void AddLoot(string id, Vector3 pos, string item, string name)
     {
         var anchor = new Node3D { Name = "Loot" };
         AddChild(anchor);
+        // Rest it on the real floor: a pile reported a little high (or a spot whose shelf is gone) must not float.
+        var floor = FloorSnap.Snap(this, pos, 0.25f, 2.5f);
+        if (floor.Y < pos.Y - 0.12f) { DebugFloatingLoot++; DebugFloatingAt = pos; }
+        if (floor.Y < pos.Y + 0.3f) pos = floor;
         anchor.GlobalPosition = pos;
         _loot[id] = (anchor, pos, "", "");
         OnLootState(id, item, name);
@@ -916,7 +968,7 @@ public partial class ClientGame : Node3D
                     if (o.Body.GlobalPosition.DistanceTo(a - Vector3.Up * 1.5f) < 1.2f) { o.Body.TriggerSlash(); break; }
                 break;
             case 2: Burst(a, new Color(0.35f, 0.02f, 0.02f), 14); Sfx.PlayAt(this, "hit", a, -8); break;
-            case 3: Burst(a, new Color(0.45f, 0.42f, 0.38f), 8); break;
+            case 3: Ashkarrow.World.Explosion.Impact(this, a, b); break;
             case 7: Sfx.PlayAt(this, "reload", a, -6); break;
             case 12: Sfx.Play2D(this, "reload", -10, 0.7f); break;   // screwing a suppressor on/off
             case 13:
@@ -944,7 +996,7 @@ public partial class ClientGame : Node3D
         var cam = GetViewport().GetCamera3D();
         var mine = _me is not null && eye.DistanceTo(_me.Eye) < 2.5f;
         if (mine && cam is not null && !_me!.ThirdPerson)
-            muzzle = cam.GlobalTransform * new Vector3(_me.Aiming ? 0.0f : 0.13f, _me.Aiming ? -0.06f : -0.12f, -0.75f);
+            muzzle = cam.GlobalTransform * new Vector3(_me.Aiming ? 0.0f : 0.2f, _me.Aiming ? -0.07f : -0.115f, _me.Aiming ? -0.95f : -0.8f);
         else
         {
             var right = dir.Cross(Vector3.Up).Normalized();
@@ -952,7 +1004,43 @@ public partial class ClientGame : Node3D
         }
         var heavy = weapon.StartsWith("sniper") || weapon.StartsWith("shotgun") || weapon.StartsWith("rifle") || weapon.StartsWith("lmg");
         Ashkarrow.World.Explosion.Tracer(this, muzzle, to, quiet);
-        Ashkarrow.World.Explosion.MuzzleSmoke(this, muzzle, dir, quiet ? 0.6f : heavy ? 1.3f : 0.85f);
+        // In first person the muzzle is under a metre from the eye: smaller puffs there, or they fill the screen.
+        var near = mine && cam is not null && !_me!.ThirdPerson;
+        Ashkarrow.World.Explosion.MuzzleSmoke(this, muzzle, dir, (quiet ? 0.6f : heavy ? 1.3f : 0.85f) * (near ? 0.45f : 1f));
+    }
+
+    /// <summary>
+    /// The point under the crosshair: the world hit, or nearer, an infected or another survivor the camera ray passes
+    /// through (bodies are not physics objects here: tested as upright capsules). The shot is aimed at it from the
+    /// shot origin, so it lands under the crosshair at any distance, also in third person.
+    /// </summary>
+    /// <summary>Test hook: the shot ray the trigger would send now (origin, direction).</summary>
+    public (Vector3 Origin, Vector3 Dir) DebugShotRay()
+    {
+        var w = ItemRules.Weapons.GetValueOrDefault(_weapon, ItemRules.Fists);
+        var o = _me!.ShotOrigin;
+        return (o, (AimTarget(_me.AimPoint(w.Range)) - o).Normalized());
+    }
+
+    Vector3 AimTarget(Vector3 worldHit)
+    {
+        var cam = _me!.Camera.GlobalPosition;
+        var fwd = (worldHit - cam).Normalized();
+        var best = cam.DistanceTo(worldHit);
+        void Test(Vector3 feet, float height)
+        {
+            // Closest approach between the ray and the body's axis; inside the radius counts as a hit.
+            for (var y = 0.2f; y <= height; y += 0.2f)
+            {
+                var c = feet + Vector3.Up * y;
+                var t = (c - cam).Dot(fwd);
+                if (t <= 0.5f || t >= best) continue;
+                if ((cam + fwd * t).DistanceTo(c) < 0.32f) best = t;
+            }
+        }
+        foreach (var z in _zombies.Values) Test(z.Body.GlobalPosition, 1.8f);
+        foreach (var o in _others.Values) Test(o.Body.GlobalPosition, 1.8f);
+        return cam + fwd * best;
     }
 
     void Flash(Vector3 at)
@@ -1010,6 +1098,18 @@ public partial class ClientGame : Node3D
 
     public void OnConsumeStart(string def, float seconds)
     {
+        if (def == "veh_fuelcan")
+        {
+            _hud.Notice($"Abastecendo… ({seconds:0} s)", Ui.Olive);
+            Sfx.Play2D(this, "click", -6, 0.5f);
+            return;
+        }
+        if (def == "exp_c4")
+        {
+            _hud.Notice($"Instalando C4… não se mexa ({seconds:0} s)", Ui.Olive);
+            _me?.StartConsume(def, seconds);
+            return;
+        }
         if (def == "veh_repairkit")
         {
             _hud.Notice($"Reparando o motor… ({seconds:0} s)", Ui.Olive);

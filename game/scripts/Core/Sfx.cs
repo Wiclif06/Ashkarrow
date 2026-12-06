@@ -55,6 +55,7 @@ public static class Sfx
             "gear_shift" => Make(0.16f, (t, r) => (Noise(r) * 0.6f + Mathf.Sin(t * 95f * Mathf.Tau) * 0.8f) * (Env(t, 0.001f, 0.025f) + 0.6f * Env(t - 0.07f, 0.001f, 0.03f)) * 0.55f, lowpass: 0.35f),
             "gear_grind" => Make(0.5f, (t, r) => Noise(r) * (0.55f + 0.45f * Mathf.Sin(t * 210f * Mathf.Tau)) * Mathf.Sin(Mathf.Clamp(t / 0.5f, 0, 1) * Mathf.Pi) * 0.5f, lowpass: 0.6f),
             "ui_click" => Make(0.05f, (t, r) => (Noise(r) * 0.4f + Mathf.Sin(t * 1800f * Mathf.Tau) * 0.5f) * Env(t, 0.0005f, 0.008f), lowpass: 0.8f),
+            "beep" => Make(0.09f, (t, r) => Mathf.Sin(t * 2900f * Mathf.Tau) * Env(t, 0.002f, 0.06f) * 0.45f, lowpass: 0.95f),
             "click" => Make(0.06f, (t, r) => Noise(r) * Env(t, 0.0005f, 0.01f) * 0.5f, lowpass: 0.9f),
             "reload" => Make(0.5f, (t, r) => (Noise(r) * (Env(t, 0.001f, 0.02f) + Env(t - 0.3f, 0.001f, 0.03f))) * 0.6f, lowpass: 0.7f),
             "swing" => Make(0.25f, (t, r) => Noise(r) * Mathf.Sin(t / 0.25f * Mathf.Pi) * 0.35f, lowpass: 0.15f),
@@ -294,7 +295,7 @@ public static class Sfx
             if (dist > 110) return;
             var q = new AudioStreamPlayer3D
             {
-                Stream = near, VolumeDb = pistol ? -3 : 0, MaxDb = 6, PitchScale = pitch * 1.12f, MaxDistance = 110, UnitSize = 8,
+                Stream = near, VolumeDb = pistol ? 2 : 5, MaxDb = 12, PitchScale = pitch * 1.12f, MaxDistance = 110, UnitSize = 8,
                 Bus = MuffledBus, AttenuationFilterCutoffHz = 2500, AttenuationFilterDb = -18,
             };
             parent.AddChild(q);
@@ -312,7 +313,7 @@ public static class Sfx
             var p = new AudioStreamPlayer3D
             {
                 // The .50 uses the .30-06 recording pitched down: a deeper, longer boom.
-                Stream = near, VolumeDb = heavy ? 19 : pistol ? 15 : 17, MaxDb = 28, PitchScale = pitch * (sound == "rifle_3006" ? 0.82f : 1f), MaxDistance = 600, UnitSize = 40,
+                Stream = near, VolumeDb = heavy ? 24 : pistol ? 21 : 23, MaxDb = 34, PitchScale = pitch * (sound == "rifle_3006" ? 0.82f : 1f), MaxDistance = 600, UnitSize = 40,
                 Bus = WorldBus, AttenuationFilterCutoffHz = 9000, AttenuationFilterDb = -8,
             };
             parent.AddChild(p);
@@ -322,7 +323,7 @@ public static class Sfx
             // The pressure wave: the same shot an octave down under it, the chest thump of a rifle or shotgun.
             if (!pistol)
             {
-                var thump = new AudioStreamPlayer3D { Stream = near, VolumeDb = heavy ? 11 : 7, MaxDb = 22, PitchScale = pitch * 0.55f, MaxDistance = 300, UnitSize = 30, Bus = WorldBus };
+                var thump = new AudioStreamPlayer3D { Stream = near, VolumeDb = heavy ? 15 : 11, MaxDb = 26, PitchScale = pitch * 0.55f, MaxDistance = 300, UnitSize = 30, Bus = WorldBus };
                 parent.AddChild(thump);
                 thump.GlobalPosition = pos;
                 thump.Finished += thump.QueueFree;
@@ -331,7 +332,7 @@ public static class Sfx
             // Echo off the surroundings: the far-field take arriving a moment later from the same place.
             if ((GunStream(farName) ?? GunStream(pistol ? "distant_pistol" : "distant_rifle")) is { } echo)
             {
-                var e = new AudioStreamPlayer3D { Stream = echo, VolumeDb = heavy ? 5 : 1, MaxDb = 15, PitchScale = pitch, MaxDistance = 900, UnitSize = 60, Bus = WorldBus };
+                var e = new AudioStreamPlayer3D { Stream = echo, VolumeDb = heavy ? 8 : 4, MaxDb = 18, PitchScale = pitch, MaxDistance = 900, UnitSize = 60, Bus = WorldBus };
                 parent.AddChild(e);
                 e.GlobalPosition = pos;
                 e.Finished += e.QueueFree;
@@ -344,7 +345,7 @@ public static class Sfx
         var fall = Mathf.Clamp((dist - 120) / (range - 120), 0, 1);
         var d = new AudioStreamPlayer3D
         {
-            Stream = far, VolumeDb = (heavy ? 21 : 17) - fall * 14, MaxDb = 27, PitchScale = pitch * (heavy ? 0.9f : 1f) * (sound == "rifle_3006" ? 0.86f : 1f), MaxDistance = range + 100,
+            Stream = far, VolumeDb = (heavy ? 25 : 21) - fall * 14, MaxDb = 31, PitchScale = pitch * (heavy ? 0.9f : 1f) * (sound == "rifle_3006" ? 0.86f : 1f), MaxDistance = range + 100,
             UnitSize = 160, AttenuationModel = AudioStreamPlayer3D.AttenuationModelEnum.Logarithmic,
             Bus = WorldBus, AttenuationFilterCutoffHz = 3000, AttenuationFilterDb = -18,
         };

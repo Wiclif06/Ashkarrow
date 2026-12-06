@@ -58,6 +58,44 @@ public partial class Door : StaticBody3D
         return d;
     }
 
+    static Material? _steel, _vaultSteel;
+
+    /// <summary>
+    /// Base doors match the building: a painted steel door on bunkers, sheds and containers, and on the vault a thick
+    /// plate with a locking wheel, bolts and heavy hinges.
+    /// </summary>
+    public void Dress(string style, float width, float height)
+    {
+        if (!_visual || style is not ("vault" or "concrete" or "metal" or "container")) return;
+        var vault = style == "vault";
+        _steel ??= new StandardMaterial3D { AlbedoColor = new Color(0.3f, 0.33f, 0.3f), Metallic = 0.6f, Roughness = 0.55f };
+        _vaultSteel ??= new StandardMaterial3D { AlbedoColor = new Color(0.46f, 0.47f, 0.47f), Metallic = 0.85f, Roughness = 0.38f };
+        var mat = vault ? _vaultSteel : _steel;
+        if (_leaf.GetChildOrNull<MeshInstance3D>(0) is { } leaf) { leaf.MaterialOverride = mat; if (vault) leaf.Scale = new Vector3(1, 1, 2.4f); }
+        MeshInstance3D Part(Mesh m, Vector3 at, Vector3 rot = default) { var n = new MeshInstance3D { Mesh = m, MaterialOverride = _metal, Position = at, Rotation = rot, VisibilityRangeEnd = 50 }; _leaf.AddChild(n); return n; }
+        foreach (var side in new[] { 1f, -1f })
+        {
+            // Raised frame (stiffener) on both faces.
+            foreach (var y in new[] { 0.25f, height - 0.25f, height * 0.5f })
+                Part(new BoxMesh { Size = new Vector3(width - 0.16f, 0.06f, 0.02f) }, new Vector3(width / 2, y, side * (vault ? 0.07f : 0.035f))).MaterialOverride = mat;
+            if (!vault) continue;
+            // Locking wheel with four spokes, and a ring of bolts.
+            var c = new Vector3(width / 2, height * 0.5f, side * 0.1f);
+            Part(new TorusMesh { InnerRadius = 0.15f, OuterRadius = 0.18f, Rings = 16, RingSegments = 6 }, c, new Vector3(Mathf.Pi / 2, 0, 0));
+            for (var k = 0; k < 4; k++)
+                Part(new BoxMesh { Size = new Vector3(0.32f, 0.025f, 0.025f) }, c, new Vector3(0, 0, k * Mathf.Pi / 4));
+            Part(new CylinderMesh { TopRadius = 0.04f, BottomRadius = 0.04f, Height = 0.06f, RadialSegments = 10 }, c, new Vector3(Mathf.Pi / 2, 0, 0));
+            for (var k = 0; k < 10; k++)
+            {
+                var a = k * Mathf.Tau / 10;
+                Part(new SphereMesh { Radius = 0.018f, Height = 0.036f, RadialSegments = 6, Rings = 3 }, new Vector3(width / 2 + Mathf.Cos(a) * (width / 2 - 0.1f), height / 2 + Mathf.Sin(a) * (height / 2 - 0.12f), side * 0.065f));
+            }
+        }
+        if (vault)
+            foreach (var y in new[] { 0.35f, height / 2, height - 0.35f })
+                Part(new CylinderMesh { TopRadius = 0.04f, BottomRadius = 0.04f, Height = 0.22f, RadialSegments = 10 }, new Vector3(0.0f, y, 0));
+    }
+
     public void SetOpen(bool open, bool instant = false)
     {
         IsOpen = open;

@@ -275,6 +275,37 @@ public static class VehicleModels
         return Cache[key] = k.Done();
     }
 
+    static readonly Dictionary<string, ArrayMesh> WreckCache = new();
+    static Material DustyGlass => Mat("dustyglass", () => new StandardMaterial3D
+    {
+        AlbedoColor = new Color(0.16f, 0.16f, 0.14f, 0.9f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+        Metallic = 0.3f, Roughness = 0.55f, CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+    });
+
+    /// <summary>
+    /// An abandoned car: the same body as the drivable one, but its paint faded and dull under years of dust and the
+    /// glass gone grimy (wheels are added separately, sitting on flat tyres).
+    /// </summary>
+    public static ArrayMesh WreckBody(string type, Color paint)
+    {
+        var key = $"{type}|{paint.ToHtml()}";
+        if (WreckCache.TryGetValue(key, out var w)) return w;
+        var src = Body(type, paint);
+        var shiny = Paint(paint);
+        var faded = new StandardMaterial3D
+        {
+            AlbedoColor = paint, Metallic = 0.15f, Roughness = 0.82f,
+        };
+        var m = new ArrayMesh();
+        for (var i = 0; i < src.GetSurfaceCount(); i++)
+        {
+            m.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, src.SurfaceGetArrays(i));
+            var mat = src.SurfaceGetMaterial(i);
+            m.SurfaceSetMaterial(i, mat == shiny ? faded : mat == Glass ? DustyGlass : mat);
+        }
+        return WreckCache[key] = m;
+    }
+
     /// <summary>Lower body of a car: one loft from nose to tail with wheel arches cut in the bottom line.</summary>
     static void LowerBody(Kit k, Material paint, Layout l, float zFrom, float zTo, Func<float, float> top, float noseRound, float tailRound, float sill = 0.2f, int steps = 64)
     {

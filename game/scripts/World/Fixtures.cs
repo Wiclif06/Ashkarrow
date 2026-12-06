@@ -17,19 +17,56 @@ public static class Fixtures
 
     public enum M { Matte, Gloss, Metal, Glass, Lit, Fabric, Wood }
 
-    static Material Mat(M kind) => Materials.TryGetValue(kind.ToString(), out var m) ? m : Materials[kind.ToString()] = kind switch
+    static Material Mat(M kind)
     {
-        M.Gloss => new StandardMaterial3D { VertexColorUseAsAlbedo = true, Roughness = 0.28f },
-        M.Metal => new StandardMaterial3D { VertexColorUseAsAlbedo = true, Metallic = 0.85f, Roughness = 0.32f },
-        M.Glass => new StandardMaterial3D
+        if (Materials.TryGetValue(kind.ToString(), out var m)) return m;
+        var sm = kind switch
         {
-            VertexColorUseAsAlbedo = true, Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = 0.04f, Metallic = 0.2f,
-            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-        },
-        M.Lit => new StandardMaterial3D { VertexColorUseAsAlbedo = true, ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded },
-        M.Fabric => new StandardMaterial3D { VertexColorUseAsAlbedo = true, Roughness = 0.95f, NormalEnabled = true, NormalTexture = FabricNormal, Uv1Triplanar = true, Uv1Scale = new Vector3(6, 6, 6) },
-        M.Wood => new StandardMaterial3D { VertexColorUseAsAlbedo = true, Roughness = 0.7f, NormalEnabled = true, NormalTexture = WoodNormal, NormalScale = 0.6f, Uv1Triplanar = true, Uv1Scale = new Vector3(2, 8, 2) },
-        _ => new StandardMaterial3D { VertexColorUseAsAlbedo = true, Roughness = 0.85f },
+            M.Gloss => new StandardMaterial3D { Roughness = 0.3f, ClearcoatEnabled = true, Clearcoat = 0.4f, ClearcoatRoughness = 0.25f },
+            M.Metal => new StandardMaterial3D { Metallic = 0.8f, Roughness = 0.42f },
+            M.Glass => new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = 0.04f, Metallic = 0.2f,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            },
+            M.Lit => new StandardMaterial3D { ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded },
+            M.Fabric => new StandardMaterial3D { Roughness = 0.95f, NormalEnabled = true, NormalTexture = FabricNormal, Uv1Triplanar = true, Uv1Scale = new Vector3(6, 6, 6) },
+            M.Wood => new StandardMaterial3D { Roughness = 0.68f, NormalEnabled = true, NormalTexture = WoodNormal, NormalScale = 0.6f, Uv1Triplanar = true, Uv1Scale = new Vector3(2, 8, 2), AlbedoTexture = WoodGrain },
+            _ => new StandardMaterial3D { Roughness = 0.85f },
+        };
+        // Colours are authored in sRGB (as picked); without this they were read as linear and came out washed-out pastel.
+        sm.VertexColorUseAsAlbedo = true;
+        sm.VertexColorIsSrgb = true;
+        sm.TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic;
+        // Real surface: the roughness and relief of scanned materials (projected, no UVs needed) and a little grime.
+        if (kind is M.Matte or M.Gloss or M.Metal)
+        {
+            var src = kind == M.Metal ? "rusty_metal_02" : "brushed_concrete";
+            var dir = $"res://assets/ph/textures/{src}/{src}";
+            sm.Uv1Triplanar = true;
+            sm.Uv1Scale = Vector3.One * (kind == M.Metal ? 1.2f : 0.9f);
+            sm.AlbedoTexture = Grime;
+            if (kind != M.Gloss && ResourceLoader.Exists($"{dir}_rough.jpg")) sm.RoughnessTexture = GD.Load<Texture2D>($"{dir}_rough.jpg");
+            if (ResourceLoader.Exists($"{dir}_nor.jpg")) { sm.NormalEnabled = true; sm.NormalTexture = GD.Load<Texture2D>($"{dir}_nor.jpg"); sm.NormalScale = kind == M.Gloss ? 0.12f : 0.35f; }
+            if (kind == M.Metal) sm.Roughness = 0.75f;   // multiplied by the scanned roughness
+        }
+        return Materials[kind.ToString()] = sm;
+    }
+
+    static Texture2D? _grime, _grain;
+    /// <summary>Soft, mostly-white blotches: dust and wear multiplied over the paint.</summary>
+    static Texture2D Grime => _grime ??= new NoiseTexture2D
+    {
+        Width = 256, Height = 256, Seamless = true,
+        Noise = new FastNoiseLite { NoiseType = FastNoiseLite.NoiseTypeEnum.SimplexSmooth, Frequency = 0.02f, FractalOctaves = 5 },
+        ColorRamp = new Gradient { Offsets = [0f, 0.4f, 1f], Colors = [new Color(0.9f, 0.89f, 0.86f), new Color(0.97f, 0.965f, 0.955f), Colors.White] },
+    };
+    /// <summary>Wood grain: streaks along the length.</summary>
+    static Texture2D WoodGrain => _grain ??= new NoiseTexture2D
+    {
+        Width = 64, Height = 256, Seamless = true,
+        Noise = new FastNoiseLite { NoiseType = FastNoiseLite.NoiseTypeEnum.Perlin, Frequency = 0.06f, FractalOctaves = 4 },
+        ColorRamp = new Gradient { Offsets = [0f, 0.5f, 1f], Colors = [new Color(0.72f, 0.68f, 0.64f), new Color(0.95f, 0.93f, 0.9f), new Color(1.05f, 1.02f, 1f)] },
     };
 
     static Texture2D? _fabricN, _woodN;
@@ -58,11 +95,11 @@ public static class Fixtures
             return _st[m] = st;
         }
 
-        void Append(string key, Func<Mesh> make, Transform3D xf, Color c, M m)
+        void Append(string key, Func<Godot.Collections.Array> make, Transform3D xf, Color c, M m)
         {
             if (!Arrays.TryGetValue(key, out var a))
             {
-                var arr = make().SurfaceGetArrays(0);
+                var arr = make();   // CPU-side arrays: never read a mesh back from the GPU here
                 var v = (Vector3[])arr[(int)Mesh.ArrayType.Vertex];
                 var n = (Vector3[])arr[(int)Mesh.ArrayType.Normal];
                 var idx = arr[(int)Mesh.ArrayType.Index].VariantType == Variant.Type.Nil ? null : (int[])arr[(int)Mesh.ArrayType.Index];
@@ -81,15 +118,14 @@ public static class Fixtures
 
         public Kit Box(Vector3 center, Vector3 size, Color c, M m = M.Matte, Basis? rot = null)
         {
-            Append("box", () => new BoxMesh { Size = Vector3.One }, new Transform3D((rot ?? Basis.Identity) * Basis.FromScale(size), center), c, m);
+            Append("box", () => new BoxMesh { Size = Vector3.One }.GetMeshArrays(), new Transform3D((rot ?? Basis.Identity) * Basis.FromScale(size), center), c, m);
             return this;
         }
 
         /// <summary>Soft-edged box (cushions, counters, appliances).</summary>
         public Kit Round(Vector3 center, Vector3 size, float radius, Color c, M m = M.Matte, Basis? rot = null)
         {
-            var mesh = Props.RoundedBox(size, radius, 0, 4);
-            Append($"rb{size}{radius}", () => mesh, new Transform3D(rot ?? Basis.Identity, center), c, m);
+            Append($"rb{size}{radius}", () => Props.RoundedBoxArrays(size, radius, 0, 4), new Transform3D(rot ?? Basis.Identity, center), c, m);
             return this;
         }
 
@@ -97,14 +133,14 @@ public static class Fixtures
         public Kit Cyl(Vector3 center, float radius, float height, Color c, M m = M.Matte, Basis? rot = null, int seg = 12, float top = -1)
         {
             var tr = top < 0 ? 1f : top / Mathf.Max(radius, 1e-4f);
-            Append($"cy{seg}{tr:0.00}", () => new CylinderMesh { TopRadius = 0.5f * tr, BottomRadius = 0.5f, Height = 1, RadialSegments = seg, Rings = 1 },
+            Append($"cy{seg}{tr:0.00}", () => new CylinderMesh { TopRadius = 0.5f * tr, BottomRadius = 0.5f, Height = 1, RadialSegments = seg, Rings = 1 }.GetMeshArrays(),
                 new Transform3D((rot ?? Basis.Identity) * Basis.FromScale(new Vector3(radius * 2, height, radius * 2)), center), c, m);
             return this;
         }
 
         public Kit Ball(Vector3 center, Vector3 size, Color c, M m = M.Matte)
         {
-            Append("ball", () => new SphereMesh { Radius = 0.5f, Height = 1, RadialSegments = 10, Rings = 6 }, new Transform3D(Basis.FromScale(size), center), c, m);
+            Append("ball", () => new SphereMesh { Radius = 0.5f, Height = 1, RadialSegments = 10, Rings = 6 }.GetMeshArrays(), new Transform3D(Basis.FromScale(size), center), c, m);
             return this;
         }
 
@@ -375,17 +411,33 @@ public static class Fixtures
         }
     });
 
-    /// <summary>Hanging rail with meat hooks (butcher). 2 m.</summary>
-    public static Mesh MeatHooks => Get("meathooks", k =>
+    /// <summary>Butcher's rail: steel tube on brackets, S-hooks on chains, a couple of hams and a string of
+    /// sausages left hanging (dried, dark). 2 m.</summary>
+    public static Mesh MeatHooks => Get("meathooks2", k =>
     {
-        k.Cyl(new Vector3(0, 2.3f, 0), 0.02f, 2.0f, Chrome, M.Metal, new Basis(Vector3.Back, Mathf.Pi / 2), 8);
-        for (var x = -0.8f; x <= 0.81f; x += 0.4f)
+        var steel = new Color(0.62f, 0.63f, 0.64f);
+        k.Cyl(new Vector3(0, 2.3f, 0), 0.022f, 2.1f, steel, M.Metal, new Basis(Vector3.Back, Mathf.Pi / 2), 10);
+        foreach (var bx in new[] { -1.0f, 1.0f }) k.Box(new Vector3(bx, 2.42f, -0.06f), new Vector3(0.04f, 0.26f, 0.16f), steel, M.Metal);
+        var i = 0;
+        for (var x = -0.8f; x <= 0.81f; x += 0.4f, i++)
         {
-            k.Box(new Vector3(x, 2.18f, 0), new Vector3(0.01f, 0.22f, 0.01f), Chrome, M.Metal);
-            k.Ball(new Vector3(x, 1.85f, 0), new Vector3(0.24f, 0.5f, 0.16f), new Color(0.62f, 0.12f, 0.1f), M.Gloss);
-            k.Ball(new Vector3(x + 0.03f, 1.95f, 0.05f), new Vector3(0.12f, 0.2f, 0.08f), new Color(0.92f, 0.85f, 0.75f), M.Gloss);
+            var len = 0.12f + (i % 3) * 0.06f;
+            k.Box(new Vector3(x, 2.3f - len / 2, 0), new Vector3(0.008f, len, 0.008f), steel, M.Metal);
+            var hy = 2.3f - len;
+            k.Cyl(new Vector3(x, hy - 0.04f, 0.02f), 0.035f, 0.006f, steel, M.Metal, new Basis(Vector3.Right, Mathf.Pi / 2), 10);   // hook curve
+            if (i == 1 || i == 3)
+            {
+                // Cured ham: dark, tapering to the bone.
+                k.Ball(new Vector3(x, hy - 0.32f, 0.02f), new Vector3(0.2f, 0.36f, 0.15f), new Color(0.33f, 0.13f, 0.09f), M.Matte);
+                k.Ball(new Vector3(x, hy - 0.16f, 0.02f), new Vector3(0.11f, 0.16f, 0.09f), new Color(0.38f, 0.17f, 0.12f), M.Matte);
+                k.Cyl(new Vector3(x, hy - 0.06f, 0.02f), 0.022f, 0.1f, new Color(0.85f, 0.8f, 0.7f), M.Matte, null, 8);
+            }
+            else if (i == 2)
+                for (var s = 0; s < 5; s++)
+                    k.Cyl(new Vector3(x + (s % 2 == 0 ? -0.025f : 0.025f), hy - 0.07f - s * 0.13f, 0.02f), 0.024f, 0.13f, new Color(0.42f, 0.16f, 0.11f), M.Matte, new Basis(Vector3.Back, s % 2 == 0 ? 0.25f : -0.25f), 8);
         }
     });
+
 
     /// <summary>Bar counter with a foot rail and bottles on the back shelf. Width w, front facing +Z.</summary>
     public static Mesh Bar(float w) => Get($"bar{w}", k =>
@@ -423,6 +475,15 @@ public static class Fixtures
         k.Cyl(new Vector3(0, 0.76f, 0), 0.19f, 0.08f, new Color(0.45f, 0.08f, 0.07f), M.Gloss, seg: 16);
     });
 
+    /// <summary>Round bistro table alone (marble-look top, black pedestal), with a cup on it.</summary>
+    public static Mesh CafeTable => Get("cafetable", k =>
+    {
+        k.Cyl(new Vector3(0, 0.74f, 0), 0.38f, 0.03f, new Color(0.85f, 0.83f, 0.78f), M.Gloss, seg: 24);
+        k.Cyl(new Vector3(0, 0.37f, 0), 0.03f, 0.72f, Black, M.Metal);
+        k.Cyl(new Vector3(0, 0.02f, 0), 0.22f, 0.03f, Black, M.Metal, seg: 16);
+        k.Cyl(new Vector3(0.1f, 0.8f, 0.1f), 0.04f, 0.09f, White, M.Gloss, seg: 12);
+    });
+
     /// <summary>Café table with two chairs. 1.4 x 0.8 m.</summary>
     public static Mesh CafeSet(Color chair) => Get($"cafeset{chair.ToHtml()}", k =>
     {
@@ -457,11 +518,29 @@ public static class Fixtures
         k.Round(new Vector3(-0.6f, 1.02f, 0.0f), new Vector3(0.5f, 0.22f, 0.25f), 0.02f, new Color(0.75f, 0.1f, 0.08f), M.Gloss);  // toolbox
     });
 
-    /// <summary>Stack of tyres. Ø 0.65 m.</summary>
-    public static Mesh Tyres => Get("tyres", k =>
+    /// <summary>Stack of worn car tyres (one leaning against it). Ø 0.62 m.</summary>
+    public static Mesh Tyres => Get("tyres2", k =>
     {
-        for (var i = 0; i < 4; i++) k.Cyl(new Vector3(0, 0.11f + i * 0.21f, 0), 0.32f, 0.2f, new Color(0.07f, 0.07f, 0.07f), M.Matte, seg: 18);
+        var rubber = new Color(0.075f, 0.072f, 0.07f);
+        var worn = new Color(0.13f, 0.125f, 0.12f);
+        var inside = new Color(0.02f, 0.02f, 0.02f);
+        void Tyre(Vector3 at, Basis b)
+        {
+            // Tread band, rounded shoulders, sidewalls and the dark hole where the rim was.
+            k.Cyl(at, 0.31f, 0.19f, rubber, M.Matte, b, 24);
+            k.Cyl(at + b * new Vector3(0, 0.1f, 0), 0.29f, 0.012f, worn, M.Matte, b, 24);
+            k.Cyl(at - b * new Vector3(0, 0.1f, 0), 0.29f, 0.012f, worn, M.Matte, b, 24);
+            k.Cyl(at, 0.2f, 0.215f, inside, M.Matte, b, 20);
+            for (var g = 0; g < 18; g++)
+            {
+                var a = g * Mathf.Tau / 18;
+                k.Box(at + b * new Vector3(Mathf.Cos(a) * 0.312f, 0, Mathf.Sin(a) * 0.312f), new Vector3(0.012f, 0.17f, 0.05f), worn, M.Matte, b * new Basis(Vector3.Up, -a));
+            }
+        }
+        for (var i = 0; i < 4; i++) Tyre(new Vector3(i % 2 * 0.03f, 0.1f + i * 0.2f, i * 0.02f), new Basis(Vector3.Up, i * 0.7f));
+        Tyre(new Vector3(0.5f, 0.33f, 0.1f), new Basis(Vector3.Forward, Mathf.Pi / 2 - 0.25f));
     });
+
 
     /// <summary>Clothes rack with hanging shirts and jackets. 1.6 x 0.5 m.</summary>
     public static Mesh ClothesRack(int seed) => Get($"rack{seed}", k =>
@@ -802,24 +881,106 @@ public static class Fixtures
 
     /// <summary>Twin-hose fuel pump: white cabinet with a brand-coloured head, two lit displays, nozzles in their
     /// holsters and hoses curling down the sides.</summary>
-    public static Mesh FuelPump(Color brand) => Get($"pump{brand.ToHtml()}", k =>
+    /// <summary>Cylinder from <paramref name="a"/> to <paramref name="b"/> (hoses, rails, pipes).</summary>
+    static void Tube(Kit k, Vector3 a, Vector3 b, float r, Color c, M m, int seg = 8)
     {
-        var white = new Color(0.92f, 0.92f, 0.9f);
-        var dark = new Color(0.1f, 0.1f, 0.11f);
-        k.Round(new Vector3(0, 0.85f, 0), new Vector3(0.9f, 1.7f, 0.55f), 0.04f, white, M.Gloss);
-        k.Round(new Vector3(0, 1.85f, 0), new Vector3(0.95f, 0.35f, 0.6f), 0.04f, brand, M.Gloss);
+        var d = b - a;
+        var len = d.Length();
+        if (len < 1e-4f) return;
+        var dir = d / len;
+        var rot = Mathf.Abs(dir.Dot(Vector3.Up)) > 0.9999f ? (dir.Y > 0 ? Basis.Identity : new Basis(Vector3.Right, Mathf.Pi)) : new Basis(new Quaternion(Vector3.Up, dir));
+        k.Cyl((a + b) / 2, r, len, c, m, rot, seg);
+    }
+
+    /// <summary>
+    /// Modern multi-product fuel dispenser (2.3 m): stainless plinth, louvred hydraulic cabinet, electronics column with
+    /// two LCD totals per face, product buttons and card terminal, lit brand header, and on each end three nozzles in
+    /// their boots with rubber hoses sagging from the top outlets. Faces ±Z, origin on the island top.
+    /// </summary>
+    public static Mesh FuelPump(Color brand) => Get($"pump3{brand.ToHtml()}", k =>
+    {
+        var white = new Color(0.9f, 0.9f, 0.88f);
+        var steel = new Color(0.62f, 0.63f, 0.64f);
+        var dark = new Color(0.07f, 0.075f, 0.08f);
+        var rubber = new Color(0.05f, 0.05f, 0.055f);
+        k.Box(new Vector3(0, 0.07f, 0), new Vector3(1.2f, 0.14f, 0.66f), steel, M.Metal);                              // plinth
+        k.Round(new Vector3(0, 0.6f, 0), new Vector3(1.08f, 0.92f, 0.52f), 0.025f, white, M.Gloss);                   // hydraulics
         foreach (var sz in new[] { -1f, 1f })
         {
-            k.Box(new Vector3(0, 1.35f, sz * 0.28f), new Vector3(0.6f, 0.4f, 0.02f), dark, M.Glass);
-            k.Box(new Vector3(0, 1.4f, sz * 0.29f), new Vector3(0.45f, 0.12f, 0.01f), new Color(0.3f, 0.9f, 0.4f), M.Lit);
-            k.Box(new Vector3(0, 0.95f, sz * 0.285f), new Vector3(0.3f, 0.25f, 0.02f), new Color(0.6f, 0.6f, 0.62f), M.Metal);
+            for (var l = 0; l < 7; l++)                                                                                  // louvres
+                k.Box(new Vector3(0, 0.3f + l * 0.08f, sz * 0.262f), new Vector3(0.8f, 0.018f, 0.012f), new Color(0.55f, 0.56f, 0.56f), M.Metal);
+            k.Box(new Vector3(0, 0.95f, sz * 0.262f), new Vector3(0.96f, 0.02f, 0.01f), dark, M.Matte);                 // panel seam
+            // Electronics column face: bezel, two totals (R$ and litres), unit price.
+            k.Box(new Vector3(0, 1.45f, sz * 0.25f), new Vector3(0.84f, 0.66f, 0.03f), dark, M.Gloss);
+            k.Box(new Vector3(-0.08f, 1.62f, sz * 0.267f), new Vector3(0.5f, 0.11f, 0.008f), new Color(0.75f, 0.9f, 0.8f), M.Lit);
+            k.Box(new Vector3(-0.08f, 1.47f, sz * 0.267f), new Vector3(0.5f, 0.11f, 0.008f), new Color(0.75f, 0.9f, 0.8f), M.Lit);
+            k.Box(new Vector3(-0.08f, 1.33f, sz * 0.267f), new Vector3(0.32f, 0.08f, 0.008f), new Color(0.75f, 0.9f, 0.8f), M.Lit);
+            k.Box(new Vector3(0.27f, 1.47f, sz * 0.267f), new Vector3(0.18f, 0.3f, 0.01f), new Color(0.2f, 0.21f, 0.23f), M.Metal);   // card terminal
+            k.Box(new Vector3(0.27f, 1.55f, sz * 0.273f), new Vector3(0.12f, 0.07f, 0.004f), new Color(0.35f, 0.55f, 0.75f), M.Lit);
+            Color[] product = [new(0.1f, 0.55f, 0.2f), new(0.85f, 0.65f, 0.1f), new(0.15f, 0.15f, 0.15f)];
+            for (var b = 0; b < 3; b++)
+                k.Box(new Vector3(-0.28f + b * 0.2f, 1.2f, sz * 0.268f), new Vector3(0.14f, 0.07f, 0.01f), product[b], M.Gloss);
+            k.Box(new Vector3(0, 2.1f, sz * 0.287f), new Vector3(0.96f, 0.07f, 0.006f), new Color(1, 0.98f, 0.94f), M.Lit);   // header light bar
         }
+        k.Round(new Vector3(0, 1.45f, 0), new Vector3(1.02f, 0.72f, 0.48f), 0.03f, white, M.Gloss);                     // column
+        k.Round(new Vector3(0, 2.05f, 0), new Vector3(1.12f, 0.46f, 0.56f), 0.05f, brand, M.Gloss);                    // brand header
+        k.Box(new Vector3(0, 1.83f, 0), new Vector3(1.13f, 0.03f, 0.57f), steel, M.Metal);
+        // Nozzles and hoses on both ends.
+        Color[] grip = [new(0.1f, 0.5f, 0.18f), new(0.85f, 0.62f, 0.08f), new(0.08f, 0.08f, 0.08f)];
         foreach (var sx in new[] { -1f, 1f })
+            for (var n = 0; n < 3; n++)
+            {
+                var z = (n - 1) * 0.15f;
+                var boot = new Vector3(sx * 0.56f, 1.12f, z);
+                k.Box(boot, new Vector3(0.07f, 0.2f, 0.1f), dark, M.Matte);                                               // boot
+                k.Box(boot + new Vector3(sx * 0.05f, 0.08f, 0), new Vector3(0.05f, 0.18f, 0.06f), grip[n], M.Gloss);     // grip
+                Tube(k, boot + new Vector3(sx * 0.05f, -0.02f, 0), boot + new Vector3(sx * 0.02f, -0.16f, 0.0f), 0.012f, steel, M.Metal, 6);   // spout
+                // Hose: from the top outlet, sagging down the side and back up into the nozzle.
+                var top = new Vector3(sx * 0.5f, 1.95f, z);
+                var p1 = new Vector3(sx * 0.66f, 1.55f, z);
+                var p2 = new Vector3(sx * 0.72f, 0.72f + n * 0.05f, z);
+                var p3 = new Vector3(sx * 0.68f, 0.5f + n * 0.05f, z);
+                var p4 = new Vector3(sx * 0.63f, 0.85f, z);
+                var end = boot + new Vector3(sx * 0.07f, 0.17f, 0);
+                Tube(k, top, p1, 0.016f, rubber, M.Matte); Tube(k, p1, p2, 0.016f, rubber, M.Matte); Tube(k, p2, p3, 0.016f, rubber, M.Matte);
+                Tube(k, p3, p4, 0.016f, rubber, M.Matte); Tube(k, p4, end, 0.016f, rubber, M.Matte);
+                k.Ball(top, new Vector3(0.05f, 0.05f, 0.05f), steel, M.Metal);
+            }
+    });
+
+    /// <summary>Steel bollard filled with concrete, yellow with black hazard bands.</summary>
+    public static Mesh Bollard => Get("bollard2", k =>
+    {
+        var y = new Color(0.92f, 0.72f, 0.08f);
+        k.Cyl(new Vector3(0, 0.5f, 0), 0.085f, 1.0f, y, M.Gloss, null, 14);
+        foreach (var h in new[] { 0.62f, 0.82f })
+            k.Cyl(new Vector3(0, h, 0), 0.087f, 0.08f, new Color(0.05f, 0.05f, 0.05f), M.Gloss, null, 14);
+        k.Ball(new Vector3(0, 1.0f, 0), new Vector3(0.17f, 0.08f, 0.17f), y, M.Gloss);
+    });
+
+    /// <summary>Dark, glossy oil and fuel stain soaked into the concrete (decal, ~2 cm above it).</summary>
+    public static Mesh OilStain(int seed) => Get($"oil{Math.Abs(seed) % 3}", k =>
+    {
+        var r = new Godot.RandomNumberGenerator { Seed = (ulong)(Math.Abs(seed) % 3 + 11) };
+        for (var i = 0; i < 6; i++)
         {
-            k.Box(new Vector3(sx * 0.47f, 1.1f, 0), new Vector3(0.06f, 0.25f, 0.14f), dark, M.Matte);          // nozzle holster
-            k.Box(new Vector3(sx * 0.52f, 1.05f, 0), new Vector3(0.05f, 0.08f, 0.22f), new Color(0.15f, 0.15f, 0.15f), M.Metal);
-            k.Cyl(new Vector3(sx * 0.5f, 0.55f, 0.08f), 0.02f, 0.9f, dark, M.Matte, null, 6);                    // hose
+            var c = new Color(0.14f, 0.13f, 0.12f).Lerp(new Color(0.3f, 0.29f, 0.27f), r.Randf());
+            var at = new Vector3(r.RandfRange(-0.5f, 0.5f), 0.004f + i * 0.0015f, r.RandfRange(-0.7f, 0.7f));
+            k.Ball(at, new Vector3(r.RandfRange(0.4f, 1.1f), 0.004f, r.RandfRange(0.5f, 1.4f)), c, M.Gloss);
         }
+    });
+
+    /// <summary>Island kit: steel waste bin, squeegee bucket on a post, paper towel box and a fire extinguisher.</summary>
+    public static Mesh PumpIslandKit => Get("islandkit", k =>
+    {
+        var steel = new Color(0.55f, 0.56f, 0.57f);
+        k.Cyl(new Vector3(0, 0.38f, 0), 0.2f, 0.76f, steel, M.Metal, null, 16);
+        k.Cyl(new Vector3(0, 0.78f, 0), 0.21f, 0.05f, new Color(0.15f, 0.15f, 0.15f), M.Matte, null, 16);
+        k.Cyl(new Vector3(0.38f, 0.5f, 0), 0.025f, 1.0f, steel, M.Metal, null, 8);
+        k.Cyl(new Vector3(0.38f, 0.85f, 0.12f), 0.12f, 0.24f, new Color(0.15f, 0.35f, 0.6f), M.Gloss, null, 12);   // squeegee bucket
+        k.Box(new Vector3(0.38f, 1.08f, 0), new Vector3(0.26f, 0.2f, 0.12f), new Color(0.85f, 0.85f, 0.83f), M.Gloss); // towels
+        k.Cyl(new Vector3(-0.32f, 0.3f, 0), 0.075f, 0.52f, new Color(0.75f, 0.06f, 0.04f), M.Gloss, null, 12);      // extinguisher
+        k.Cyl(new Vector3(-0.32f, 0.6f, 0), 0.03f, 0.08f, new Color(0.1f, 0.1f, 0.1f), M.Matte, null, 8);
     });
 
     /// <summary>Abandoned car: the body of a hatchback, dusty, glass gone dark, sitting low on flat tyres.</summary>
@@ -842,7 +1003,7 @@ public static class Fixtures
     });
 
     /// <summary>Crashed helicopter: fuselage on its side, tail boom broken off, rotor blades bent, skids torn.</summary>
-    public static Mesh WreckHeli => Get("wreckheli", k =>
+    public static Mesh WreckHeli => Get("wreckheli2", k =>
     {
         var olive = new Color(0.27f, 0.31f, 0.22f);
         var burnt = new Color(0.12f, 0.11f, 0.1f);
@@ -850,12 +1011,8 @@ public static class Fixtures
         var tilt = new Basis(Vector3.Forward, 0.55f) * new Basis(Vector3.Right, 0.08f);
         // Scorched ground under the wreck.
         k.Cyl(new Vector3(0, 0.02f, -1), 5.5f, 0.03f, new Color(0.07f, 0.065f, 0.06f), M.Matte, null, 16);
-        k.Round(new Vector3(0, 1.05f, 0), new Vector3(2.4f, 2.1f, 5.8f), 0.7f, olive, M.Matte, tilt);
-        k.Round(new Vector3(0.25f, 1.05f, 2.6f), new Vector3(2.0f, 1.6f, 1.7f), 0.7f, glass, M.Glass, tilt);
-        k.Round(new Vector3(-0.35f, 1.75f, -0.6f), new Vector3(1.4f, 0.8f, 2.4f), 0.3f, burnt, M.Matte, tilt);     // engine housing, burnt out
-        k.Box(new Vector3(-1.0f, 0.9f, 0.3f), new Vector3(0.05f, 1.1f, 1.4f), new Color(0.05f, 0.05f, 0.05f), M.Matte, tilt);   // open side door
-        k.Cyl(new Vector3(0.6f, 0.55f, -4.6f), 0.35f, 3.6f, olive, M.Matte, new Basis(Vector3.Right, Mathf.Pi / 2 + 0.15f) * new Basis(Vector3.Forward, 0.3f), 10, 0.2f);
-        k.Box(new Vector3(1.8f, 0.55f, -7.6f), new Vector3(0.3f, 1.4f, 1.2f), olive, M.Matte, new Basis(Vector3.Up, 0.7f) * new Basis(Vector3.Forward, 1.2f));
+        // (The fuselage itself is the real helicopter body, rolled on its side, placed by the world.)
+        k.Box(new Vector3(2.2f, 0.04f, 1.0f), new Vector3(0.05f, 1.1f, 1.4f), olive, M.Matte, new Basis(Vector3.Forward, Mathf.Pi / 2 - 0.1f) * new Basis(Vector3.Up, 0.5f));   // torn-off door
         k.Box(new Vector3(-0.9f, 1.4f, 0.3f), new Vector3(0.3f, 0.05f, 6.5f), burnt, M.Metal, new Basis(Vector3.Up, 0.4f) * new Basis(Vector3.Right, 0.2f));
         k.Box(new Vector3(-3.4f, 0.6f, 0.4f), new Vector3(5.5f, 0.05f, 0.3f), burnt, M.Metal, new Basis(Vector3.Forward, 0.25f));
         k.Box(new Vector3(2.6f, 0.25f, 1.6f), new Vector3(4.5f, 0.05f, 0.3f), burnt, M.Metal, new Basis(Vector3.Up, 0.9f));
@@ -876,18 +1033,153 @@ public static class Fixtures
             k.Box(new Vector3(x, 1.3f, 3.05f), new Vector3(0.04f, 2.3f, 0.04f), new Color(0.3f, 0.3f, 0.3f), M.Metal);
     });
 
-    /// <summary>Box truck (caminhão baú): cab, white box body, wheels. Origin on the ground, front towards +Z.</summary>
-    public static Mesh BoxTruck(int seed) => Get($"truck{Math.Abs(seed) % 3}", k =>
+    /// <summary>
+    /// Box truck (caminhão baú, 3/4 size): ladder chassis, cab-over with a raked windscreen, side windows, door seams,
+    /// grille, bumper, lamps, mirrors and a step; a ribbed aluminium box with rear doors, hinges and locking bars, mud
+    /// flaps, fuel tank, and wheels with steel rims (twin at the back). Origin on the ground, front towards +Z.
+    /// </summary>
+    public static Mesh BoxTruck(int seed) => Get($"truck2_{Math.Abs(seed) % 3}", k =>
     {
-        var cab = new[] { new Color(0.85f, 0.85f, 0.83f), new Color(0.15f, 0.3f, 0.55f), new Color(0.6f, 0.1f, 0.08f) }[Math.Abs(seed) % 3];
-        var rubber = new Color(0.06f, 0.06f, 0.06f);
-        k.Box(new Vector3(0, 0.75f, -0.5f), new Vector3(2.2f, 0.3f, 6.6f), new Color(0.15f, 0.15f, 0.15f), M.Metal);
-        k.Round(new Vector3(0, 1.75f, 2.35f), new Vector3(2.3f, 2.1f, 1.8f), 0.1f, cab, M.Gloss);
-        k.Box(new Vector3(0, 2.2f, 3.26f), new Vector3(2.0f, 0.8f, 0.04f), new Color(0.1f, 0.12f, 0.13f), M.Glass);
-        k.Round(new Vector3(0, 2.2f, -1.2f), new Vector3(2.45f, 2.6f, 5.0f), 0.05f, new Color(0.9f, 0.9f, 0.88f), M.Matte);
-        foreach (var (sx, sz) in new[] { (-1f, 2.3f), (1f, 2.3f), (-1f, -2.6f), (1f, -2.6f), (-1f, -1.5f), (1f, -1.5f) })
-            k.Cyl(new Vector3(sx * 1.0f, 0.5f, sz), 0.5f, 0.3f, rubber, M.Matte, new Basis(Vector3.Forward, Mathf.Pi / 2), 14);
+        var cab = new[] { new Color(0.86f, 0.86f, 0.84f), new Color(0.13f, 0.27f, 0.52f), new Color(0.58f, 0.09f, 0.07f) }[Math.Abs(seed) % 3];
+        var dark = new Color(0.08f, 0.08f, 0.085f);
+        var chassis = new Color(0.12f, 0.12f, 0.12f);
+        var glass = new Color(0.12f, 0.15f, 0.17f, 0.85f);
+        var alu = new Color(0.82f, 0.83f, 0.82f);
+        var rubber = new Color(0.07f, 0.07f, 0.07f);
+        var rim = new Color(0.62f, 0.62f, 0.6f);
+        // Chassis rails and cross members.
+        foreach (var sx in new[] { -0.45f, 0.45f }) k.Box(new Vector3(sx, 0.78f, -0.6f), new Vector3(0.12f, 0.24f, 6.4f), chassis, M.Metal);
+        for (var z = -3.4f; z < 2.4f; z += 1.1f) k.Box(new Vector3(0, 0.8f, z), new Vector3(0.9f, 0.1f, 0.1f), chassis, M.Metal);
+        // Cab: lower body, upper part tapering back, roof.
+        k.Round(new Vector3(0, 1.45f, 2.15f), new Vector3(2.2f, 1.1f, 1.7f), 0.08f, cab, M.Gloss);
+        k.Round(new Vector3(0, 2.32f, 2.05f), new Vector3(2.16f, 0.7f, 1.5f), 0.1f, cab, M.Gloss);
+        k.Round(new Vector3(0, 2.72f, 2.0f), new Vector3(2.1f, 0.14f, 1.4f), 0.06f, cab, M.Gloss);
+        // Raked windscreen and side windows, with black rubber surrounds.
+        k.Box(new Vector3(0, 2.3f, 2.83f), new Vector3(2.0f, 0.62f, 0.04f), dark, M.Matte, new Basis(Vector3.Right, -0.12f));
+        k.Box(new Vector3(0, 2.3f, 2.85f), new Vector3(1.9f, 0.55f, 0.03f), glass, M.Glass, new Basis(Vector3.Right, -0.12f));
+        foreach (var sx in new[] { -1.085f, 1.085f })
+        {
+            k.Box(new Vector3(sx, 2.3f, 2.1f), new Vector3(0.02f, 0.5f, 0.9f), glass, M.Glass);
+            k.Box(new Vector3(sx * 1.005f, 1.6f, 2.55f), new Vector3(0.01f, 1.3f, 0.015f), dark, M.Matte);   // door seams
+            k.Box(new Vector3(sx * 1.005f, 1.6f, 1.6f), new Vector3(0.01f, 1.3f, 0.015f), dark, M.Matte);
+            k.Box(new Vector3(sx * 1.01f, 1.95f, 2.35f), new Vector3(0.02f, 0.03f, 0.14f), dark, M.Metal);     // handle
+            // Mirror on an arm.
+            k.Box(new Vector3(sx * 1.2f, 2.3f, 2.75f), new Vector3(0.24f, 0.03f, 0.03f), dark, M.Metal);
+            k.Round(new Vector3(sx * 1.32f, 2.2f, 2.72f), new Vector3(0.06f, 0.36f, 0.2f), 0.02f, dark, M.Gloss);
+            // Step under the door.
+            k.Box(new Vector3(sx * 0.95f, 0.72f, 2.1f), new Vector3(0.3f, 0.05f, 0.5f), chassis, M.Metal);
+        }
+        // Front: grille, bumper, headlights, indicators, number plate.
+        k.Box(new Vector3(0, 1.35f, 3.01f), new Vector3(1.3f, 0.5f, 0.03f), dark, M.Matte);
+        for (var y = 1.15f; y < 1.6f; y += 0.08f) k.Box(new Vector3(0, y, 3.03f), new Vector3(1.26f, 0.02f, 0.02f), new Color(0.25f, 0.25f, 0.26f), M.Metal);
+        k.Round(new Vector3(0, 0.86f, 3.02f), new Vector3(2.24f, 0.3f, 0.18f), 0.05f, new Color(0.2f, 0.2f, 0.21f), M.Matte);
+        foreach (var sx in new[] { -0.82f, 0.82f })
+        {
+            k.Round(new Vector3(sx, 1.3f, 3.0f), new Vector3(0.34f, 0.2f, 0.06f), 0.03f, new Color(0.85f, 0.87f, 0.88f), M.Glass);
+            k.Box(new Vector3(sx * 1.12f, 1.3f, 2.97f), new Vector3(0.1f, 0.12f, 0.05f), new Color(0.95f, 0.55f, 0.1f), M.Gloss);
+        }
+        k.Box(new Vector3(0, 0.9f, 3.12f), new Vector3(0.4f, 0.13f, 0.01f), new Color(0.85f, 0.85f, 0.82f), M.Matte);
+        // Cargo box: floor, panels with vertical ribs, roof rail, rear frame and doors.
+        var bz = -1.35f;
+        k.Box(new Vector3(0, 1.0f, bz), new Vector3(2.4f, 0.12f, 4.9f), chassis, M.Metal);
+        k.Box(new Vector3(0, 2.3f, bz), new Vector3(2.42f, 2.5f, 4.9f), alu, M.Metal);
+        foreach (var sx in new[] { -1.215f, 1.215f })
+        {
+            for (var z = bz - 2.3f; z <= bz + 2.31f; z += 0.46f) k.Box(new Vector3(sx, 2.3f, z), new Vector3(0.025f, 2.46f, 0.05f), alu.Darkened(0.08f), M.Metal);
+            k.Box(new Vector3(sx, 1.1f, bz), new Vector3(0.04f, 0.12f, 4.92f), alu.Darkened(0.2f), M.Metal);
+            k.Box(new Vector3(sx, 3.52f, bz), new Vector3(0.05f, 0.08f, 4.92f), alu.Darkened(0.12f), M.Metal);
+            // Side under-run guard.
+            k.Box(new Vector3(sx * 0.95f, 0.72f, bz - 0.4f), new Vector3(0.05f, 0.1f, 2.4f), chassis, M.Metal);
+        }
+        var rz = bz - 2.46f;
+        k.Box(new Vector3(0, 2.3f, rz), new Vector3(2.42f, 2.5f, 0.04f), alu.Darkened(0.05f), M.Metal);
+        k.Box(new Vector3(0, 2.3f, rz - 0.025f), new Vector3(0.02f, 2.4f, 0.02f), dark, M.Matte);            // door split
+        foreach (var dx in new[] { -0.6f, 0.6f })
+        {
+            k.Cyl(new Vector3(dx, 2.3f, rz - 0.05f), 0.018f, 2.4f, new Color(0.7f, 0.7f, 0.7f), M.Metal, null, 8);   // locking bars
+            k.Box(new Vector3(dx, 1.9f, rz - 0.07f), new Vector3(0.18f, 0.05f, 0.04f), new Color(0.6f, 0.6f, 0.6f), M.Metal);
+        }
+        foreach (var hx in new[] { -1.18f, 1.18f }) foreach (var hy in new[] { 1.5f, 2.3f, 3.1f })
+            k.Box(new Vector3(hx, hy, rz - 0.04f), new Vector3(0.1f, 0.14f, 0.04f), new Color(0.55f, 0.55f, 0.55f), M.Metal);   // hinges
+        // Rear bumper, tail lights, mud flaps.
+        k.Box(new Vector3(0, 0.82f, rz - 0.1f), new Vector3(2.2f, 0.14f, 0.12f), chassis, M.Metal);
+        foreach (var sx in new[] { -0.95f, 0.95f })
+        {
+            k.Box(new Vector3(sx, 0.95f, rz - 0.12f), new Vector3(0.22f, 0.1f, 0.03f), new Color(0.7f, 0.06f, 0.05f), M.Gloss);
+            k.Box(new Vector3(sx, 0.55f, -3.1f), new Vector3(0.45f, 0.5f, 0.02f), rubber, M.Matte);
+        }
+        // Fuel tank on the side rail.
+        k.Cyl(new Vector3(-0.85f, 0.8f, 0.4f), 0.24f, 0.9f, new Color(0.55f, 0.56f, 0.57f), M.Metal, new Basis(Vector3.Right, Mathf.Pi / 2), 14);
+        // Wheels: tyre, rim and hub; twin rear wheels.
+        void Wheel(float x, float z)
+        {
+            var axis = new Basis(Vector3.Forward, Mathf.Pi / 2);
+            k.Cyl(new Vector3(x, 0.47f, z), 0.47f, 0.28f, rubber, M.Matte, axis, 22);
+            k.Cyl(new Vector3(x + Math.Sign(x) * 0.02f, 0.47f, z), 0.29f, 0.27f, rim, M.Metal, axis, 16);
+            k.Cyl(new Vector3(x + Math.Sign(x) * 0.13f, 0.47f, z), 0.1f, 0.04f, rim.Darkened(0.3f), M.Metal, axis, 10);
+        }
+        foreach (var sx in new[] { -1f, 1f })
+        {
+            Wheel(sx * 0.95f, 2.15f);
+            Wheel(sx * 0.95f, -2.45f);
+            Wheel(sx * 0.66f, -2.45f);
+            // Wheel arch over the front wheel.
+            k.Round(new Vector3(sx * 1.0f, 0.98f, 2.15f), new Vector3(0.3f, 0.08f, 1.1f), 0.03f, chassis, M.Matte);
+        }
     });
+
+
+    /// <summary>
+    /// Corrugated fibre-cement roof (telha ondulada): overlapping sheets about 1.1 m wide with a real wave profile,
+    /// stained darker towards the low edge, a few sheets a shade different (replaced ones). w across the waves (X),
+    /// d down the slope (Z, low edge at +Z). Origin at the centre; the caller tilts it.
+    /// </summary>
+    public static Mesh CorrugatedRoof(float w, float d, int seed)
+    {
+        w = Mathf.Snapped(w, 0.1f); d = Mathf.Snapped(d, 0.1f);
+        var key = $"corr{w:0.0}x{d:0.0}_{Math.Abs(seed) % 4}";
+        if (Cache.TryGetValue(key, out var have)) return have;
+        var rng = new RandomNumberGenerator { Seed = (ulong)(Math.Abs(seed) % 4 + 77) };
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+        const float wave = 0.177f, amp = 0.028f, sheetW = 1.06f;
+        var cols = (int)Mathf.Ceil(w / wave * 6);
+        var sheets = (int)Mathf.Ceil(w / sheetW);
+        var tones = new Color[sheets];
+        for (var i = 0; i < sheets; i++) tones[i] = (rng.Randf() < 0.2f ? new Color(0.68f, 0.68f, 0.66f) : new Color(0.56f, 0.56f, 0.54f)) * rng.RandfRange(0.92f, 1.04f);
+        float Y(float x) => amp * Mathf.Sin(x / wave * Mathf.Tau);
+        Vector3 N(float x) => new Vector3(-amp * Mathf.Tau / wave * Mathf.Cos(x / wave * Mathf.Tau), 1, 0).Normalized();
+        for (var side = 0; side < 2; side++)
+        for (var i = 0; i < cols; i++)
+        {
+            var x0 = -w / 2 + w * i / cols;
+            var x1 = -w / 2 + w * (i + 1) / cols;
+            var sheet = Mathf.Clamp((int)((x0 + w / 2) / sheetW), 0, sheets - 1);
+            // Each sheet overlaps the next a little higher up: a small step at every sheet edge.
+            var lift = (sheet % 2) * 0.012f;
+            foreach (var (za, zb) in new[] { (-d / 2, 0f), (0f, d / 2) })
+            {
+                // Darker and greener towards the low (wet) edge.
+                Color Tone(float z) => tones[sheet].Lerp(new Color(0.33f, 0.34f, 0.3f), Mathf.Clamp((z + d / 2) / d, 0, 1) * 0.45f);
+                var y0 = Y(x0) + lift; var y1 = Y(x1) + lift;
+                var n0 = N(x0); var n1 = N(x1);
+                if (side == 1) { y0 -= 0.006f; y1 -= 0.006f; n0 = -n0; n1 = -n1; }
+                var q = new[] { new Vector3(x0, y0, za), new Vector3(x1, y1, za), new Vector3(x1, y1, zb), new Vector3(x0, y0, zb) };
+                var nn = new[] { n0, n1, n1, n0 };
+                var zz = new[] { za, za, zb, zb };
+                int[] order = side == 0 ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3];
+                foreach (var o in order)
+                {
+                    st.SetColor(side == 0 ? Tone(zz[o]) : new Color(0.45f, 0.45f, 0.43f));
+                    st.SetNormal(nn[o]);
+                    st.AddVertex(q[o]);
+                }
+            }
+        }
+        var mesh = st.Commit();
+        mesh.SurfaceSetMaterial(0, Mat(M.Matte));
+        return Cache[key] = mesh;
+    }
 
     /// <summary>Steel water tank on top of a tower (the legs are separate). Origin at the tank's bottom.</summary>
     public static Mesh WaterTank => Get("watertank", k =>
@@ -1221,5 +1513,198 @@ public static class Fixtures
                 k.Box(p, new Vector3(0.26f, 0.22f, 0.3f), new Color(0.55f, 0.5f, 0.35f), M.Metal);
                 k.Box(p + new Vector3(0, 0.05f, 0.152f), new Vector3(0.16f, 0.02f, 0.005f), Black);
             }
+    });
+
+    // ------------------------------------------------------------------ home furniture (houses)
+
+    static readonly Color[] Bedding =
+    [
+        new(0.55f, 0.62f, 0.72f), new(0.72f, 0.6f, 0.5f), new(0.6f, 0.68f, 0.55f), new(0.78f, 0.74f, 0.66f), new(0.62f, 0.45f, 0.5f),
+    ];
+
+    /// <summary>Double bed (1.45 × 2.0 m): wooden frame and headboard, mattress, fitted sheet, a blanket folded back
+    /// over it, two pillows. Origin at the floor, headboard at -Z.</summary>
+    public static Mesh HomeBed(int seed) => Get($"homebed{Math.Abs(seed) % 5}", k =>
+    {
+        var v = Math.Abs(seed) % 5;
+        var wood = v % 2 == 0 ? Oak : DarkWood;
+        var blanket = Bedding[v];
+        k.Box(new Vector3(0, 0.2f, 0), new Vector3(1.45f, 0.16f, 2.0f), wood, M.Wood);                       // side rails
+        foreach (var sx in new[] { -0.69f, 0.69f }) foreach (var sz in new[] { -0.96f, 0.96f })
+            k.Box(new Vector3(sx, 0.14f, sz), new Vector3(0.07f, 0.28f, 0.07f), wood.Darkened(0.1f), M.Wood);       // legs
+        k.Box(new Vector3(0, 0.62f, -1.0f), new Vector3(1.5f, 1.0f, 0.06f), wood, M.Wood);                      // headboard
+        k.Box(new Vector3(0, 1.1f, -1.0f), new Vector3(1.56f, 0.06f, 0.09f), wood.Darkened(0.12f), M.Wood);
+        k.Box(new Vector3(0, 0.38f, 0.98f), new Vector3(1.5f, 0.34f, 0.05f), wood, M.Wood);                     // footboard
+        k.Round(new Vector3(0, 0.39f, 0.01f), new Vector3(1.38f, 0.22f, 1.93f), 0.06f, new Color(0.88f, 0.88f, 0.85f), M.Fabric);   // mattress + sheet
+        k.Round(new Vector3(0, 0.5f, 0.3f), new Vector3(1.44f, 0.05f, 1.36f), 0.025f, blanket, M.Fabric);                         // blanket
+        k.Round(new Vector3(0, 0.53f, -0.33f), new Vector3(1.44f, 0.07f, 0.22f), 0.03f, blanket.Lightened(0.15f), M.Fabric);      // folded back
+        k.Box(new Vector3(0, 0.36f, 0.3f), new Vector3(1.5f, 0.24f, 1.36f), blanket.Darkened(0.05f), M.Fabric, null);             // overhang on the sides
+        foreach (var sx in new[] { -0.36f, 0.36f })
+            k.Round(new Vector3(sx, 0.57f, -0.72f), new Vector3(0.6f, 0.14f, 0.36f), 0.06f, new Color(0.93f, 0.93f, 0.9f), M.Fabric, new Basis(Vector3.Right, -0.25f));
+    });
+
+    /// <summary>Plain wooden dining chair (seat at 46 cm, slatted back); faces +Z.</summary>
+    public static Mesh DiningChair(int seed) => Get($"dchair{Math.Abs(seed) % 3}", k =>
+    {
+        var wood = new[] { Oak, DarkWood, new Color(0.62f, 0.48f, 0.32f) }[Math.Abs(seed) % 3];
+        k.Box(new Vector3(0, 0.45f, 0), new Vector3(0.44f, 0.035f, 0.42f), wood, M.Wood);
+        foreach (var sx in new[] { -0.19f, 0.19f })
+        {
+            k.Box(new Vector3(sx, 0.22f, 0.18f), new Vector3(0.035f, 0.44f, 0.035f), wood.Darkened(0.08f), M.Wood);
+            k.Box(new Vector3(sx, 0.47f, -0.19f), new Vector3(0.035f, 0.94f, 0.035f), wood.Darkened(0.08f), M.Wood);
+        }
+        k.Box(new Vector3(0, 0.12f, 0), new Vector3(0.36f, 0.02f, 0.02f), wood.Darkened(0.12f), M.Wood);
+        foreach (var y in new[] { 0.66f, 0.78f, 0.88f }) k.Box(new Vector3(0, y, -0.19f), new Vector3(0.38f, 0.05f, 0.02f), wood, M.Wood);
+    });
+
+    /// <summary>Two-door wardrobe 1.2 × 0.58 × 2.0 m with a drawer row and handles.</summary>
+    public static Mesh Wardrobe(int seed) => Get($"wardrobe{Math.Abs(seed) % 3}", k =>
+    {
+        var wood = new[] { Oak, DarkWood, new Color(0.85f, 0.82f, 0.76f) }[Math.Abs(seed) % 3];
+        k.Box(new Vector3(0, 1.0f, 0), new Vector3(1.2f, 2.0f, 0.58f), wood, M.Wood);
+        k.Box(new Vector3(0, 2.02f, 0), new Vector3(1.24f, 0.04f, 0.62f), wood.Darkened(0.12f), M.Wood);
+        foreach (var sx in new[] { -0.3f, 0.3f })
+        {
+            k.Box(new Vector3(sx, 1.2f, 0.292f), new Vector3(0.58f, 1.5f, 0.01f), wood.Lightened(0.04f), M.Wood);
+            k.Box(new Vector3(sx * 0.12f, 1.25f, 0.305f), new Vector3(0.02f, 0.18f, 0.025f), Chrome, M.Metal);
+            k.Box(new Vector3(sx, 0.25f, 0.292f), new Vector3(0.58f, 0.36f, 0.01f), wood.Lightened(0.02f), M.Wood);
+            k.Box(new Vector3(sx, 0.3f, 0.305f), new Vector3(0.14f, 0.02f, 0.025f), Chrome, M.Metal);
+        }
+        k.Box(new Vector3(0, 0.03f, 0), new Vector3(1.16f, 0.06f, 0.54f), Black);
+    });
+
+    /// <summary>Low TV rack (1.4 × 0.42 m) with a flat TV, a receiver box, some books and a remote.</summary>
+    public static Mesh TvRack(int seed) => Get($"tvrack{Math.Abs(seed) % 3}", k =>
+    {
+        var wood = new[] { DarkWood, Oak, new Color(0.2f, 0.2f, 0.21f) }[Math.Abs(seed) % 3];
+        k.Box(new Vector3(0, 0.25f, 0), new Vector3(1.4f, 0.5f, 0.42f), wood, M.Wood);
+        k.Box(new Vector3(0, 0.27f, 0.205f), new Vector3(1.3f, 0.02f, 0.02f), wood.Darkened(0.25f), M.Wood);
+        foreach (var sx in new[] { -0.35f, 0.35f }) k.Box(new Vector3(sx, 0.38f, 0.212f), new Vector3(0.1f, 0.015f, 0.012f), Chrome, M.Metal);
+        // The TV on its stand.
+        k.Box(new Vector3(0, 0.515f, -0.02f), new Vector3(0.3f, 0.03f, 0.2f), Black, M.Gloss);
+        k.Box(new Vector3(0, 0.6f, -0.04f), new Vector3(0.05f, 0.14f, 0.04f), Black, M.Gloss);
+        k.Box(new Vector3(0, 0.95f, -0.05f), new Vector3(1.02f, 0.6f, 0.05f), Black, M.Gloss);
+        k.Box(new Vector3(0, 0.95f, -0.024f), new Vector3(0.98f, 0.56f, 0.002f), new Color(0.03f, 0.035f, 0.04f), M.Glass);
+        k.Box(new Vector3(0.5f, 0.54f, 0.08f), new Vector3(0.3f, 0.06f, 0.2f), new Color(0.1f, 0.1f, 0.11f), M.Gloss);   // receiver
+        for (var i = 0; i < 5; i++) k.Box(new Vector3(-0.55f + i * 0.04f, 0.6f, 0.05f), new Vector3(0.035f, 0.2f + (i % 3) * 0.02f, 0.15f), Product(i + seed), M.Matte);
+        k.Box(new Vector3(-0.2f, 0.51f, 0.14f), new Vector3(0.05f, 0.02f, 0.17f), Black);
+    });
+
+    /// <summary>Gas stove (4 burners, oven) 0.55 × 0.6 m.</summary>
+    public static Mesh Stove => Get("stove", k =>
+    {
+        k.Box(new Vector3(0, 0.43f, 0), new Vector3(0.55f, 0.86f, 0.6f), White, M.Gloss);
+        k.Box(new Vector3(0, 0.865f, 0), new Vector3(0.55f, 0.012f, 0.6f), Black, M.Gloss);
+        foreach (var sx in new[] { -0.13f, 0.13f }) foreach (var sz in new[] { -0.13f, 0.13f })
+        {
+            k.Cyl(new Vector3(sx, 0.875f, sz), 0.05f, 0.012f, new Color(0.15f, 0.15f, 0.15f), M.Metal, seg: 10);
+            k.Box(new Vector3(sx, 0.885f, sz), new Vector3(0.18f, 0.012f, 0.015f), Black, M.Metal);
+            k.Box(new Vector3(sx, 0.885f, sz), new Vector3(0.015f, 0.012f, 0.18f), Black, M.Metal);
+        }
+        k.Box(new Vector3(0, 0.98f, -0.29f), new Vector3(0.55f, 0.22f, 0.02f), White, M.Gloss);               // back splash
+        k.Box(new Vector3(0, 0.45f, 0.302f), new Vector3(0.45f, 0.4f, 0.01f), new Color(0.08f, 0.08f, 0.08f), M.Glass);   // oven window
+        k.Box(new Vector3(0, 0.71f, 0.32f), new Vector3(0.4f, 0.02f, 0.03f), Chrome, M.Metal);                // handle
+        for (var i = 0; i < 5; i++) k.Cyl(new Vector3(-0.2f + i * 0.1f, 0.8f, 0.31f), 0.018f, 0.03f, Black, M.Gloss, new Basis(Vector3.Right, Mathf.Pi / 2), 8);
+    });
+
+    static Material? _tiles;
+
+    /// <summary>Glazed white wall / floor tiles (15 cm, grey grout), triplanar.</summary>
+    public static Material BathTiles
+    {
+        get
+        {
+            if (_tiles is not null) return _tiles;
+            var img = Image.CreateEmpty(64, 64, false, Image.Format.Rgb8);
+            img.Fill(new Color(0.93f, 0.94f, 0.95f));
+            for (var i = 0; i < 64; i++)
+            {
+                img.SetPixel(i, 0, new Color(0.62f, 0.63f, 0.62f)); img.SetPixel(i, 1, new Color(0.7f, 0.71f, 0.7f));
+                img.SetPixel(0, i, new Color(0.62f, 0.63f, 0.62f)); img.SetPixel(1, i, new Color(0.7f, 0.71f, 0.7f));
+            }
+            img.GenerateMipmaps();
+            return _tiles = new StandardMaterial3D
+            {
+                AlbedoTexture = ImageTexture.CreateFromImage(img), Roughness = 0.18f, Uv1Triplanar = true, Uv1Scale = new Vector3(6.6f, 6.6f, 6.6f),
+                TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
+            };
+        }
+    }
+
+    /// <summary>Blue 1000 L water tank (caixa d'água): tapered ribbed drum, domed lid, an outlet pipe. Origin at its base.</summary>
+    public static Mesh RoofTank => Get("rooftank", k =>
+    {
+        var blue = new Color(0.16f, 0.36f, 0.62f);
+        k.Cyl(new Vector3(0, 0.4f, 0), 0.5f, 0.8f, blue, M.Gloss, seg: 20, top: 0.62f);
+        foreach (var y in new[] { 0.2f, 0.45f, 0.7f }) k.Cyl(new Vector3(0, y, 0), 0.5f + (y - 0.4f) * 0.15f + 0.012f, 0.04f, blue.Darkened(0.08f), M.Gloss, seg: 20);
+        k.Cyl(new Vector3(0, 0.83f, 0), 0.66f, 0.06f, blue.Lightened(0.05f), M.Gloss, seg: 20, top: 0.6f);
+        k.Ball(new Vector3(0, 0.86f, 0), new Vector3(1.15f, 0.16f, 1.15f), blue.Lightened(0.05f), M.Gloss);
+        k.Cyl(new Vector3(0.5f, 0.12f, 0), 0.03f, 0.3f, new Color(0.85f, 0.85f, 0.82f), M.Matte, new Basis(Vector3.Forward, Mathf.Pi / 2), 8);
+    });
+
+    /// <summary>Toilet (bowl, seat, cistern against the wall at -Z). 0.4 × 0.7 m.</summary>
+    public static Mesh Toilet => Get("toilet", k =>
+    {
+        var china = new Color(0.94f, 0.94f, 0.92f);
+        k.Cyl(new Vector3(0, 0.2f, 0.05f), 0.15f, 0.4f, china, M.Gloss, seg: 14, top: 0.19f);
+        k.Round(new Vector3(0, 0.42f, 0.08f), new Vector3(0.38f, 0.04f, 0.46f), 0.02f, china, M.Gloss);
+        k.Round(new Vector3(0, 0.6f, -0.25f), new Vector3(0.42f, 0.38f, 0.17f), 0.03f, china, M.Gloss);
+        k.Box(new Vector3(0, 0.8f, -0.25f), new Vector3(0.44f, 0.03f, 0.19f), china, M.Gloss);
+        k.Cyl(new Vector3(0, 0.82f, -0.25f), 0.025f, 0.015f, Chrome, M.Metal, seg: 10);
+    });
+
+    /// <summary>Pedestal wash basin with a tap and a mirror cabinet above (mirror on the wall at -Z).</summary>
+    public static Mesh BathSink => Get("bathsink", k =>
+    {
+        var china = new Color(0.94f, 0.94f, 0.92f);
+        k.Cyl(new Vector3(0, 0.38f, -0.12f), 0.08f, 0.76f, china, M.Gloss, seg: 12, top: 0.06f);
+        k.Round(new Vector3(0, 0.82f, -0.04f), new Vector3(0.52f, 0.14f, 0.4f), 0.05f, china, M.Gloss);
+        k.Box(new Vector3(0, 0.885f, -0.02f), new Vector3(0.4f, 0.01f, 0.28f), new Color(0.82f, 0.84f, 0.85f), M.Gloss);
+        k.Cyl(new Vector3(0, 0.95f, -0.2f), 0.015f, 0.12f, Chrome, M.Metal, seg: 8);
+        k.Box(new Vector3(0, 1.0f, -0.15f), new Vector3(0.02f, 0.02f, 0.11f), Chrome, M.Metal);
+        k.Box(new Vector3(0, 1.45f, -0.22f), new Vector3(0.5f, 0.62f, 0.12f), White, M.Gloss);
+        k.Box(new Vector3(0, 1.45f, -0.158f), new Vector3(0.46f, 0.58f, 0.004f), new Color(0.75f, 0.82f, 0.86f), M.Metal);   // mirror
+    });
+
+    /// <summary>Shower corner 0.8 × 0.8 m: tiled tray, drain, a shower head on the wall at -Z and a curtain on a rail.</summary>
+    public static Mesh Shower(int seed) => Get($"shower{Math.Abs(seed) % 3}", k =>
+    {
+        var curtain = new[] { new Color(0.55f, 0.72f, 0.78f), new Color(0.85f, 0.85f, 0.8f), new Color(0.75f, 0.62f, 0.7f) }[Math.Abs(seed) % 3];
+        k.Box(new Vector3(0, 0.04f, 0), new Vector3(0.8f, 0.08f, 0.8f), new Color(0.86f, 0.87f, 0.86f), M.Gloss);
+        k.Cyl(new Vector3(0, 0.085f, 0), 0.04f, 0.005f, Chrome, M.Metal, seg: 10);
+        k.Cyl(new Vector3(0, 1.4f, -0.39f), 0.012f, 0.9f, Chrome, M.Metal, seg: 6);
+        k.Box(new Vector3(0, 1.88f, -0.32f), new Vector3(0.02f, 0.02f, 0.16f), Chrome, M.Metal);
+        k.Cyl(new Vector3(0, 1.86f, -0.24f), 0.07f, 0.03f, Chrome, M.Metal, seg: 12);
+        k.Cyl(new Vector3(0.12f, 1.15f, -0.38f), 0.03f, 0.02f, Chrome, M.Metal, new Basis(Vector3.Right, Mathf.Pi / 2), 10);   // valve
+        // Rail along the open sides and a curtain half drawn, in folds.
+        k.Box(new Vector3(0, 2.0f, 0.39f), new Vector3(0.8f, 0.02f, 0.02f), Chrome, M.Metal);
+        k.Box(new Vector3(-0.39f, 2.0f, 0), new Vector3(0.02f, 0.02f, 0.8f), Chrome, M.Metal);
+        for (var i = 0; i < 6; i++)
+            k.Box(new Vector3(-0.38f + (i % 2) * 0.03f, 1.1f, -0.3f + i * 0.09f), new Vector3(0.015f, 1.8f, 0.1f), curtain, M.Fabric, new Basis(Vector3.Up, (i % 2 == 0 ? 0.5f : -0.5f)));
+    });
+
+    /// <summary>Ceiling fan with a light: hub, downrod, three blades. Hangs from y = 0 down.</summary>
+    public static Mesh CeilingFan(int seed) => Get($"fan{Math.Abs(seed) % 2}", k =>
+    {
+        var blade = Math.Abs(seed) % 2 == 0 ? Oak : White;
+        k.Cyl(new Vector3(0, -0.03f, 0), 0.06f, 0.05f, White, M.Gloss, seg: 10);
+        k.Cyl(new Vector3(0, -0.15f, 0), 0.012f, 0.22f, White, M.Metal, seg: 6);
+        k.Cyl(new Vector3(0, -0.3f, 0), 0.1f, 0.12f, White, M.Gloss, seg: 14);
+        k.Ball(new Vector3(0, -0.38f, 0), new Vector3(0.16f, 0.1f, 0.16f), new Color(0.98f, 0.95f, 0.85f), M.Glass);
+        for (var i = 0; i < 3; i++)
+        {
+            var b = new Basis(Vector3.Up, i * Mathf.Tau / 3);
+            k.Box(b * new Vector3(0, -0.29f, 0.42f), new Vector3(0.13f, 0.012f, 0.62f), blade, M.Wood, b * new Basis(Vector3.Forward, 0.12f));
+        }
+    });
+
+    /// <summary>Curtains over a window w wide: a rod and two fabric panels drawn to the sides, in folds.</summary>
+    public static Mesh Curtains(float w, int seed) => Get($"curtain{w:0.0}{Math.Abs(seed) % 4}", k =>
+    {
+        var cloth = new[] { new Color(0.82f, 0.78f, 0.66f), new Color(0.6f, 0.68f, 0.75f), new Color(0.72f, 0.55f, 0.45f), new Color(0.88f, 0.88f, 0.84f) }[Math.Abs(seed) % 4];
+        k.Cyl(new Vector3(0, 0, 0), 0.012f, w + 0.5f, DarkWood, M.Wood, new Basis(Vector3.Forward, Mathf.Pi / 2), 6);
+        foreach (var side in new[] { -1f, 1f })
+            for (var i = 0; i < 4; i++)
+                k.Box(new Vector3(side * (w / 2 + 0.06f - i * 0.08f), -0.8f, 0.03f + (i % 2) * 0.025f), new Vector3(0.09f, 1.6f, 0.012f), cloth, M.Fabric, new Basis(Vector3.Up, (i % 2 == 0 ? 0.6f : -0.6f)));
     });
 }

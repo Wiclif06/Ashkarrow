@@ -43,6 +43,17 @@ public static class VehicleSpecs
     };
 
     public static VehicleSpec Get(string type) => All.GetValueOrDefault(type) ?? All["Sedan"];
+
+    /// <summary>Tank size (litres), consumption on the move (litres per 100 km) and idling (litres per hour).</summary>
+    public static (float TankL, float Per100Km, float IdleLph) Fuel(string type) => type switch
+    {
+        "Pickup4x4" => (80, 13, 1.0f),
+        "Motorcycle" => (15, 5, 0.4f),
+        "DirtBike" => (8, 4, 0.3f),
+        "ArmoredCarrier" => (160, 35, 2.5f),
+        "Helicopter" => (300, 90, 25f),
+        _ => (55, 9, 0.8f),
+    };
 }
 
 /// <summary>
@@ -85,6 +96,11 @@ public partial class Vehicle : VehicleBody3D
 
     /// <summary>Engine damage 0–1 from the server: smoke from 0.5, dead engine at 1 (repair kit fixes it).</summary>
     public float Damage { get; private set; }
+
+    /// <summary>Fuel in the tank (litres, from the server; the server burns it as the vehicle moves).</summary>
+    public float Fuel { get; set; } = -1;
+    public float FuelFraction => Fuel < 0 ? 1 : Fuel / VehicleSpecs.Fuel(Type).TankL;
+    bool Dry => Fuel == 0;
 
     /// <summary>Raised on the driver's machine when the vehicle stops or swerves hard (change of speed in m/s).</summary>
     public Action<float>? Crashed;
@@ -750,11 +766,13 @@ public partial class Vehicle : VehicleBody3D
         var pressed = held && !_ignPrev;
         _ignPrev = held;
         if (Damage >= 1f && EngineRunning) { EngineRunning = false; Hint?.Invoke("O motor morreu."); }
+        if (Dry && EngineRunning) { EngineRunning = false; Hint?.Invoke("O combustível acabou. Use um galão de combustível."); }
         if (Spec.Kind == "heli")
         {
             // The turbine has a switch, not a key.
             if (!pressed) return;
             if (!EngineRunning && Damage >= 1f) { Hint?.Invoke("A turbina não liga: está destruída. Use um kit de reparo."); return; }
+            if (!EngineRunning && Dry) { Hint?.Invoke("A turbina não liga: tanque vazio."); return; }
             EngineRunning = !EngineRunning;
             Click(this, "ui_click", -6);
             Hint?.Invoke(EngineRunning ? "Turbina ligada: espere o rotor ganhar giro." : "Turbina desligada.");
@@ -773,9 +791,10 @@ public partial class Vehicle : VehicleBody3D
             if (Crank < 1) return;
             if (_crankTime == 0) StartStarter();
             _crankTime += dt;
-            if (Damage >= 1f)
+            if (Damage >= 1f || Dry)
             {
-                if (_crankTime > 2.2f && _crankTime - dt <= 2.2f) Hint?.Invoke("O motor não pega: está destruído. Use um kit de reparo.");
+                if (_crankTime > 2.2f && _crankTime - dt <= 2.2f)
+                    Hint?.Invoke(Dry ? "O motor não pega: tanque vazio. Use um galão de combustível." : "O motor não pega: está destruído. Use um kit de reparo.");
                 return;
             }
             // A smoking engine takes longer to catch.

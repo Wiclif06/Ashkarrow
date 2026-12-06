@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Ashkarrow.Core;
+using Ashkarrow.World;
 using Godot;
 
 namespace Ashkarrow.Net;
@@ -90,8 +91,7 @@ public partial class ServerGame
         {
             if (p.Items.FirstOrDefault(i => i.Id == id) is not { } item) continue;
             var forward = new Vector3(-Mathf.Sin(p.Yaw), 0, -Mathf.Cos(p.Yaw));
-            var pos = _world.Ground(p.Pos.X + forward.X * 0.8f, p.Pos.Z + forward.Z * 0.8f);
-            if (pos.Y < p.Pos.Y - 1.5f || pos.Y > p.Pos.Y + 1.5f) pos = p.Pos;
+            var pos = FloorSnap.Snap(this, new Vector3(p.Pos.X + forward.X * 0.8f, p.Pos.Y + 0.4f, p.Pos.Z + forward.Z * 0.8f), 0.6f, 3.5f);
             try
             {
                 var d = await _api.Drop(BackendClient.NewOp(), id, new Vec3(pos.X, pos.Y, pos.Z), p.CharacterId);

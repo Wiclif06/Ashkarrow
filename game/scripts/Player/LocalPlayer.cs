@@ -63,7 +63,13 @@ public partial class LocalPlayer : CharacterBody3D
     public bool LegFracture { get; set; }
     /// <summary>Badly wounded (health under 25): the body limps too.</summary>
     public bool LowHealth { get; set; }
-    public bool Alive { get; set; } = true;
+    /// <summary>Dead: the server's corpse is the body on the ground, so the player's own model and arms are hidden.</summary>
+    public bool Alive
+    {
+        get => _alive;
+        set { if (_alive == value) return; _alive = value; if (_body is not null) ApplyView(); }
+    }
+    bool _alive = true;
     public float MouseSensitivity { get; set; } = 0.0024f;
     public System.Action<Vector3, float, float, int>? SendMove;
 
@@ -251,6 +257,7 @@ public partial class LocalPlayer : CharacterBody3D
     string _consumeDef = "";
     float _consumeT, _consumeDur;
     Node3D? _consumeProp;
+    int _c4Tick;
     public bool Consuming => _consumeDur > 0;
 
     /// <summary>Plays the use animation: the item comes up in the right hand, to the mouth (or to the arm for
@@ -279,6 +286,19 @@ public partial class LocalPlayer : CharacterBody3D
         _body.Consume = up;
         if (_consumeProp is not null)
         {
+            if (_consumeDef == "exp_c4")
+            {
+                // Planting: the charge goes out at arm's length onto the wall, is pressed on, taped and armed
+                // (small presses on the keypad), then the hand comes back empty.
+                var reach = new Vector3(0.03f, -0.2f, -0.62f);
+                var press = up >= 1 ? Mathf.Abs(Mathf.Sin(_consumeT * 6f)) * 0.025f : 0;
+                var at = new Vector3(0.16f, -0.42f, -0.32f).Lerp(reach, up) + new Vector3(0, 0, press);
+                _consumeProp.Transform = new Transform3D(new Basis(Vector3.Right, 1.45f), at);
+                _consumeProp.Visible = !ThirdPerson && p < 0.86f;
+                var tick = (int)(_consumeT * 2);
+                if (up >= 1 && tick != _c4Tick) { _c4Tick = tick; Sfx.Play2D(this, "click", -10, 1.8f + (tick % 3) * 0.2f); }
+                goto done;
+            }
             var drink = _consumeDef.StartsWith("drink_");
             var med = _consumeDef.StartsWith("med_");
             var low = new Vector3(0.16f, -0.42f, -0.32f);
@@ -293,6 +313,7 @@ public partial class LocalPlayer : CharacterBody3D
             _consumeProp.Transform = new Transform3D(basis, pos);
             _consumeProp.Visible = !ThirdPerson;
         }
+        done:
         if (p >= 1)
         {
             _consumeDur = 0;
@@ -347,9 +368,9 @@ public partial class LocalPlayer : CharacterBody3D
         if (Perspective == "ThirdPersonOnly") ThirdPerson = true;
         _arm.SpringLength = ThirdPerson ? 2.6f : 0f;
         _arm.Position = ThirdPerson ? new Vector3(0.55f, 0.2f, 0) : Vector3.Zero;
-        _body.Visible = ThirdPerson;
-        _viewModel.Visible = !ThirdPerson && _viewMesh.Mesh is not null;
-        if (_arms is not null) _arms.Visible = !ThirdPerson;
+        _body.Visible = ThirdPerson && _alive;
+        _viewModel.Visible = !ThirdPerson && _alive && _viewMesh.Mesh is not null;
+        if (_arms is not null) _arms.Visible = !ThirdPerson && _alive;
     }
 
     /// <summary>
@@ -1116,6 +1137,10 @@ public partial class LocalPlayer : CharacterBody3D
     /// 1 = straight across), and the wrist's offset left of and below the measured point.</summary>
     public static float SupportSign = 1f, SupportAcross = 0.7f, SupportSide = 0.0f, SupportDrop = 0.02f;
     public static Vector3 GripOffset = new(-0.085f, -0.015f, 0.03f), SupportOffset = new(-0.085f, -0.055f, -0.045f);
+
+    /// <summary>Where shots leave from: the camera in first person (so they go exactly down the crosshair whether
+    /// standing, crouched or prone), the head in third person.</summary>
+    public Vector3 ShotOrigin => ThirdPerson ? _head.GlobalPosition : Camera.GlobalPosition;
 
     /// <summary>Where the crosshair points: ray from the camera into the world.</summary>
     public Vector3 AimPoint(float range)

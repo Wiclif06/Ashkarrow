@@ -173,19 +173,19 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
 
     static bool Pistol(string w) => w.StartsWith("pistol_");
     static bool Smg(string w) => w.StartsWith("smg_");
-    static bool Assault(string w) => w is "rifle_ranger" or "rifle_kestrel" or "rifle_akm" or "lmg_rpk" or "rifle_m4dmr";
+    static bool Assault(string w) => w is "rifle_ranger" or "rifle_kestrel" or "rifle_akm" or "rifle_akwood" or "lmg_rpk" or "rifle_m4dmr";
     static bool Shotgun(string w) => w.StartsWith("shotgun_");
     static bool BuiltInOptic(string w) => w is "rifle_m4dmr" or "rifle_mosin_pu" or "rifle_akm" or "shotgun_tactical" or "sniper_harrow" or "sniper_longwatch";
 
     /// <summary>Does an accessory fit a weapon (calibre for suppressors, rails for optics/grips/lights)?</summary>
     public static bool Fits(string w, string att) => att switch
     {
-        "att_suppressor" => Pistol(w) && w != "pistol_luger" || Smg(w),
+        "att_suppressor" => Pistol(w) && w is not ("pistol_luger" or "pistol_magnum" or "pistol_nagant") || Smg(w),
         "att_suppressor_556" => w is "rifle_ranger" or "rifle_m4dmr",
-        "att_suppressor_762" => w is "rifle_kestrel" or "rifle_akm" or "lmg_rpk" or "rifle_mosin" or "rifle_mosin_pu" or "sniper_harrow",
-        "att_reddot" or "att_holo" => (Assault(w) || Smg(w) || Shotgun(w)) && !BuiltInOptic(w),
+        "att_suppressor_762" => w is "rifle_kestrel" or "rifle_akm" or "rifle_akwood" or "lmg_rpk" or "rifle_mosin" or "rifle_mosin_pu" or "rifle_enfield" or "rifle_hunting" or "sniper_harrow",
+        "att_reddot" or "att_holo" => (Assault(w) || Smg(w) || Shotgun(w) && w != "shotgun_double") && !BuiltInOptic(w),
         "att_acog" => Assault(w) && !BuiltInOptic(w),
-        "att_scope8" => (Assault(w) || w == "rifle_mosin") && !BuiltInOptic(w),
+        "att_scope8" => (Assault(w) || w is "rifle_mosin" or "rifle_enfield" or "rifle_hunting") && !BuiltInOptic(w),
         "att_vgrip" => Assault(w) || Smg(w) || w == "shotgun_tactical",
         "att_agrip" => Assault(w) || Smg(w),
         "att_laser" or "att_flashlight" => Pistol(w) || Smg(w) || Assault(w) || Shotgun(w),

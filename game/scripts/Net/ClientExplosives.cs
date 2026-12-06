@@ -55,6 +55,9 @@ public partial class ClientGame
                 OnVehicleBurnt(index);
                 Explosion.Spawn(parent, pos, 1.6f, 0f);
                 break;
+            case 4:
+                C4Blast(pos, index);
+                break;
         }
     }
 

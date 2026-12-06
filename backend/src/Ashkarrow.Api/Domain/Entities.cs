@@ -140,7 +140,7 @@ public class Character
 // Items, containers and loot
 // ---------------------------------------------------------------------------
 
-public enum ItemCategory { Weapon, Ammo, Food, Medical, BuildingMaterial, Explosive, VehiclePart, Clothing, MilitaryGear, Tool, Rare, Key, Resource }
+public enum ItemCategory { Weapon, Ammo, Food, Medical, BuildingMaterial, Explosive, VehiclePart, Clothing, MilitaryGear, Tool, Rare, Key, Resource, Storage }
 public enum Rarity { Common, Uncommon, Rare, Epic, Legendary }
 
 public class ItemDefinition

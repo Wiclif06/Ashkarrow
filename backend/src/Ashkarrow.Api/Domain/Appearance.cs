@@ -8,7 +8,7 @@ namespace Ashkarrow.Api.Domain;
 /// </summary>
 public static class Appearance
 {
-    public static readonly string[] Models = ["m_remy", "m_brian", "m_josh", "m_leonard", "m_drake", "f_kate", "f_megan", "f_sophie"];
+    public static readonly string[] Models = ["m_remy", "m_brian", "m_josh", "m_leonard", "m_drake", "f_kate", "f_megan", "f_sophie", "f_lara"];
     public const string DefaultModel = "m_remy";
 
     public static bool IsValid(string? model) => model is not null && Models.Contains(model);

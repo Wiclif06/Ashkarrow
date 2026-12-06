@@ -140,6 +140,8 @@ public static class Outfit
                 colors[v] = new Color(bindRegion[b] / 255f, t, 0, 1);
             }
             arrays[(int)Mesh.ArrayType.Color] = colors;
+            // Extra channels (Rocketbox meshes carry some) need format flags the shell does not use: drop them.
+            for (var c = (int)Mesh.ArrayType.Custom0; c <= (int)Mesh.ArrayType.Custom3; c++) arrays[c] = default;
             var flags = stride == 8 ? Mesh.ArrayFormat.FlagUse8BoneWeights : 0;
             output.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays, null, null, flags);
         }

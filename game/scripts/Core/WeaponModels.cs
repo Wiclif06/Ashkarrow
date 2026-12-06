@@ -57,6 +57,9 @@ public static class WeaponModels
 
     static readonly string[] OpticMods = ["reddot", "holo", "acog", "scope8"];
 
+    /// <summary>The M4's carry-handle sight with its windage and elevation knobs (all removed when an optic goes on the rail).</summary>
+    static readonly string[] CarrySight = ["Sight", "Switch1", "Switch2"];
+
     /// <summary>The bare gun rebuilt with an optic on its rail (iron sights removed), then muzzle, grip and rail kit added.</summary>
     static Look? WithMods(string id, string[] mods)
     {
@@ -64,7 +67,7 @@ public static class WeaponModels
         Look? look;
         if (optic is not null && Specs.TryGetValue(id, out var spec))
         {
-            var exclude = spec.Src == "ext:m4a1" ? (spec.Exclude ?? []).Append("Sight").ToArray() : spec.Exclude;
+            var exclude = spec.Src == "ext:m4a1" ? [.. spec.Exclude ?? [], .. CarrySight] : spec.Exclude;
             look = Build(id, spec with { Exclude = exclude, Extra = optic });
         }
         else look = For(id);
@@ -192,7 +195,7 @@ public static class WeaponModels
     }
 
     static readonly Vector3 HipPistol = new(0.17f, -0.17f, -0.36f);
-    static readonly Vector3 HipRifle = new(0.13f, -0.125f, -0.30f);
+    static readonly Vector3 HipRifle = new(0.14f, -0.14f, -0.32f);
 
     /// <summary>
     /// How a pack model becomes a held weapon. <paramref name="Src"/> is "ext:&lt;key&gt;" (tools/build-weapons.mjs) or
@@ -213,19 +216,26 @@ public static class WeaponModels
         ["pistol_marrow45"] = new("ph:service_pistol", Up, 0.21f, new(0.22f, 0.39f, 0.5f), Tint: new Color(0.78f, 0.66f, 0.48f)),
         ["pistol_makarov"] = new("ext:makarov", GunRot, 0.161f, new(0.22f, 0.39f, 0.5f), Exclude: ["Magazine"]),
         ["pistol_luger"] = new("ext:luger", new(0, 90, 0), 0.222f, new(0.25f, 0.42f, 0.5f), Exclude: ["Clip"]),
+        ["pistol_m1911"] = new("w2:w2_pistol", Up, 0.216f, new(0.2f, 0.4f, 0.5f)),
+        ["pistol_magnum"] = new("w2:w2_revolver", Up, 0.30f, new(0.18f, 0.45f, 0.5f)),
+        ["pistol_nagant"] = new("w2:w2_oldrev", Up, 0.235f, new(0.2f, 0.45f, 0.5f)),
         // submachine guns
         ["smg_rook"] = new("ext:greasegun", GunRot, 0.757f, new(0.24f, 0.57f, 0.5f)),
         ["smg_suomi"] = new("ext:suomi", GunRot, 0.87f, new(0.38f, 0.5f, 0.5f)),
         // assault rifles and machine gun
         ["rifle_ranger"] = new("ext:m4a1", GunRot, 0.84f, new(0.31f, 0.52f, 0.5f)),
-        ["rifle_m4dmr"] = new("ext:m4a1", GunRot, 0.84f, new(0.31f, 0.52f, 0.5f), Exclude: ["Sight"], Tint: new Color(0.86f, 0.78f, 0.62f), Extra: "scope"),
+        ["rifle_m4dmr"] = new("ext:m4a1", GunRot, 0.84f, new(0.31f, 0.52f, 0.5f), Exclude: CarrySight, Tint: new Color(0.86f, 0.78f, 0.62f), Extra: "scope"),
         ["rifle_kestrel"] = new("ext:ak47", GunRot, 0.88f, new(0.33f, 0.58f, 0.5f)),
         ["rifle_akm"] = new("ext:ak47", GunRot, 0.88f, new(0.33f, 0.58f, 0.5f), Tint: new Color(0.42f, 0.4f, 0.38f), Extra: "reddot"),
+        ["rifle_akwood"] = new("w2:w2_ak", new(0, 180, 0), 0.88f, new(0.33f, 0.58f, 0.5f), Tint: new Color(0.62f, 0.52f, 0.47f)),
         ["lmg_rpk"] = new("ext:ak47", GunRot, 1.04f, new(0.33f, 0.58f, 0.5f), Tint: new Color(0.8f, 0.72f, 0.62f), Extra: "bipod"),
         // bolt-action rifles
         ["rifle_mosin"] = new("ph:bolt_action_rifle_7_62", Up, 1.23f, new(0.3f, 0.5f, 0.5f), Exclude: ["_scope", "_wrap", "bullet", "bolt_b"]),
         ["rifle_mosin_pu"] = new("ph:bolt_action_rifle_7_62", Up, 1.23f, new(0.3f, 0.5f, 0.5f), Exclude: ["bullet", "bolt_b"], Extra: "pu"),
+        ["rifle_enfield"] = new("w2:w2_enfield", Up, 1.13f, new(0.3f, 0.5f, 0.5f)),
+        ["rifle_hunting"] = new("w2:w2_hunting", Up, 1.07f, new(0.3f, 0.5f, 0.5f)),
         // shotguns
+        ["shotgun_double"] = new("w2:w2_dbarrel", Up, 0.98f, new(0.3f, 0.5f, 0.5f)),
         ["shotgun_brakk"] = new("ext:shotgun", GunRot, 1.0f, new(0.34f, 0.55f, 0.5f)),
         ["shotgun_tactical"] = new("ext:shotgun", GunRot, 0.95f, new(0.34f, 0.55f, 0.5f), Tint: new Color(0.36f, 0.36f, 0.36f), Extra: "reddot"),
         // sniper rifles
@@ -287,7 +297,19 @@ public static class WeaponModels
         mag = default;
         Mesh? raw;
         var melee = s.Src.StartsWith("ext:") && !IsGunModel(s.Src) || s.Src == "ph:hatchet";
-        if (s.Src.StartsWith("ext:"))
+        if (s.Src.StartsWith("w2:"))
+        {
+            // OpenGameArt CC0 guns rebuilt as glTF (tools/build-weapons2.py): barrel +X, top +Y, own PBR materials,
+            // the magazine (when there is one) as its own "Magazine" node, appended last so a reload can hide it.
+            var path = W2Dir + s.Src[3..] + ".glb";
+            var magPart = (s.Exclude ?? []).Contains("Magazine") ? null : AssetLib.ModelPart(path, "Magazine");
+            if (AssetLib.Model(path, [.. s.Exclude ?? [], "Magazine"]) is not { } body) return null;
+            var parts = magPart is null ? new[] { body } : new[] { body, magPart };
+            var m = Combine(parts.Select(p => s.Tint is { } t ? (Mesh)Tinted(p, t) : p).ToArray());
+            if (magPart is not null) mag = (body.GetSurfaceCount(), magPart.GetSurfaceCount());
+            raw = m;
+        }
+        else if (s.Src.StartsWith("ext:"))
         {
             var key = s.Src[4..];
             var path = ExtDir + key + "/model.fbx";
@@ -317,12 +339,12 @@ public static class WeaponModels
         var mesh = Fit(raw, s.Rot, s.Length, s.Grip, centreOnHandle: melee);
         return s.Extra switch
         {
-            "scope" => Mount(mesh, Scope(), 0.04f),
+            "scope" => Mount(mesh, Scope(), 0.04f, 0.009f),
             "reddot" => Mount(mesh, RedDot(), 0.02f),
             "holo" => Mount(mesh, Holo(), 0.02f),
             "acog" => Mount(mesh, Acog(), 0.0f),
-            "scope8" => Mount(mesh, Scope(), 0.04f),
-            "bipod" => Combine(mesh, Bipod()),
+            "scope8" => Mount(mesh, Scope(), 0.04f, 0.009f),
+            "bipod" => WithBipod(mesh),
             "brake" => WithBrake(mesh),
             _ => mesh,
         };
@@ -370,8 +392,10 @@ public static class WeaponModels
     }
 
     /// <summary>Puts an optic (built with its base at the origin, centred on its mount) on top of the receiver.</summary>
-    static ArrayMesh Mount(ArrayMesh gun, Mesh optic, float forward) =>
-        Combine(gun, Moved(optic, new Vector3(forward + 0.06f, ReceiverTop(gun, -0.02f, 0.16f) - 0.004f, 0)));
+    /// <paramref name="sink"/>: how far the optic's lowest point sits below its ring feet (the scope's rings clamp
+    /// round the rail, so their feet go down onto it).
+    static ArrayMesh Mount(ArrayMesh gun, Mesh optic, float forward, float sink = 0) =>
+        Combine(gun, Moved(optic, new Vector3(forward + 0.06f, ReceiverTop(gun, -0.02f, 0.16f) - 0.004f - sink, 0)));
 
     static Mesh? _scope;
     /// <summary>The rifle scope of the sniper model (real glass, turrets and rings), sized to a 32 cm 3-9x optic.</summary>
@@ -437,10 +461,24 @@ public static class WeaponModels
     };
 
     /// <summary>The RPK: the AK action on a longer, heavier barrel with a bipod folded under it (40-round magazine).</summary>
-    static Mesh Bipod() => new Kit()
-        .Box(Steel, new Vector3(0.45f, 0.0f, 0.018f), new Vector3(0.2f, 0.01f, 0.01f), 4)  // bipod legs folded along the barrel
-        .Box(Steel, new Vector3(0.45f, 0.0f, -0.018f), new Vector3(0.2f, 0.01f, 0.01f), 4)
-        .Done();
+    /// <summary>Clamp ring round the barrel near the muzzle, the two legs folded back flat under it and their feet.</summary>
+    static ArrayMesh WithBipod(ArrayMesh gun)
+    {
+        var end = gun.GetAabb().End.X;
+        var bore = MuzzleY(gun, end);
+        var x0 = end * 0.86f;
+        var under = UnderSide(gun, x0);
+        if (under == 0 || under > bore) under = bore - 0.012f;
+        var r = Mathf.Clamp(bore - under, 0.008f, 0.02f) + 0.004f;
+        var legY = bore - r - 0.006f;
+        var k = new Kit()
+            .Tube(Steel, new Vector3(x0, bore, 0), r, 0.028f, 16)                                // clamp ring
+            .Box(Steel, new Vector3(x0, bore - r - 0.002f, 0), new Vector3(0.028f, 0.008f, 0.03f));  // hinge block
+        foreach (var z in new[] { -0.011f, 0.011f })
+            k.Box(Steel, new Vector3(x0 - 0.115f, legY, z), new Vector3(0.23f, 0.009f, 0.008f))
+             .Box(Steel, new Vector3(x0 - 0.235f, legY - 0.003f, z), new Vector3(0.022f, 0.014f, 0.012f));   // feet
+        return Combine(gun, k.Done());
+    }
 
     /// <summary>The .50: same action, heavier finish, long fluted barrel with a big two-port muzzle brake.</summary>
     static ArrayMesh WithBrake(ArrayMesh gun)
@@ -453,6 +491,17 @@ public static class WeaponModels
             .Box(Suppressor, new Vector3(end + 0.03f, y, 0), new Vector3(0.014f, 0.046f, 0.054f))
             .Box(Suppressor, new Vector3(end + 0.065f, y, 0), new Vector3(0.014f, 0.046f, 0.054f))
             .Done());
+    }
+
+    /// <summary>Centre line of the bore (side to side) at the muzzle: a bolt handle or ejection port sticking out on
+    /// one side moves the box centre off the sights.</summary>
+    static float MuzzleZ(Mesh gun, float end)
+    {
+        float sum = 0; var n = 0;
+        for (var s = 0; s < gun.GetSurfaceCount(); s++)
+            foreach (var v in gun.SurfaceGetArrays(s)[(int)Mesh.ArrayType.Vertex].AsVector3Array())
+                if (v.X > end - 0.02f) { sum += v.Z; n++; }
+        return n > 0 ? sum / n : gun.GetAabb().GetCenter().Z;
     }
 
     static float MuzzleY(Mesh gun, float end)
@@ -471,6 +520,7 @@ public static class WeaponModels
         if ((with ?? (Specs.TryGetValue(id, out var sp0) ? sp0 : null)) is { } spec && SpecMesh(spec) is { } built)
         {
             var magR = MagRanges.GetValueOrDefault(built);
+            var w2 = spec.Src.StartsWith("w2:");
             var size = built.GetAabb().Size.X;
             if (ItemRules.Weapons.TryGetValue(id, out var w) && w.Mode == FireMode.Melee)
             {
@@ -483,8 +533,8 @@ public static class WeaponModels
                 };
             }
             if (id.StartsWith("pistol"))
-                return new Look(built, fpRot, 1.15f, handRot, new Vector3(0, 0.07f, 0.03f), 1.1f, HipPistol, Ads(built, fpRot, 1.15f, 0.34f), false, size) { Mag = magR };
-            return new Look(built, fpRot, 1f, handRot, new Vector3(0, 0.02f, 0.02f), 1f, HipRifle, Ads(built, fpRot, 1f, 0.2f, spec.Extra), true, size) { Mag = magR };
+                return new Look(built, fpRot, 1.15f, handRot, new Vector3(0, 0.07f, 0.03f), 1.1f, HipPistol, Ads(built, fpRot, 1.15f, 0.34f, barrelLine: w2), false, size) { Mag = magR };
+            return new Look(built, fpRot, 1f, handRot, new Vector3(0, 0.02f, 0.02f), 1f, HipRifle, Ads(built, fpRot, 1f, 0.2f, spec.Extra, w2), true, size) { Mag = magR };
         }
         // Fallbacks when the art packs are not installed (tools/fetch-assets.mjs, tools/build-weapons.mjs).
         if (id is "melee_knife" or "melee_machete")
@@ -551,10 +601,10 @@ public static class WeaponModels
     /// with the taller of the two, so nothing blocks the view and the front sight lands on the screen centre.
     /// Red dot: the centre of the window. Scope: the centre of the tube (the scope picture takes over when aimed).
     /// </summary>
-    static Vector3 Ads(Mesh mesh, Vector3 rotDeg, float scale, float distance, string? optic = null)
+    static Vector3 Ads(Mesh mesh, Vector3 rotDeg, float scale, float distance, string? optic = null, bool barrelLine = false)
     {
         var box = mesh.GetAabb();
-        var cz = box.GetCenter().Z;
+        var cz = barrelLine ? MuzzleZ(mesh, box.End.X) : box.GetCenter().Z;
         var split = box.Position.X + box.Size.X * 0.7f;
         float front = float.MinValue, rear = float.MinValue, top = float.MinValue;
         for (var s = 0; s < mesh.GetSurfaceCount(); s++)
@@ -587,6 +637,7 @@ public static class WeaponModels
     // ------------------------------------------------------------------ scanned/modelled packs (tools/build-weapons.mjs)
 
     public const string ExtDir = "res://assets/ext/weapons/";
+    public const string W2Dir = "res://assets/ext/weapons2/";
     static readonly Dictionary<string, StandardMaterial3D> ExtMats = new();
 
     /// <summary>PBR material of a pack model (albedo, normal, roughness, metallic), optionally re-finished with a tint.</summary>

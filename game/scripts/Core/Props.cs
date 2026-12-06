@@ -120,9 +120,23 @@ public static class Props
                 }
         }
         st.GenerateTangents();
-        var mesh = st.Commit();
+        // Keep the CPU-side arrays too: reading a mesh back from the rendering server (SurfaceGetArrays) stalls on
+        // the GPU, and done hundreds of times while a world is built it overflowed the main thread's stack.
+        var arrays = st.CommitToArrays();
+        RbArrays[key] = arrays;
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
         Meshes[key] = mesh;
         return mesh;
+    }
+
+    static readonly Dictionary<string, Godot.Collections.Array> RbArrays = new();
+
+    /// <summary>The vertex arrays of <see cref="RoundedBox"/> (for merging into other meshes without a GPU read-back).</summary>
+    public static Godot.Collections.Array RoundedBoxArrays(Vector3 size, float radius, float bulge = 0f, int n = 6)
+    {
+        RoundedBox(size, radius, bulge, n);
+        return RbArrays[$"rb{size}{radius}{bulge}{n}"];
     }
 
     static Mesh Cyl(float top, float bottom, float h, int seg = 14) => Cached($"cy{top}{bottom}{h}{seg}", () => new CylinderMesh { TopRadius = top, BottomRadius = bottom, Height = h, RadialSegments = seg, Rings = 1 });

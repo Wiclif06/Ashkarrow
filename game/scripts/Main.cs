@@ -338,6 +338,15 @@ public partial class Main : Node
             foreach (var ph in new[] { "bolt_action_rifle_7_62", "hatchet", "service_pistol" })
                 if (AssetLib.Model($"res://assets/ph/models/{ph}/{ph}.gltf") is { } m)
                     raw.Add((ph, WeaponModels.Fit(m, Vector3.Zero, 1.1f, new Vector3(0.5f, 0.5f, 0.5f))));
+            if (OS.GetEnvironment("ASH_GALLERY_ONLY") is { Length: > 0 } onlyIds)
+            {
+                // Close-ups of a few weapons, one per picture (side, top, front).
+                foreach (var gid in onlyIds.Split(','))
+                    if (WeaponModels.For(gid) is { } gl) await WeaponGallery.Run(this, dir, new[] { (gid, gl.Mesh) }, $"gal_{gid.Replace('+', '_')}", Log, cols: 1, views: 3);
+                Log("DONE");
+                Quit();
+                return;
+            }
             if (OS.GetEnvironment("ASH_GALLERY") != "final") await WeaponGallery.Run(this, dir, raw, "gal_cru", Log);
             var done = new System.Collections.Generic.List<(string, Mesh)>();
             foreach (var id in ItemRules.Weapons.Keys)
@@ -538,6 +547,155 @@ public partial class Main : Node
             Log("DONE");
             return;
         }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "propsgal")
+        {
+            // Every procedural prop (Fixtures and Plants), one at a time on a concrete pad high above the map, from a
+            // three-quarter front view. ASH_PROPS=name1,name2 limits it.
+            var cq = _client!;
+            var me = cq.Me!;
+            if (me.ThirdPerson) me.ToggleView();
+            await Wait(2.0);
+            var baseP = new Vector3(0, 420, 0);
+            var pad = new StaticBody3D { CollisionLayer = WorldGen.LayerWorld };
+            pad.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = new Vector3(80, 1, 80) } });
+            pad.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(80, 1, 80) }, MaterialOverride = AssetLib.Surface("brushed_concrete", 4f, new Color(0.7f, 0.7f, 0.68f)) });
+            AddChild(pad);
+            pad.GlobalPosition = baseP + Vector3.Down * 0.5f;
+            object? Arg(System.Reflection.ParameterInfo pi) => pi.HasDefaultValue ? pi.DefaultValue
+                : pi.ParameterType == typeof(int) ? 1 : pi.ParameterType == typeof(float) ? (pi.Name is "h" ? 2f : pi.Name is "len" ? 4f : 2f)
+                : pi.ParameterType == typeof(bool) ? false : pi.ParameterType == typeof(Color) ? new Color(0.6f, 0.25f, 0.2f) : null;
+            var only = (OS.GetEnvironment("ASH_PROPS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
+            var list = new System.Collections.Generic.List<(string Name, Func<Mesh> Make)>();
+            foreach (var t in new[] { typeof(Fixtures), typeof(Plants) })
+            {
+                foreach (var m in t.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+                    if (m.ReturnType == typeof(Mesh) && m.Name != "Get" && m.GetParameters().All(pi => Arg(pi) is not null || pi.HasDefaultValue))
+                    {
+                        var mm = m;
+                        list.Add((t.Name + "_" + m.Name, () => (Mesh)mm.Invoke(null, mm.GetParameters().Select(Arg).ToArray())!));
+                    }
+                foreach (var pr in t.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+                    if (pr.PropertyType == typeof(Mesh)) { var pp = pr; list.Add((t.Name + "_" + pr.Name, () => (Mesh)pp.GetValue(null)!)); }
+            }
+            Log($"props={list.Count}");
+            foreach (var (name, make) in list.OrderBy(x => x.Name))
+            {
+                if (only.Count > 0 && !only.Contains(name.Split('_', 2)[1])) continue;
+                Mesh mesh;
+                try { mesh = make(); } catch (Exception e) { Log($"FAIL: {name} {e.InnerException?.Message ?? e.Message}"); continue; }
+                var mi = new MeshInstance3D { Mesh = mesh };
+                AddChild(mi);
+                mi.GlobalPosition = baseP;
+                var bb = mesh.GetAabb();
+                var size = Mathf.Max(bb.Size.X, Mathf.Max(bb.Size.Y, bb.Size.Z));
+                var centre = baseP + bb.GetCenter();
+                var dist = Mathf.Max(1.6f, size * 1.25f + 0.6f);
+                var eye = centre + new Vector3(0.55f, 0, 1f).Normalized() * dist;
+                var feet = new Vector3(eye.X, baseP.Y + 0.05f, eye.Z);
+                cq.DebugServerTeleport?.Invoke(feet);
+                me.Teleport(feet);
+                var vd = centre - (feet + Vector3.Up * 1.6f);
+                me.Rotation = new Vector3(0, Mathf.Atan2(-vd.X, -vd.Z), 0);
+                me.LookDown(Mathf.Atan2(-vd.Y, new Vector2(vd.X, vd.Z).Length()));
+                await Wait(0.9);
+                Shot($"pg_{name}.png");
+                mi.QueueFree();
+            }
+            pad.QueueFree();
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "plantas")
+        {
+            // Gardens and meadows: a town house's front and back yard, a farmhouse, the praça and a flowery field.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            if (me.ThirdPerson) me.ToggleView();
+            await Wait(2.0);
+            async Task Look(Vector3 eye, Vector3 at, float down, string file, double wait = 2.0)
+            {
+                var p = new Vector3(eye.X, w.Height(eye.X, eye.Z) + 0.1f, eye.Z);
+                if (eye.Y > p.Y) p.Y = eye.Y;
+                cq.DebugServerTeleport?.Invoke(p);
+                me.Teleport(p);
+                var dir = at - p;
+                me.Rotation = new Vector3(0, Mathf.Atan2(-dir.X, -dir.Z), 0);
+                me.LookDown(down);
+                await Wait(wait);
+                Shot(file);
+            }
+            Log($"gardens={w.Gardens.Count} rural={w.RuralHomes.Count}");
+            if (w.Gardens.Count < 50) Log("FAIL: too few gardens");
+            for (var i = 0; i < 3; i++)
+            {
+                var (lot, side, fz, hf) = w.Gardens[(i * 53 + 11) % w.Gardens.Count];
+                Vector3 L(float x, float z) => lot + new Vector3(x, 0, z);
+                // From the gate looking along the front wall's bed, then from the back door to the back yard.
+                await Look(L(-0.5f, (fz + hf) / 2 + side * 1.0f), L(-6f, fz - side * 0.5f), 0.15f, $"planta_{i}_frente.png", 3.0);
+                await Look(L(0, hf - side * 9.6f), L(0, 0), 0.05f, $"planta_{i}_fundo.png");
+            }
+            var (rp, ry) = w.RuralHomes[5 % w.RuralHomes.Count];
+            var rf = new Vector3(Mathf.Sin(ry), 0, Mathf.Cos(ry));
+            await Look(rp + rf * 12f, rp, 0.1f, "planta_sitio.png", 3.0);
+            await Look(rp - rf * 14f + new Vector3(Mathf.Cos(ry), 0, -Mathf.Sin(ry)) * -3f, rp, 0.05f, "planta_sitio_fundo.png");
+            var praca = w.Sights.FirstOrDefault(s => s.Kind == "praca");
+            if (praca.Kind is not null) await Look(praca.Pos + new Vector3(15, 0, 4), praca.Pos + new Vector3(8, 0, 9), 0.2f, "planta_praca.png", 3.0);
+            // A flowery field: open ground away from towns and forest.
+            var rng = new RandomNumberGenerator { Seed = 7 };
+            var found = 0;
+            for (var tries = 0; tries < 4000 && found < 2; tries++)
+            {
+                var x = rng.RandfRange(-WorldGen.Size / 2.5f, WorldGen.Size / 2.5f);
+                var z = rng.RandfRange(-WorldGen.Size / 2.5f, WorldGen.Size / 2.5f);
+                if (w.ForestDensity(x, z) > 0.1f || !w.GroundFree(x, z) || w.Height(x, z) < WorldGen.WaterLevel + 2) continue;
+                var ok = true;
+                for (var a = 0; a < 8 && ok; a++) ok = w.GroundFree(x + Mathf.Cos(a) * 12, z + Mathf.Sin(a) * 12);
+                if (!ok) continue;
+                await Look(new Vector3(x, 0, z), new Vector3(x + 5, 0, z + 3), 0.35f, $"planta_campo_{found}.png", 3.0);
+                found++;
+            }
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "comodos")
+        {
+            // Inside a few houses: living room (sofa, TV, fan), kitchen (stove, counter), bedroom (bed, wardrobe), bathroom.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            if (me.ThirdPerson) me.ToggleView();
+            await Wait(2.0);
+            var homes = w.HouseRooms.Where(h => !h.Ruined && h.W >= 8f && !w.InSafeZone(h.Pos)).ToList();
+            Log($"houses={w.HouseRooms.Count} furnished wide={homes.Count}");
+            for (var i = 0; i < 3 && i < homes.Count; i++)
+            {
+                var h = homes[i * 37 % homes.Count];
+                var basis = new Basis(Vector3.Up, h.Yaw);
+                Vector3 L(float x, float z) => h.Pos + basis * new Vector3(x, 0, z);
+                async Task View(float x, float z, float lookX, float lookZ, float down, string file)
+                {
+                    var at = L(x, z);
+                    var p = new Vector3(at.X, h.Pos.Y + h.Floor + 0.1f, at.Z);
+                    cq.DebugServerTeleport?.Invoke(p);
+                    me.Teleport(p);
+                    var dir = basis * new Vector3(lookX - x, 0, lookZ - z);
+                    me.Rotation = new Vector3(0, Mathf.Atan2(-dir.X, -dir.Z), 0);
+                    me.LookDown(down);
+                    await Wait(1.6);
+                    Shot(file);
+                }
+                var t = 0.3f;
+                var zf = h.D / 2 - t; var zb = -h.D / 2 + t; var xl = -h.W / 2 + t; var xr = h.W / 2 - t;
+                await View(-0.6f, zf - 0.5f, xr, (h.Zp + zf) / 2 - 0.3f, 0.25f, $"comodo_{i}_sala.png");
+                await View(xr - 1.0f, zf - 0.6f, xl, (h.Zp + zf) / 2, 0.2f, $"comodo_{i}_sala2.png");
+                await View(h.W / 4 + 1.2f, h.Zp + 1.9f, h.W / 4 + 1.2f, h.Zp, 0.35f, $"comodo_{i}_cozinha.png");
+                await View(h.W / 4 - 0.2f, h.Zp - 0.5f, -h.W / 4, zb, 0.3f, $"comodo_{i}_quarto.png");
+                await View(xr - 0.65f, zb + 2.3f, xr - 0.9f, zb, 0.4f, $"comodo_{i}_banheiro.png");
+            }
+            Log("DONE");
+            return;
+        }
         if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "interior")
         {
             // The countryside between the towns: a roadside home, the power lines along a highway, and the woods.
@@ -679,6 +837,49 @@ public partial class Main : Node
                     await Wait(lift > 0 ? 1.2 : 3.5);
                     Shot($"cid_{kind}{seen[kind]}_{tag}.png");
                 }
+            }
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "props")
+        {
+            // Abandoned cars from the roadside, and inside abandoned houses and shops (eye level, looking in).
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            _server!.DebugWeather("Clear");
+            _server.DebugSetHour(11);
+            if (me.ThirdPerson) me.ToggleView();
+            var only = OS.GetEnvironment("ASH_SIGHTS");
+            var seen = new System.Collections.Generic.Dictionary<string, int>();
+            foreach (var (kind, pos, facing) in w.Sights)
+            {
+                if (kind != "carro" && kind != "ruina" && !kind.StartsWith("loja_") && !kind.StartsWith("fachada_")) continue;
+                if (!string.IsNullOrEmpty(only) && !only.Split(',').Contains(kind)) continue;
+                seen[kind] = (seen.TryGetValue(kind, out var sc) ? sc : 0) + 1;
+                if (seen[kind] > (kind == "carro" ? 3 : 1)) continue;
+                Vector3 p, look;
+                if (kind.StartsWith("fachada_"))
+                {
+                    var fwd = new Vector3(facing.X, 0, facing.Z).Normalized();
+                    var at = pos + fwd * (kind == "fachada_policia" ? 21f : 30f) + fwd.Cross(Vector3.Up) * (kind == "fachada_policia" ? 5f : 12f);
+                    p = new Vector3(at.X, w.Height(at.X, at.Z) + 0.1f, at.Z);
+                    look = pos + Vector3.Up * 9f - (p + Vector3.Up * 1.6f);
+                }
+                else if (kind == "carro")
+                {
+                    var side = new Vector3(facing.X, 0, facing.Z).Normalized();
+                    var at = pos + side * 4.5f + side.Cross(Vector3.Up) * 2.5f;
+                    p = new Vector3(at.X, w.Height(at.X, at.Z) + 0.1f, at.Z);
+                    look = pos + Vector3.Up * 0.6f - (p + Vector3.Up * 1.6f);
+                }
+                else { p = pos + Vector3.Up * 0.1f; look = facing; }
+                me.Teleport(p);
+                cq.DebugServerTeleport?.Invoke(p);
+                me.Rotation = new Vector3(0, Mathf.Atan2(-look.X, -look.Z), 0);
+                me.LookDown(-Mathf.Atan2(look.Y, new Vector2(look.X, look.Z).Length()) * 0.7f - 0.12f);
+                await Wait(3.0);
+                Shot($"prop_{kind}{seen[kind]}.png");
             }
             Log("DONE");
             return;
@@ -925,6 +1126,37 @@ public partial class Main : Node
             Log("DONE");
             return;
         }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "meiofio")
+        {
+            // Infected chasing a player who stands on a raised kerb / step: it has to walk up onto it.
+            var cq = _client!;
+            var sv = _server!;
+            await Wait(3.0);
+            var w = cq.World!;
+            var road = w.Roads.OrderByDescending(r => r.A.DistanceTo(r.B)).First();
+            var a2 = road.A.Lerp(road.B, 0.55f);
+            var along = new Vector3((road.B - road.A).Normalized().X, 0, (road.B - road.A).Normalized().Y);
+            var centre = w.Ground(a2.X, a2.Y);
+            foreach (var h in new[] { 0.15f, 0.25f, 0.4f })
+            {
+                sv.DebugClearZombies(centre, 40);
+                var zid = sv.DebugStepTest(centre, along, h, centre - along * 5f + Vector3.Up * 0.3f);
+                cq.DebugTeleport(centre + along * 4f + Vector3.Up * (h + 0.2f), Mathf.Atan2(along.X, along.Z) + Mathf.Pi);
+                var reached = -1.0;
+                for (var t = 0; t < 30; t++)
+                {
+                    await Wait(0.5);
+                    if (sv.DebugZombiePos(zid) is { } zp && (zp - centre).Dot(along) > 0.5f && zp.Y > centre.Y + h - 0.1f) { reached = t * 0.5; break; }
+                }
+                Log($"degrau de {h * 100:0} cm: subiu após {reached:0.0} s");
+                if (reached < 0) Log($"FAIL: the infected did not step up {h * 100:0} cm");
+                Shot($"zumbi_degrau_{h * 100:0}.png");
+                sv.DebugRemoveGapTest(zid);
+                await Wait(0.5);
+            }
+            Log("DONE");
+            return;
+        }
         if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "vao")
         {
             // Infected squeezing through a narrow gap: a wall between it and the player with a 0.75 m opening 3 m to
@@ -998,6 +1230,7 @@ public partial class Main : Node
             }
             Log($"ground props={checkedProps} floating={floating}");
             foreach (var s2 in samples) Log("  floating " + s2);
+            Log($"loot spots reported above the floor (now snapped down): {_client!.DebugFloatingLoot} e.g. {_client!.DebugFloatingAt}");
             var onRoad = w.PoleSpots.Where(p => w.PavedClearance(p.X, p.Z) < 0).ToList();
             Log($"poles={w.PoleSpots.Count} on the asphalt={onRoad.Count}");
             foreach (var p in onRoad.Take(10)) Log($"  pole on road {p} clearance={w.PavedClearance(p.X, p.Z):0.0} road={w.RoadDistance(p.X, p.Z):0.0}");
@@ -1089,6 +1322,12 @@ public partial class Main : Node
             await Wait(1.2);
             Log($"right code: door open={sv.DebugBaseDoorOpen(house)}");
             if (!sv.DebugBaseDoorOpen(house)) Log("FAIL: the right code did not open the door");
+            // The door closer: walk away and it swings shut on its own.
+            var away = road.A.Lerp(road.B, 0.3f);
+            cq.DebugTeleport(new Vector3(away.X, 0, away.Y), 0);
+            await Wait(ServerGame.DoorCloseAfter + 1.5);
+            Log($"door after {ServerGame.DoorCloseAfter:0} s alone: open={sv.DebugBaseDoorOpen(house)}");
+            if (sv.DebugBaseDoorOpen(house)) Log("FAIL: the door closer did not shut the door");
             sv.DebugSetRole(1, "Owner");
             sv.DebugReassignId(1);
             // Chest: placed on the road, opened from the front, items with Tab, refused from behind.
@@ -1281,7 +1520,7 @@ public partial class Main : Node
             me.Rotation = new Vector3(0, Mathf.Atan2(flat.X, flat.Z), 0);
             if (me.ThirdPerson) me.ToggleView();
             var only = OS.GetEnvironment("ASH_WEAPONS");
-            var thirdPerson = new[] { "pistol_luger", "smg_suomi", "rifle_kestrel", "sniper_harrow", "melee_axe", "melee_katana" };
+            var thirdPerson = new[] { "pistol_luger", "smg_suomi", "rifle_kestrel", "sniper_harrow", "melee_axe", "melee_katana", "pistol_magnum", "rifle_enfield", "shotgun_double" };
             var failures = 0;
             // The starting pistol sits in the holster; drop it so every pistol in the list can take that slot.
             cq.DebugDrop("pistol_vk9");
@@ -1304,7 +1543,10 @@ public partial class Main : Node
                     Shot($"arma_{id}_mira.png");
                     cq.DebugForceAim = false;
                     _server!.DebugFire(1, -me.GlobalBasis.Z);
-                    await Wait(0.4);
+                    await Wait(0.05);
+                    Shot($"arma_{id}_tiro.png");
+                    await Wait(0.5);
+                    Shot($"arma_{id}_fumaca.png");
                 }
                 if (thirdPerson.Contains(id))
                 {
@@ -1446,6 +1688,17 @@ public partial class Main : Node
             await Wait(10.0);
             Log($"sedan after repair kit: {_server.DebugVehicleDamage(sedan):0.00} smoking={sv.DebugSmoking} inv={cq.DebugInventoryList()}");
             if (_server.DebugVehicleDamage(sedan) > 0) Log("FAIL: repair kit did not fix the engine");
+            // Fuel: an empty tank, then a 20-litre can poured in.
+            _server.DebugSetFuel(sedan, 0);
+            await Wait(0.8);
+            Log($"sedan fuel emptied: server={_server.DebugVehicleFuel(sedan):0.0} client={sv.Fuel:0.0}");
+            if (sv.Fuel != 0) Log("FAIL: client did not get the empty tank");
+            await _server.DebugGive(1, "veh_fuelcan");
+            await Wait(1.5);
+            cq.DebugUse("veh_fuelcan");
+            await Wait(8.0);
+            Log($"sedan after fuel can: server={_server.DebugVehicleFuel(sedan):0.0} client={sv.Fuel:0.0}");
+            if (Mathf.Abs(_server.DebugVehicleFuel(sedan) - 20) > 0.01f || Mathf.Abs(sv.Fuel - 20) > 0.01f) Log("FAIL: fuel can did not put 20 L in");
             // Drive the sedan and the sport bike down the road.
             // Fresh ones on empty stretches of the same road, so nothing stands in the way.
             var driveIds = new System.Collections.Generic.Dictionary<string, int>
@@ -1528,6 +1781,7 @@ public partial class Main : Node
                 for (var k = 0; k < 7; k++) { await Wait(0.2); minUp = Mathf.Min(minUp, v.GlobalBasis.Y.Y); }
                 Input.ActionRelease("move_forward");
                 Log($"{t}: {v.Kmh:0} km/h, moved {v.GlobalPosition.DistanceTo(c0):0.0} m, upright {v.GlobalBasis.Y.Y:0.00} (min {minUp:0.00})");
+                Log($"{t}: fuel {_server.DebugVehicleFuel(driveIds[t]):0.000} L on the server, {v.Fuel:0.00} L shown");
                 if (minUp < 0.8f) Log($"FAIL: the {t} tipped over in the turn");
                 if (v.GlobalPosition.DistanceTo(c0) < 10) Log($"FAIL: the {t} did not drive");
                 if (v.GlobalBasis.Y.Y < 0.8f) Log($"FAIL: the {t} fell over");
@@ -1734,9 +1988,20 @@ public partial class Main : Node
             foreach (var def in new[] { "rifle_ranger", "pistol_vk9", "melee_knife" }) Log($"{def} → {s.DebugPlaceOf(1, def)}");
             if (s.DebugPlaceOf(1, "rifle_ranger") != Ashkarrow.Core.Cargo.Shoulder) Log("FAIL: rifle not on the shoulder");
             if (s.DebugPlaceOf(1, "pistol_vk9") is not (Ashkarrow.Core.Cargo.Holster or "hands")) Log("FAIL: pistol not in the holster");
+            cq.DebugDrop("ammo_9mm");
+            cq.DebugDrop("med_bandage");
+            await Wait(1.0);
             cq.InventoryScreen.Open();
             await Wait(1.0);
             Shot("inv_compartimentos.png");
+            // Fold the trousers' compartment and hover an item (DayZ-style tooltip).
+            cq.InventoryScreen.DebugFold(s.DebugIdOf(1, "cloth_cargo"));
+            await Wait(0.4);
+            cq.InventoryScreen.DebugTip("food_mre");
+            await Wait(0.4);
+            Shot("inv_dica.png");
+            cq.InventoryScreen.DebugTip("");
+            cq.InventoryScreen.DebugFold(s.DebugIdOf(1, "cloth_cargo"));
 
             // Move the beans into the jacket, then the water into the pockets.
             var jacket = s.DebugIdOf(1, "cloth_jacket_leather");
@@ -2469,6 +2734,758 @@ public partial class Main : Node
             Log("DONE");
             return;
         }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "rbinfo")
+        {
+            foreach (var f in new[] { "Male_Adult_01", "Police_Male_02" })
+            {
+                var sc = GD.Load<PackedScene>($"res://assets/ext/rocketbox/{f}/{f}.fbx").Instantiate<Node3D>();
+                AddChild(sc);
+                foreach (var n in sc.FindChildren("*", "", true, false))
+                {
+                    if (n is MeshInstance3D mi)
+                    {
+                        var mats = string.Join(",", Enumerable.Range(0, mi.Mesh.GetSurfaceCount()).Select(i => mi.Mesh.SurfaceGetMaterial(i)?.ResourceName ?? "-"));
+                        Log($"{f} mesh {mi.Name} aabb={mi.GetAabb()} mats={mats} xf={mi.GlobalTransform.Basis.Scale}");
+                    }
+                    else if (n is Skeleton3D sk)
+                    {
+                        Log($"{f} skeleton {sk.Name} bones={sk.GetBoneCount()} scale={sk.GlobalTransform.Basis.Scale}");
+                        foreach (var bn in new[] { "Bip01", "Bip01 Pelvis", "Bip01 Spine", "Bip01 Head", "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 L Hand", "Bip01 L Thigh", "Bip01 L Foot" })
+                        {
+                            var i = sk.FindBone(bn);
+                            if (i < 0) { Log($"  missing {bn}"); continue; }
+                            Log($"  {bn} parent={sk.GetBoneName(sk.GetBoneParent(i))} global={sk.GlobalTransform * sk.GetBoneGlobalRest(i).Origin}");
+                        }
+                    }
+                    else if (n is AnimationPlayer ap) Log($"{f} anim {string.Join(",", ap.GetAnimationList())}");
+                }
+                sc.QueueFree();
+            }
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "skins")
+        {
+            // Close-ups of the four zombie kinds and a few survivors, in daylight; logs every material they use.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            await Wait(2.0);
+            if (me.ThirdPerson) me.ToggleView();
+            var zc = w.SafeZoneCenter + new Vector3(0, 0, 20);
+            var pp = zc with { Y = w.Height(zc.X, zc.Z) + 0.1f };
+            cq.DebugServerTeleport?.Invoke(pp);
+            me.Teleport(pp);
+            me.Rotation = Vector3.Zero;
+            me.LookDown(0.05f);
+            var sets = new (string File, (HumanoidStyle S, string? M)[] Who)[]
+            {
+                ("skins_zumbis.png", [(HumanoidStyle.Infected, null), (HumanoidStyle.InfectedRunner, null), (HumanoidStyle.InfectedMilitary, null), (HumanoidStyle.InfectedBrute, null)]),
+                ("skins_sobreviventes.png", Survivors.All.Take(4).Select(x => (HumanoidStyle.Survivor, (string?)x.Id)).ToArray()),
+            };
+            foreach (var (file, who) in sets)
+            {
+                var made = new System.Collections.Generic.List<Node3D>();
+                for (var i = 0; i < who.Length; i++)
+                {
+                    var h = Humanoid.Create(who[i].S, who[i].M);
+                    AddChild(h);
+                    var at = pp + new Vector3((i - (who.Length - 1) / 2f) * 0.95f, -0.1f, -3.2f);
+                    h.GlobalPosition = at with { Y = w.Height(at.X, at.Z) };
+                    h.RotationDegrees = new Vector3(0, 180, 0);   // facing the camera
+                    made.Add(h);
+                    foreach (var n in h.FindChildren("*", "MeshInstance3D", true, false))
+                        if (n is MeshInstance3D mi && mi.Mesh is not null)
+                            for (var sfc = 0; sfc < mi.Mesh.GetSurfaceCount(); sfc++)
+                            {
+                                var m = mi.GetActiveMaterial(sfc);
+                                var info = m is StandardMaterial3D sm ? $"std alb={sm.AlbedoTexture?.ResourcePath.GetFile()} nrm={sm.NormalEnabled} rough={sm.Roughness:0.00} roughTex={sm.RoughnessTexture is not null} sss={sm.SubsurfScatterEnabled}" : m?.GetType().Name ?? "null";
+                                Log($"mat {who[i].S}/{who[i].M} {mi.Name}[{sfc}] '{m?.ResourceName}' {info}");
+                            }
+                }
+                await Wait(2.5);
+                for (var i = 0; i < made.Count; i++)
+                    if (made[i] is Humanoid hh)
+                        Log($"bones {who[i].S}/{who[i].M} base={hh.GlobalPosition.Y:0.00} hips={hh.DebugBone("Hips")?.Y - hh.GlobalPosition.Y:0.00} head={hh.DebugBone("Head")?.Y - hh.GlobalPosition.Y:0.00} foot={hh.DebugBone("LeftFoot")?.Y - hh.GlobalPosition.Y:0.00} hand={hh.DebugBone("LeftHand") - hh.GlobalPosition:0.00}");
+                Shot(file);
+                foreach (var h in made) h.QueueFree();
+            }
+            // In motion, seen from the side: zombie walk, run and attack; survivor walk and run.
+            var moving = new (HumanoidStyle S, string? M, float Speed, bool Attack)[]
+            {
+                (HumanoidStyle.Infected, null, 1.1f, false), (HumanoidStyle.InfectedRunner, null, 4.2f, false), (HumanoidStyle.InfectedMilitary, null, 0, true),
+                (HumanoidStyle.Survivor, "m_josh", 1.45f, false), (HumanoidStyle.Survivor, "f_kate", 5.2f, false),
+            };
+            var mv = new System.Collections.Generic.List<Humanoid>();
+            for (var i = 0; i < moving.Length; i++)
+            {
+                var h = Humanoid.Create(moving[i].S, moving[i].M);
+                AddChild(h);
+                var at = pp + new Vector3((i - 2) * 1.1f, 0, -4.2f);
+                h.GlobalPosition = at with { Y = w.Height(at.X, at.Z) };
+                h.RotationDegrees = new Vector3(0, 90, 0);
+                h.Speed = moving[i].Speed;
+                h.Attacking = moving[i].Attack;
+                mv.Add(h);
+            }
+            for (var f = 0; f < 3; f++) { await Wait(f == 0 ? 2.0 : 0.23); Shot($"skins_movimento_{f}.png"); }
+            foreach (var h in mv) h.QueueFree();
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "pedidos")
+        {
+            // Minimap, reload lock and the death screen (only the corpse, no second body standing).
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            _server!.DebugWeather("Clear");
+            _server.DebugSetHour(11);
+            await Wait(2.0);
+            // Minimap in a town and on the road.
+            var town = w.Regions.First(r => r.Radius > 150);
+            foreach (var (tag, at) in new[] { ("cidade", town.Center + new Vector3(30, 0, 20)), ("estrada", w.Regions.First(r => r.Name.StartsWith("Posto")).Center + new Vector3(25, 0, 0)) })
+            {
+                cq.DebugTeleport(at, 0.6f);
+                await Wait(tag == "cidade" ? 8.0 : 3.0);   // the clean map renders in the background
+                Shot($"mini_{tag}.png");
+            }
+            // Reload: no shots while the magazine is out.
+            var range = w.Regions.First(r => r.Name.StartsWith("Fazenda")).Center + new Vector3(40, 0, 40);
+            cq.DebugTeleport(range, 0);
+            await Wait(1.0);
+            await _server.DebugGive(1, "pistol_vk9");
+            for (var i = 0; i < 3; i++) await _server.DebugGive(1, "ammo_9mm");
+            await Wait(1.0);
+            cq.DebugEquip("pistol_vk9");
+            await Wait(1.5);
+            async Task Pull()
+            {
+                Input.MouseMode = Input.MouseModeEnum.Captured;
+                Input.ParseInputEvent(new InputEventAction { Action = "fire", Pressed = true });
+                await Wait(0.08);
+                Input.ParseInputEvent(new InputEventAction { Action = "fire", Pressed = false });
+                await Wait(0.3);
+            }
+            var m0 = cq.DebugMagCount;
+            Input.MouseMode = Input.MouseModeEnum.Captured;
+            await Wait(0.2);
+            Log("fire state: " + cq.DebugFireState);
+            var s0 = cq.DebugShotsSent;
+            for (var i = 0; i < 3; i++) await Pull();
+            var m1 = cq.DebugMagCount;
+            var s1 = cq.DebugShotsSent;
+            cq.DebugReload();
+            await Wait(0.1);
+            var during = cq.DebugReloading;
+            for (var i = 0; i < 3; i++) await Pull();
+            var m2 = cq.DebugMagCount;
+            var s2 = cq.DebugShotsSent;
+            await Wait(3.0);
+            var m3 = cq.DebugMagCount;
+            Log($"recarga: shots sent {s1 - s0} of 3 before reload (mag {m0}->{m1}); reloading={during}; shots sent during reload {s2 - s1} (mag {m2}); after reload mag {m3}");
+            if (s1 - s0 != 3) Log("FAIL: the test could not fire");
+            if (!during || s2 != s1) Log("FAIL: fired while reloading");
+            // Death: third person, killed; only the corpse may be visible.
+            if (!me.ThirdPerson) me.ToggleView();
+            await Wait(1.0);
+            _server.DebugInvincible(1, false);
+            _server.DebugKill(1);
+            await Wait(3.5);
+            Log($"morte: own body visible={me.BodyNode.Visible}");
+            Shot("morte.png");
+            Log("DONE");
+            Quit();
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "portas")
+        {
+            // Stand 1 m in front of (and behind) a sample of every kind of door, press E, check that it opens.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            await Wait(2.0);
+            var doors = w.Doors;
+            var step = Math.Max(1, doors.Count / 140);
+            int tried = 0, notNear = 0, notOpened = 0;
+            for (var i = 0; i < doors.Count; i += step)
+            {
+                var def = doors[i];
+                var outward = (def.Hinge.Basis.Z with { Y = 0 }).Normalized();
+                foreach (var side in new[] { 1f, -1f })
+                {
+                    var stand = def.Center + outward * side * 1.0f;
+                    stand.Y = def.Hinge.Origin.Y + 0.05f;
+                    cq.DebugServerTeleport?.Invoke(stand);
+                    me.Teleport(stand);
+                    me.Rotation = new Vector3(0, Mathf.Atan2(outward.X * side, outward.Z * side), 0);   // facing the door
+                    await Wait(0.15);
+                    tried++;
+                    if (cq.DebugNearDoor != def.Id)
+                    {
+                        notNear++;
+                        if (notNear <= 25) Log($"door {def.Id} w={def.Width:0.00} side={side}: near={cq.DebugNearDoor} prompt='{cq.DebugPrompt}' at {def.Center:0.0} me={me.GlobalPosition:0.0}");
+                        continue;
+                    }
+                    var was = cq.DebugDoorOpen(def.Id);
+                    cq.DebugToggleDoor();
+                    await Wait(0.35);
+                    if (cq.DebugDoorOpen(def.Id) == was) { notOpened++; if (notOpened <= 25) Log($"door {def.Id} side={side}: E did not toggle it"); }
+                    else { cq.DebugToggleDoor(); await Wait(0.25); }
+                }
+            }
+            Log($"portas: tried={tried} notNear={notNear} notToggled={notOpened}");
+            // Loot behind walls: stand around loot spots that sit in buildings; whenever a wall is between the eye and
+            // the item, it must not be offered.
+            int probes = 0, blocked = 0, leaks = 0;
+            var spots = cq.DebugLootSpots();
+            var rngT = new RandomNumberGenerator { Seed = 7 };
+            for (var n = 0; n < 60 && spots.Count > 0; n++)
+            {
+                var (lid, lpos) = spots[rngT.RandiRange(0, spots.Count - 1)];
+                for (var a = 0; a < 8; a++)
+                {
+                    var ang = a * Mathf.Tau / 8;
+                    var stand = lpos + new Vector3(Mathf.Cos(ang), 0, Mathf.Sin(ang)) * 1.3f;
+                    stand = Ashkarrow.World.FloorSnap.Snap(this, stand, 0.5f, 1.5f);
+                    if (Mathf.Abs(stand.Y - lpos.Y) > 0.6f) continue;
+                    cq.DebugServerTeleport?.Invoke(stand);
+                    me.Teleport(stand);
+                    me.Rotation = new Vector3(0, Mathf.Atan2(-(lpos.X - stand.X), -(lpos.Z - stand.Z)), 0);
+                    await Wait(0.1);
+                    probes++;
+                    var clear = Ashkarrow.World.FloorSnap.Clear(this, me.Eye, lpos + Vector3.Up * 0.12f);
+                    if (!clear) { blocked++; if (cq.DebugNearContainer == lid) { leaks++; if (leaks <= 10) Log($"LEAK: item {lid} offered through a wall at {lpos:0.0}"); } }
+                }
+            }
+            Log($"parede: probes={probes} blockedByWall={blocked} offeredThroughWall={leaks}");
+            Log("DONE");
+            Quit();
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "modelos")
+        {
+            // Every survivor model side by side, bare and dressed like a trader.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            await Wait(2.0);
+            if (me.ThirdPerson) me.ToggleView();
+            var zc = w.SafeZoneCenter + new Vector3(0, 0, 20);
+            var pp = zc with { Y = w.Height(zc.X, zc.Z) + 0.1f };
+            cq.DebugServerTeleport?.Invoke(pp);
+            me.Teleport(pp);
+            me.Rotation = Vector3.Zero;   // looking -Z
+            var ids = Survivors.All.Select(x => x.Id).ToArray();
+            for (var dressed = 0; dressed < 2; dressed++)
+            {
+                var made = new System.Collections.Generic.List<Node3D>();
+                for (var i = 0; i < ids.Length; i++)
+                {
+                    var h = Humanoid.Create(HumanoidStyle.Survivor, ids[i]);
+                    AddChild(h);
+                    var at = pp + new Vector3((i - (ids.Length - 1) / 2f) * 1.1f, -0.1f, -6.5f);
+                    h.GlobalPosition = at with { Y = w.Height(at.X, at.Z) };
+                    if (dressed == 1) h.SetOutfit("cloth_flannel,cloth_jeans,cloth_cap");
+                    made.Add(h);
+                    Log($"model {ids[i]}: meshes={h.FindChildren("*", "MeshInstance3D", true, false).Count} head={h.HeadRestHeight:0.00} eye={h.EyeHeight():0.00}");
+                    if (h.EyeHeight() is < 1.45f or > 1.8f) Log($"FAIL: {ids[i]} is out of scale (eye {h.EyeHeight():0.00} m)");
+                }
+                await Wait(2.5);
+                Shot(dressed == 0 ? "modelos_nus.png" : "modelos_roupa.png");
+                foreach (var h in made) h.QueueFree();
+            }
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "raid")
+        {
+            // C4 raid: planting animation, armed charges, hits that add up per wall section, the breach, the door blown,
+            // the C4-proof vault, a safe cracked, /base reparar, and a gallery of all twelve bases.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            var sv = _server!;
+            await Wait(3.0);
+            sv.DebugSetRole(1, "Owner");
+            sv.DebugInvincible(1, true);
+            sv.DebugClearStructures();
+            var gid = sv.DebugReassignId(1);
+            sv.C4Fuse = 90;   // long enough to plant four in a row; each test blast is set off on cue
+            if (me.ThirdPerson) me.ToggleView();
+            var roads = w.Roads.Where(r => r.Width > 6 && r.A.DistanceTo(r.B) > 90 && !w.InSafeZone(new Vector3(r.A.X, 0, r.A.Y)) && !w.InSafeZone(new Vector3(r.B.X, 0, r.B.Y)))
+                .OrderByDescending(r => r.A.DistanceTo(r.B)).ToList();
+            Log($"roads={roads.Count}");
+            var road = roads[0];
+            var along2 = (road.B - road.A).Normalized();
+            var along = new Vector3(along2.X, 0, along2.Y);
+            var side = along.Cross(Vector3.Up).Normalized();
+            var yawSide = Mathf.Atan2(side.X, side.Z);
+            Vector3 RoadAt(float t) { var a = road.A.Lerp(road.B, t); return new Vector3(a.X, 0, a.Y); }
+            async Task<int> PlaceAt(Vector3 at, string prefab)
+            {
+                var before = sv.DebugLastBaseId;
+                cq.DebugTeleport(at, yawSide + Mathf.Pi);
+                await Wait(1.2);
+                sv.DebugPlaceBase(1, prefab, gid);
+                await Wait(1.5);
+                return sv.DebugLastBaseId == before ? -1 : sv.DebugLastBaseId;
+            }
+            for (var i = 0; i < 14; i++) await sv.DebugGive(1, "exp_c4");
+            await Wait(1.0);
+            // Where to stand to plant on a wall section: 0.85 m out from it, facing it.
+            (Vector3 Stand, float Yaw, Vector3 Center, Vector3 Out) SpotFor(int baseId, BasePrefabs.Cell c)
+            {
+                var (spec, pos, yaw) = sv.DebugBaseInfo(baseId)!.Value;
+                var center = BasePrefabs.CellCenter(spec, pos, yaw, c);
+                var outward = (BasePrefabs.Frame(pos, yaw).Basis * BasePrefabs.FaceFrame(spec, c.Face).Out) with { Y = 0 };
+                outward = outward.Normalized();
+                return (center + outward * 0.85f, Mathf.Atan2(outward.X, outward.Z), center, outward);
+            }
+            async Task<bool> Plant((Vector3 Stand, float Yaw, Vector3 Center, Vector3 Out) s, string? shotMid = null, float look = 0.1f)
+            {
+                var n = sv.DebugChargeCount;
+                cq.DebugTeleport(s.Stand, s.Yaw);
+                me.LookDown(look);
+                await Wait(0.8);
+                cq.DebugUse("exp_c4");
+                await Wait(2.6);
+                if (shotMid is not null) Shot(shotMid);
+                await Wait(3.4);
+                Log($"planted: charges {n}->{sv.DebugChargeCount} target {sv.DebugLastChargeTarget} hud={cq.DebugHudText()}");
+                return sv.DebugChargeCount > n;
+            }
+            async Task Detonate(Vector3 watchFrom, Vector3 at, string? shotBoom = null, string? shotAfter = null)
+            {
+                var look = at - watchFrom;
+                cq.DebugTeleport(watchFrom, Mathf.Atan2(-look.X, -look.Z));
+                me.LookDown(0.05f);
+                await Wait(0.5);
+                var blasts = cq.DebugBlastsSeen;
+                sv.DebugDetonateAll();
+                for (var t = 0; t < 400 && sv.DebugChargeCount > 0; t++)
+                {
+                    await Wait(0.05);
+                    if (shotBoom is not null && cq.DebugBlastsSeen > blasts) { await Wait(0.12); Shot(shotBoom); shotBoom = null; }
+                }
+                await Wait(0.35);
+                if (shotAfter is not null) Shot(shotAfter);
+                await Wait(1.5);
+            }
+
+            // 1) The wood cabin (4 charges per section): three leave hits, the fourth opens a hole.
+            var cabin = await PlaceAt(RoadAt(0.3f), "pequena_2");
+            Log($"cabin id={cabin}");
+            if (cabin < 0) { Log("FAIL: cabin not placed"); Log("DONE"); return; }
+            var (cabSpec, _, _) = sv.DebugBaseInfo(cabin)!.Value;
+            var cells = BasePrefabs.Cells(cabSpec, 0);
+            var doorIdx = cells.FindIndex(c => c.Type == BasePrefabs.CellType.Door);
+            var wallCell = cells.Where(c => c.Type == BasePrefabs.CellType.Solid).OrderBy(c => System.Math.Abs(c.Index - doorIdx)).First();
+            var spot = SpotFor(cabin, wallCell);
+            Log($"cabin cells face0={string.Join(" ", cells.Select(c => $"{c.Key}:{c.Type}"))} target={wallCell.Key} C4={cabSpec.C4}");
+            var lineFrom = spot.Center + spot.Out * 1.6f - Vector3.Up * 0.3f;
+            var lineTo = spot.Center - spot.Out * 1.6f - Vector3.Up * 0.3f;
+            Log($"wall blocks before: {!sv.DebugClearLine(lineFrom, lineTo, 0.1f)}");
+            var watch = spot.Center + spot.Out * 11f + side * 3f;
+            for (var k = 0; k < 3; k++)
+            {
+                if (k == 1 && !me.ThirdPerson) me.ToggleView();
+                var sk = spot;
+                sk.Stand += Vector3.Up.Cross(spot.Out).Normalized() * (k - 1) * 0.3f;   // side by side on the section
+                if (!await Plant(sk, k == 0 ? "raid_instalando_1p.png" : k == 1 ? "raid_instalando_3p.png" : null)) Log($"FAIL: charge {k + 1} not planted");
+                if (k == 1 && me.ThirdPerson) me.ToggleView();
+            }
+            Log($"client charge views={cq.DebugChargeViews}");
+            if (cq.DebugChargeViews != 3) Log("FAIL: the client does not show the armed charges");
+            // Close-up of the armed charges, countdown on.
+            cq.DebugTeleport(spot.Center + spot.Out * 1.25f, spot.Yaw);
+            me.LookDown(0.35f);
+            await Wait(1.0);
+            Log("near charge hud: " + cq.DebugHudText());
+            Shot("raid_c4_armada.png");
+            await Detonate(watch, spot.Center, "raid_explosao.png");
+            var dmg = sv.DebugBaseDamage(cabin);
+            Log("after 3: " + dmg);
+            if (!dmg.Contains($"{wallCell.Key}=3") || !dmg.Contains("breaches=[]")) Log("FAIL: three charges did not leave three hits and no hole");
+            if (!await Plant(spot)) Log("FAIL: charge 4 not planted");
+            await Detonate(watch, spot.Center, null, "raid_desmoronando.png");
+            dmg = sv.DebugBaseDamage(cabin);
+            Log("after 4: " + dmg + $" breach anims={cq.DebugBreachAnims}");
+            if (!dmg.Contains(wallCell.Key + "]") && !dmg.Contains(wallCell.Key + ",")) Log("FAIL: the fourth charge did not open the wall");
+            if (cq.DebugBreachAnims < 1) Log("FAIL: no breach animation on the client");
+            await Wait(1.5);
+            var through = sv.DebugClearLine(lineFrom, lineTo, 0.1f);
+            Log($"walk-through after breach: {through}");
+            if (!through) Log("FAIL: the hole cannot be walked through");
+            cq.DebugTeleport(spot.Center + spot.Out * 5f + side * 1.5f, spot.Yaw);
+            me.LookDown(0.05f);
+            await Wait(1.2);
+            Shot("raid_brecha.png");
+            cq.DebugTeleport(spot.Center - spot.Out * 2.2f, spot.Yaw + Mathf.Pi);
+            await Wait(1.0);
+            Shot("raid_brecha_dentro.png");
+            // The door section: blown off its hinges after the same four charges.
+            var doorCell = cells[doorIdx];
+            var dspot = SpotFor(cabin, doorCell);
+            dspot.Stand = dspot.Center + dspot.Out * 0.85f + Vector3.Right.Rotated(Vector3.Up, dspot.Yaw) * 0.0f;
+            for (var k = 0; k < 4; k++) if (!await Plant(dspot)) Log($"FAIL: door charge {k + 1} not planted");
+            await Detonate(watch, dspot.Center);
+            dmg = sv.DebugBaseDamage(cabin);
+            Log("after door: " + dmg);
+            if (!dmg.Contains(doorCell.Key)) Log("FAIL: the door section was not blown");
+            await Wait(1.0);
+            Shot("raid_porta_explodida.png");
+            // /base reparar puts both sections back.
+            await sv.DebugGive(1, "mat_concrete");
+            cq.DebugTeleport(spot.Center + spot.Out * 4f, spot.Yaw);
+            await Wait(1.0);
+            await sv.DebugRepair(1);
+            await Wait(2.0);
+            dmg = sv.DebugBaseDamage(cabin);
+            Log("after repair: " + dmg + " hud=" + cq.DebugHudText());
+            if (!dmg.Contains("breaches=[]")) Log("FAIL: /base reparar did not close the holes");
+            if (sv.DebugClearLine(lineFrom, lineTo, 0.1f)) Log("FAIL: the repaired wall lets you through");
+            Shot("raid_reparada.png");
+
+            // 2) The C4-proof vault: a charge does nothing.
+            var vault = await PlaceAt(RoadAt(0.55f), "cofre_1");
+            Log($"vault id={vault}");
+            if (vault > 0)
+            {
+                var (vSpec, _, _) = sv.DebugBaseInfo(vault)!.Value;
+                var vCell = BasePrefabs.Cells(vSpec, 0).First(c => c.Type == BasePrefabs.CellType.Solid);
+                var vs = SpotFor(vault, vCell);
+                if (!await Plant(vs)) Log("FAIL: could not plant on the vault");
+                await Detonate(vs.Center + vs.Out * 11f, vs.Center, "raid_cofre_bunker_explosao.png");
+                dmg = sv.DebugBaseDamage(vault);
+                Log("vault after C4: " + dmg + " hud=" + cq.DebugHudText());
+                if (!dmg.Contains("hits=[]") || !dmg.Contains("breaches=[]")) Log("FAIL: the vault took C4 damage");
+            }
+            else Log("FAIL: vault not placed");
+
+            // 3) A small safe on the road: one charge cracks it open.
+            var sp = RoadAt(0.75f);
+            cq.DebugTeleport(sp, Mathf.Atan2(along.X, along.Z));
+            await Wait(1.0);
+            await sv.DebugGive(1, "stor_cofre_pequeno");
+            await Wait(0.8);
+            cq.DebugUse("stor_cofre_pequeno");
+            await Wait(2.5);
+            var safe = sv.DebugLastChest;
+            if (safe is not null && cq.DebugChestSpot(safe.Value.ToString()) is { } cs)
+            {
+                var cf = new Vector3(Mathf.Sin(cs.Yaw), 0, Mathf.Cos(cs.Yaw));
+                var kind = StorageKinds.Get(sv.DebugChestKind(safe.Value));
+                var stand = cs.Pos + cf * (kind.D / 2 + 0.75f);
+                var drop = 1.55f - kind.TotalH / 2;
+                if (!await Plant((stand, cs.Yaw, cs.Pos, cf), null, Mathf.Atan2(drop, kind.D / 2 + 0.75f))) Log("FAIL: could not plant on the safe");
+                await Detonate(cs.Pos + cf * 9f + side * 2f, cs.Pos, "raid_cofre_explosao.png");
+                Log($"safe broken={sv.DebugChestBroken(safe.Value)} open={sv.DebugChestOpen(safe.Value)}");
+                if (!sv.DebugChestBroken(safe.Value)) Log("FAIL: the safe was not cracked");
+                cq.DebugTeleport(cs.Pos + cf * 1.6f, cs.Yaw);
+                me.LookDown(0.45f);
+                await Wait(1.0);
+                Shot("raid_cofre_arrombado.png");
+            }
+            else Log("FAIL: safe not placed");
+
+            // 4) Gallery: all twelve bases along the long roads.
+            sv.DebugClearStructures();
+            await Wait(1.0);
+            var placed = new System.Collections.Generic.List<(int Id, string Prefab)>();
+            var ri = 0;
+            var t0 = 0.08f;
+            foreach (var prefab in BasePrefabs.All.Keys)
+            {
+                var id = -1;
+                while (id < 0 && ri < roads.Count)
+                {
+                    road = roads[ri];
+                    along2 = (road.B - road.A).Normalized();
+                    along = new Vector3(along2.X, 0, along2.Y);
+                    side = along.Cross(Vector3.Up).Normalized();
+                    yawSide = Mathf.Atan2(side.X, side.Z);
+                    var len = road.A.DistanceTo(road.B);
+                    if (t0 > 0.92f) { ri++; t0 = 0.08f; continue; }
+                    id = await PlaceAt(RoadAt(t0), prefab);
+                    t0 += 32f / len;
+                }
+                if (id < 0) { Log($"FAIL: {prefab} could not be placed"); continue; }
+                placed.Add((id, prefab));
+                var (spec, pos, yaw) = sv.DebugBaseInfo(id)!.Value;
+                var fwd = BasePrefabs.Frame(pos, yaw).Basis.Z with { Y = 0 };
+                fwd = fwd.Normalized();
+                var right = Vector3.Up.Cross(fwd).Normalized();
+                var cam = pos + fwd * (spec.D / 2 + spec.W * 0.55f + 4f) + right * spec.W * 0.35f;
+                var lk = pos - cam;
+                cq.DebugTeleport(cam, Mathf.Atan2(-lk.X, -lk.Z));
+                me.LookDown(-0.06f);
+                await Wait(1.6);
+                Shot($"raidbase_{prefab}.png");
+                Log($"gallery {prefab}: {spec.Name} C4={spec.C4} {spec.W}x{spec.D}");
+            }
+            Log($"gallery placed {placed.Count}/{BasePrefabs.All.Count}");
+            sv.C4Fuse = 180;
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "baus")
+        {
+            // The fifteen storage containers: placed in a row, opened, a safe that stays shut for others, shop prices.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            var sv = _server!;
+            await Wait(2.0);
+            sv.DebugSetRole(1, "Player");
+            if (me.ThirdPerson) me.ToggleView();
+            // A clear, flat 30 m strip, 3 m wide.
+            var mk = w.Landmarks.FindIndex(l => l.Text == "MERCADO");
+            var (_, spos, _) = w.Landmarks[mk];
+            Vector3 p0 = Vector3.Zero, fwd = Vector3.Forward;
+            var found = false;
+            for (var r = 25; r <= 200 && !found; r += 15)
+                for (var k = 0; k < 24 && !found; k++)
+                {
+                    var a0 = k * Mathf.Tau / 24f;
+                    var cc = spos + new Vector3(Mathf.Sin(a0), 0, Mathf.Cos(a0)) * r;
+                    cc = cc with { Y = w.Height(cc.X, cc.Z) };
+                    for (var j = 0; j < 8 && !found; j++)
+                    {
+                        var f = new Vector3(Mathf.Sin(j * Mathf.Tau / 8f), 0, Mathf.Cos(j * Mathf.Tau / 8f));
+                        var sd = f.Cross(Vector3.Up);
+                        var ok = true;
+                        for (var t = 0; t <= 6 && ok; t++)
+                            foreach (var o in new[] { -2.5f, 0f, 2.5f, -6f })
+                            {
+                                var q = cc + f * (t * 5) + sd * o;
+                                if (Mathf.Abs(w.Height(q.X, q.Z) - cc.Y) > 0.6f) { ok = false; break; }
+                            }
+                        foreach (var o in new[] { -2.5f, 0f, 2.5f })
+                            ok = ok && sv.DebugClearLine(cc + sd * o + Vector3.Up * 0.4f, cc + sd * o + f * 30 + Vector3.Up * 0.4f, 0.1f)
+                                    && sv.DebugClearLine(cc + sd * o + Vector3.Up * 1.7f, cc + sd * o + f * 30 + Vector3.Up * 1.7f, 0.1f);
+                        if (ok && !w.InSafeZone(cc)) { p0 = cc; fwd = f; found = true; }
+                    }
+                }
+            Log($"strip found={found} at ({p0.X:0},{p0.Z:0})");
+            if (!found) { Log("FAIL: no open strip for the chests"); Log("DONE"); return; }
+            var side = fwd.Cross(Vector3.Up);
+            void Stand(Vector3 at, Vector3 face)
+            {
+                var pp = at with { Y = w.Height(at.X, at.Z) + 0.1f };
+                cq.DebugServerTeleport?.Invoke(pp);
+                me.Teleport(pp);
+                me.Rotation = new Vector3(0, Mathf.Atan2(-face.X, -face.Z), 0);
+            }
+            var placed = new System.Collections.Generic.List<(Guid Id, StorageKind Kind, Vector3 At)>();
+            for (var i = 0; i < StorageKinds.All.Length; i++)
+            {
+                var kind = StorageKinds.All[i];
+                var spot = p0 + fwd * (2 + i * 1.8f);
+                Stand(spot - side * (1.0f + kind.D / 2), side);
+                await Wait(0.6);
+                var gave = await sv.DebugGive(1, kind.Id);
+                await Wait(0.8);
+                var before = sv.DebugLastChest;
+                cq.DebugUse(kind.Id);
+                await Wait(2.0);
+                var id = sv.DebugLastChest;
+                var ok = id is not null && id != before && sv.DebugChestKind(id.Value) == kind.Id;
+                Log($"place {kind.Id}: gave={gave} placed={ok} hud={cq.DebugHudText()}");
+                if (!ok) { Log($"FAIL: {kind.Name} was not placed"); continue; }
+                placed.Add((id!.Value, kind, spot));
+            }
+            Log($"placed {placed.Count}/15 nodes={cq.DebugChestNodes}");
+            if (placed.Count != 15) Log("FAIL: not all fifteen containers were placed");
+            async Task Gallery(string tag)
+            {
+                for (var g = 0; g < 3; g++)
+                {
+                    var mid = p0 + fwd * (2 + (g * 5 + 2) * 1.8f);
+                    Stand(mid - side * 5.2f, side);
+                    me.LookDown(0.22f);
+                    await Wait(1.6);
+                    Shot($"baus_{tag}_{g + 1}.png");
+                }
+            }
+            await Gallery("fechados");
+            // Open each from the front, as its owner.
+            var opened = 0;
+            foreach (var (id, kind, at) in placed)
+            {
+                Stand(at - side * (1.0f + kind.D / 2), side);
+                await Wait(0.5);
+                cq.DebugUseChestId(id.ToString());
+                await Wait(0.8);
+                if (sv.DebugChestOpen(id)) opened++;
+                else Log($"FAIL: {kind.Name} did not open for its owner (hud={cq.DebugHudText()})");
+            }
+            Log($"opened {opened}/{placed.Count}");
+            await Wait(2.0);
+            await Gallery("abertos");
+            // Close-ups of the safes open.
+            foreach (var kid in new[] { "stor_cofre_forte", "stor_cofre_armas", "stor_cofre_medio", "stor_armario_armas" })
+            {
+                var e = placed.FirstOrDefault(x => x.Kind.Id == kid);
+                if (e.Kind is null) continue;
+                Stand(e.At - side * 2.2f + fwd * 0.6f, (e.At - (e.At - side * 2.2f + fwd * 0.6f)).Normalized());
+                me.LookDown(e.Kind.H > 1.2f ? 0.12f : 0.3f);
+                await Wait(1.4);
+                Shot($"baus_close_{kid}.png");
+            }
+            // Inventory: Tab in front of the open vault shows its room.
+            {
+                var e = placed.FirstOrDefault(x => x.Kind.Id == "stor_cofre_forte");
+                if (e.Kind is not null)
+                {
+                    Stand(e.At - side * 1.3f, side);
+                    await Wait(1.0);
+                    cq.DebugOpenChestInventory();
+                    await Wait(2.0);
+                    Log($"vault inventory shown={cq.DebugInventoryHasContainer}");
+                    if (!cq.DebugInventoryHasContainer) Log("FAIL: Tab did not show the vault");
+                    Shot("baus_inventario_cofre.png");
+                    cq.InventoryScreen.Close();
+                }
+            }
+            // A safe someone else installed stays shut; a plain chest of someone else opens.
+            {
+                var safe = placed.FirstOrDefault(x => x.Kind.Id == "stor_cofre_pequeno");
+                var box = placed.FirstOrDefault(x => x.Kind.Id == "stor_caixa_metalica");
+                if (safe.Kind is not null && box.Kind is not null)
+                {
+                    foreach (var e in new[] { safe, box })
+                    {
+                        Stand(e.At - side * (1.0f + e.Kind.D / 2), side);
+                        await Wait(0.5);
+                        if (sv.DebugChestOpen(e.Id)) { cq.DebugUseChestId(e.Id.ToString()); await Wait(0.8); }
+                        sv.DebugSetChestOwner(e.Id, 9999);
+                        cq.DebugUseChestId(e.Id.ToString());
+                        await Wait(0.8);
+                        Log($"stranger's {e.Kind.Id}: open={sv.DebugChestOpen(e.Id)} hud={cq.DebugHudText()}");
+                    }
+                    if (sv.DebugChestOpen(safe.Id)) Log("FAIL: a stranger's safe opened");
+                    if (!sv.DebugChestOpen(box.Id)) Log("FAIL: a stranger's metal box did not open (only safes lock)");
+                }
+            }
+            // Prices: every container at the black market, and 50 % more at the safe-zone storage merchant only.
+            var offers = await sv.DebugStorageOffers();
+            Log("storage offers:\n" + offers);
+            var lines = offers.Split('\n');
+            var black = lines.FirstOrDefault(l => l.Contains("|black:")) ?? "";
+            var storeLine = lines.FirstOrDefault(l => l.StartsWith("BAÚS E COFRES|legal:")) ?? "";
+            foreach (var k in StorageKinds.All)
+            {
+                if (!black.Contains($"{k.Id}={k.Price},") && !black.EndsWith($"{k.Id}={k.Price}")) Log($"FAIL: black market price of {k.Id} should be {k.Price}");
+                var legalPrice = (long)Mathf.Ceil(k.Price * 1.5f);
+                if (!storeLine.Contains($"{k.Id}={legalPrice}")) Log($"FAIL: safe-zone price of {k.Id} should be {legalPrice}");
+            }
+            if (lines.Any(l => l.Contains("|legal:") && !l.StartsWith("BAÚS E COFRES") && l.Contains("stor_"))) Log("FAIL: another legal stall sells containers");
+            // The stall itself.
+            var stall = w.Traders.FirstOrDefault(t => t.Title == "BAÚS E COFRES");
+            if (stall is null) Log("FAIL: no storage stall in the safe zone");
+            else
+            {
+                var front = new Basis(Vector3.Up, stall.Yaw) * Vector3.Back;   // the trader faces the customers
+                Stand(stall.Pos - front * -0.1f + new Vector3(Mathf.Sign(stall.Pos.X - w.SafeZoneCenter.X) * -6.5f, 0, 0), new Vector3(Mathf.Sign(stall.Pos.X - w.SafeZoneCenter.X), 0, 0));
+                me.LookDown(0.05f);
+                await Wait(2.5);
+                Shot("baus_banca.png");
+                foreach (var n in GetTree().Root.FindChildren("Chest_display*", "", true, false))
+                    if (n is Node3D n3) Log($"display {n3.Name} at {n3.GlobalPosition - stall.Pos} visible={n3.IsVisibleInTree()}");
+            }
+            foreach (var e in placed) sv.DebugRemoveChest(e.Id);
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "mira")
+        {
+            // Shots land under the crosshair: prone, crouched and standing, first and third person, 30 and 60 m.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            await Wait(2.0);
+            await _server!.DebugGive(1, "sniper_harrow");
+            for (var k = 0; k < 14; k++) await _server.DebugGive(1, "ammo_308");
+            await Wait(1.0);
+            cq.DebugEquip("sniper_harrow");
+            await Wait(1.5);
+            // An open line of 70 m: try headings around the market until nothing is in the way.
+            var mk = w.Landmarks.FindIndex(l => l.Text == "MERCADO");
+            var (_, spos, sface) = w.Landmarks[mk];
+            Vector3 p0 = Vector3.Zero, fwd = Vector3.Forward;
+            var found = false;
+            for (var r = 20; r <= 120 && !found; r += 25)
+                for (var k = 0; k < 16 && !found; k++)
+                {
+                    var a0 = k * Mathf.Tau / 16f;
+                    var cc = spos + new Vector3(Mathf.Sin(a0), 0, Mathf.Cos(a0)) * r;
+                    cc = cc with { Y = w.Height(cc.X, cc.Z) };
+                    for (var j = 0; j < 8 && !found; j++)
+                    {
+                        var f = new Vector3(Mathf.Sin(j * Mathf.Tau / 8f), 0, Mathf.Cos(j * Mathf.Tau / 8f));
+                        var e = cc + f * 70; e = e with { Y = w.Height(e.X, e.Z) };
+                        if (Mathf.Abs(e.Y - cc.Y) < 2f && _server.DebugClearLine(cc + Vector3.Up * 0.5f, e + Vector3.Up * 0.5f, 0.6f)
+                            && _server.DebugClearLine(cc + Vector3.Up * 1.7f, e + Vector3.Up * 1.7f, 0.6f)) { p0 = cc; fwd = f; found = true; }
+                    }
+                }
+            Log($"open line found={found} at ({p0.X:0},{p0.Z:0})");
+            if (!found) Log("FAIL: no open 70 m line for the aim test");
+            var hitsOk = 0; var total = 0;
+            foreach (var third in new[] { false, true })
+                foreach (var pose in new[] { Player.LocalPlayer.Stance.Prone, Player.LocalPlayer.Stance.Crouch, Player.LocalPlayer.Stance.Stand })
+                    foreach (var dist in new[] { 30f, 60f })
+                    {
+                        _server.DebugClearZombies(p0, 150);
+                        cq.DebugServerTeleport?.Invoke(p0 + Vector3.Up * 0.1f);
+                        me.Teleport(p0 + Vector3.Up * 0.1f);
+                        if (me.ThirdPerson != third) me.ToggleView();
+                        me.SetPose(Player.LocalPlayer.Stance.Stand);
+                        me.SetPose(pose);
+                        me.Rotation = new Vector3(0, Mathf.Atan2(-fwd.X, -fwd.Z), 0);
+                        cq.DebugReload();
+                        await Wait(4.5);
+                        var zp = p0 + fwd * dist;
+                        zp = zp with { Y = w.Height(zp.X, zp.Z) };
+                        _server.DebugZombieAt(zp);
+                        await Wait(0.4);
+                        var chest = (_server.DebugNearestZombie(zp) ?? zp) + Vector3.Up * 1.2f;
+                        for (var it = 0; it < 4; it++)
+                        {
+                            chest = (_server.DebugNearestZombie(zp) ?? zp) + Vector3.Up * 1.2f;
+                            var d = (chest - me.Camera.GlobalPosition).Normalized();
+                            var camF = -me.Camera.GlobalTransform.Basis.Z;
+                            var yawErr = Mathf.Atan2(-d.X, -d.Z) - Mathf.Atan2(-camF.X, -camF.Z);
+                            me.Rotation = me.Rotation with { Y = me.Rotation.Y + Mathf.Wrap(yawErr, -Mathf.Pi, Mathf.Pi) };
+                            me.LookDown(-Mathf.Asin(d.Y));
+                            await Wait(0.05);
+                        }
+                        chest = (_server.DebugNearestZombie(zp) ?? zp) + Vector3.Up * 1.2f;
+                        {
+                            var d = (chest - me.Camera.GlobalPosition).Normalized();
+                            var camF = -me.Camera.GlobalTransform.Basis.Z;
+                            me.Rotation = me.Rotation with { Y = me.Rotation.Y + Mathf.Wrap(Mathf.Atan2(-d.X, -d.Z) - Mathf.Atan2(-camF.X, -camF.Z), -Mathf.Pi, Mathf.Pi) };
+                            me.LookDown(-Mathf.Asin(d.Y));
+                            await Wait(0.02);
+                        }
+                        _server.DebugLastShotHit = "-";
+                        var before = _server.DebugZombieHits; var firesB4 = _server.DebugFires;
+                        var (o, sdir) = cq.DebugShotRay();
+                        _server.DebugFireFrom(1, o, sdir);
+                        await Wait(0.3);
+                        var hit = _server.DebugZombieHits > before;
+                        total++; if (hit) hitsOk++;
+                        float Miss(Vector3 ro, Vector3 rd) { var t = (chest - ro).Dot(rd); return (ro + rd * t).DistanceTo(chest); }
+                        var camMiss = Miss(me.Camera.GlobalPosition, -me.Camera.GlobalTransform.Basis.Z);
+                        var zNow = _server.DebugNearestZombie(zp) ?? zp;
+                        Log($"aim {(third ? "3P" : "1P")} {pose} {dist}m: origin y={o.Y - p0.Y:0.00} hit={hit} camMiss={camMiss:0.00} shotMiss={Miss(o, sdir):0.00} clear={_server.DebugClearLine(o, chest, 0.4f)} zMoved={zNow.DistanceTo(chest - Vector3.Up * 1.2f):0.00} third={me.ThirdPerson} fired={_server.DebugFires > firesB4} hitWhat={_server.DebugLastShotHit} o=({o.X - p0.X:0.00},{o.Z - p0.Z:0.00})");
+                        if (dist == 60 && pose == Player.LocalPlayer.Stance.Prone) Shot($"mira_{(third ? "3p" : "1p")}_deitado.png");
+                    }
+            Log($"aim hits {hitsOk}/{total}");
+            if (hitsOk < total) Log("FAIL: a shot aimed at the chest missed");
+            Log("DONE");
+            return;
+        }
         if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "dano")
         {
             // Per-gun damage: shots to kill by body part, head shots with and without a helmet.
@@ -2482,6 +3499,16 @@ public partial class Main : Node
             if (!table.Contains("pistol_vk9: body=4 limb=7 head=1 headHelmet=3")) Log("FAIL: the helmet should stop a pistol head shot");
             if (!table.Contains("sniper_longwatch: body=1 limb=2 head=1 headHelmet=1")) Log("FAIL: a .50 goes through the helmet");
             if (!System.Text.RegularExpressions.Regex.IsMatch(table, "shotgun_tactical: [^,]*body3m=1")) Log("FAIL: a point-blank shotgun blast should kill");
+            // Zombies: sniper rifles kill in 2 hits anywhere on the body, 1 in the head, at any range.
+            foreach (var sn in new[] { "sniper_harrow", "sniper_longwatch" })
+                foreach (var dist in new[] { 20f, 150f, 400f })
+                {
+                    var wd = ItemRules.Weapons[sn];
+                    int Hits(ItemRules.HitZone zz) { float hp = 1f; int n = 0; while (hp > 0 && n < 20) { hp -= ItemRules.ZombieShare(wd, zz, 1, dist) + 0.0001f; n++; } return n; }
+                    int hb = Hits(ItemRules.HitZone.Body), hl = Hits(ItemRules.HitZone.Limb), hh = Hits(ItemRules.HitZone.Head);
+                    Log($"zombie {sn} @{dist}m: body={hb} limb={hl} head={hh}");
+                    if (hb != 2 || hl != 2 || hh != 1) Log($"FAIL: {sn} on a zombie at {dist} m should be 2 body/limb, 1 head");
+                }
             Log("DONE");
             return;
         }

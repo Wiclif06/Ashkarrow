@@ -193,6 +193,36 @@ public partial class GrassField : Node3D
             };
             transformsHolder.Add(carpet);
         }
+        // Wildflowers grow in patches: a cell has none, one or two, each of a single kind, thinning out at the edge.
+        var patches = rng.Randf() < 0.45f ? 0 : rng.Randf() < 0.6f ? 1 : 2;
+        for (var pi = 0; pi < patches; pi++)
+        {
+            var kind = rng.RandiRange(0, Plants.WildKinds - 1);
+            var pc = origin + new Vector3(rng.Randf() * Cell, 0, rng.Randf() * Cell);
+            var pr = rng.RandfRange(1.5f, 3.5f);
+            var flowers = new List<Transform3D>();
+            var n = rng.RandiRange(8, 22);
+            for (var i = 0; i < n; i++)
+            {
+                var a = rng.Randf() * Mathf.Tau;
+                var d = Mathf.Sqrt(rng.Randf()) * pr;
+                var x = pc.X + Mathf.Cos(a) * d;
+                var z = pc.Z + Mathf.Sin(a) * d;
+                if (Mathf.Abs(x) > WorldGen.Size / 2f - 2 || Mathf.Abs(z) > WorldGen.Size / 2f - 2) continue;
+                if (_world.ForestDensity(x, z) > 0.55f || !_world.GroundFree(x, z)) continue;
+                var s = rng.RandfRange(0.8f, 1.25f) * (1.1f - 0.4f * d / pr);
+                flowers.Add(new Transform3D(new Basis(Vector3.Up, rng.Randf() * Mathf.Tau).Scaled(Vector3.One * s), new Vector3(x, _world.Height(x, z) - 0.02f, z) - origin));
+            }
+            if (flowers.Count == 0) continue;
+            var fm = new MultiMesh { TransformFormat = MultiMesh.TransformFormatEnum.Transform3D, Mesh = Plants.Wildflowers(kind), InstanceCount = flowers.Count };
+            for (var i = 0; i < flowers.Count; i++) fm.SetInstanceTransform(i, flowers[i]);
+            transformsHolder.Add(new MultiMeshInstance3D
+            {
+                Multimesh = fm, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                VisibilityRangeEnd = Radius * Cell, VisibilityRangeEndMargin = 8,
+                VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self, Name = "Flowers",
+            });
+        }
         var mm = new MultiMesh { TransformFormat = MultiMesh.TransformFormatEnum.Transform3D, Mesh = mesh, InstanceCount = transforms.Count };
         for (var i = 0; i < transforms.Count; i++) mm.SetInstanceTransform(i, transforms[i]);
         var mmi = new MultiMeshInstance3D

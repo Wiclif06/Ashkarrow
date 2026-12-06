@@ -91,6 +91,66 @@ public static class AssetLib
         return ModelCache[key] = merged.GetSurfaceCount() > 0 ? merged : null;
     }
 
+    static readonly Dictionary<string, ArrayMesh> Composed = new();
+    static ArrayMesh? _syncMesh;
+
+    /// <summary>
+    /// Makes the GPU catch up now. The world is built in one go, and every mesh and instance group queues an upload
+    /// in the same frame; the renderer resolves that queue recursively the first time something reads from the GPU,
+    /// and with a big enough world it overflowed the main thread's stack. Builders call this every few hundred
+    /// uploads so the queue stays short (a tiny read-back forces the flush).
+    /// </summary>
+    public static void GpuSync()
+    {
+        if (_syncMesh is null)
+        {
+            var arrays = new Godot.Collections.Array();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = new[] { Vector3.Zero, Vector3.Right, Vector3.Up };
+            _syncMesh = new ArrayMesh();
+            _syncMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        }
+        _syncMesh.SurfaceGetArrays(0);
+    }
+
+    /// <summary>Several meshes baked into one (each moved by its transform), e.g. a table with its chairs.</summary>
+    public static ArrayMesh Compose(string key, params (Mesh? Mesh, Transform3D At)[] parts)
+    {
+        if (Composed.TryGetValue(key, out var done)) return done;
+        var outMesh = new ArrayMesh();
+        foreach (var (mesh, at) in parts)
+        {
+            if (mesh is null) continue;
+            for (var s = 0; s < mesh.GetSurfaceCount(); s++)
+            {
+                var arrays = mesh.SurfaceGetArrays(s);
+                var verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                for (var i = 0; i < verts.Length; i++) verts[i] = at * verts[i];
+                arrays[(int)Mesh.ArrayType.Vertex] = verts;
+                if (arrays[(int)Mesh.ArrayType.Normal].VariantType != Variant.Type.Nil)
+                {
+                    var n = arrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
+                    for (var i = 0; i < n.Length; i++) n[i] = (at.Basis * n[i]).Normalized();
+                    arrays[(int)Mesh.ArrayType.Normal] = n;
+                }
+                if (arrays[(int)Mesh.ArrayType.Tangent].VariantType != Variant.Type.Nil)
+                {
+                    var tg = arrays[(int)Mesh.ArrayType.Tangent].AsFloat32Array();
+                    for (var i = 0; i + 3 < tg.Length; i += 4)
+                    {
+                        var v = (at.Basis * new Vector3(tg[i], tg[i + 1], tg[i + 2])).Normalized();
+                        tg[i] = v.X; tg[i + 1] = v.Y; tg[i + 2] = v.Z;
+                    }
+                    arrays[(int)Mesh.ArrayType.Tangent] = tg;
+                }
+                // LOD index arrays would no longer match the moved vertices' bounds: dropped.
+                outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+                outMesh.SurfaceSetMaterial(outMesh.GetSurfaceCount() - 1, mesh.SurfaceGetMaterial(s));
+            }
+        }
+        return Composed[key] = outMesh;
+    }
+
     /// <summary>A single named part of a model file (keeps the importer's automatic LODs).</summary>
     public static Mesh? Part(string path, string nodeName)
     {

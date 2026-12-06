@@ -44,7 +44,17 @@ public partial class InventoryUi : Control
     readonly Dictionary<string, JsonElement> _items = new();
 
     VBoxContainer _bag = null!;
-    GridContainer _ground = null!, _corpse = null!;
+    HFlowContainer _ground = null!, _corpse = null!;
+    Label _groundCount = null!, _corpseCount = null!;
+    Control _leftPanel = null!;
+    /// <summary>Compartments folded shut by a click on their header (kept while the game runs).</summary>
+    static readonly HashSet<string> Folded = new();
+    // Hover tooltip.
+    PanelContainer _tip = null!;
+    VBoxContainer _tipBody = null!;
+    Drag? _hover;
+    bool _tipPinned;
+    double _hoverT;
     /// <summary>Drop targets: compartment id → its panel.</summary>
     readonly Dictionary<string, Control> _compPanels = new();
     public const float Cell = 50, Gap = 4;
@@ -83,23 +93,27 @@ public partial class InventoryUi : Control
         root.OffsetLeft = 40; root.OffsetRight = -40; root.OffsetTop = 40; root.OffsetBottom = -64;
         AddChild(root);
 
-        // ---- left: ground + open corpse
+        // ---- left: the vicinity — an open chest / body / stash, then the ground around you
         var left = Panel(root, 380);
+        _leftPanel = left;
         var leftCol = Col(left);
-        leftCol.AddChild(Header("NO CHÃO", "arraste para a mochila ou para o corpo"));
-        _groundZone = new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
-        leftCol.AddChild(_groundZone);
-        _groundEmpty = Ui.Label("Nada por perto.\nItens no chão aparecem aqui quando você está ao lado deles.", 12, Ui.Muted);
+        leftCol.AddChild(Header("PERTO DE VOCÊ", "baús, corpos e o chão ao seu alcance · arraste para pegar"));
+        var leftScroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, MouseFilter = MouseFilterEnum.Pass };
+        leftCol.AddChild(leftScroll);
+        var leftList = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
+        leftList.AddThemeConstantOverride("separation", 8);
+        var lpad = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
+        lpad.AddThemeConstantOverride("margin_right", 12);
+        leftScroll.AddChild(lpad);
+        lpad.AddChild(leftList);
+        _corpseZone = Section(leftList, out _corpseTitle, out _corpseCount, out _corpse);
+        _corpseZone.Visible = false;
+        _groundZone = Section(leftList, out var groundTitle, out _groundCount, out _ground);
+        groundTitle.Text = "NO CHÃO";
+        _groundEmpty = Ui.Label("Nada por perto. Itens no chão aparecem aqui quando você está ao lado deles.", 11, Ui.Muted);
         _groundEmpty.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _groundZone.AddChild(_groundEmpty);
-        _ground = Grid((Container)_groundZone, 3);
-        _corpseZone = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore, Visible = false };
-        _corpseZone.AddThemeConstantOverride("separation", 6);
-        leftCol.AddChild(_corpseZone);
-        _corpseTitle = Ui.Label("", 14, Ui.Text);
-        _corpseZone.AddChild(new HSeparator());
-        _corpseZone.AddChild(_corpseTitle);
-        _corpse = Grid((Container)_corpseZone, 3, 240);
+        _groundEmpty.CustomMinimumSize = new Vector2(300, 0);
+        _ground.AddChild(_groundEmpty);
 
         // ---- middle: character with slots
         var mid = Panel(root, 520);
@@ -146,10 +160,105 @@ public partial class InventoryUi : Control
         _details.AddChild(_detailsBody);
         rightCol.AddChild(_details);
 
+        _tip = new PanelContainer { Visible = false, MouseFilter = MouseFilterEnum.Ignore, ZIndex = 90, CustomMinimumSize = new Vector2(230, 0) };
+        _tip.AddThemeStyleboxOverride("panel", Ui.Box(new Color(0.03f, 0.035f, 0.03f, 0.96f), new Color(1, 1, 1, 0.18f), 1, 9));
+        _tipBody = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        _tipBody.AddThemeConstantOverride("separation", 2);
+        _tip.AddChild(_tipBody);
+
         var help = Ui.Label("Arraste: corpo = vestir/segurar · compartimento = guardar ali · chão = largar     Clique duplo: usar     Tab ou Esc: fechar", 12, new Color(1, 1, 1, 0.5f), HorizontalAlignment.Center);
         help.SetAnchorsPreset(LayoutPreset.BottomWide, true);
         help.OffsetTop = -46; help.OffsetBottom = -22;
         AddChild(help);
+        AddChild(_tip);
+    }
+
+    /// <summary>A vicinity section: header bar (name and how full) over a grid of item cells.</summary>
+    static PanelContainer Section(Container parent, out Label title, out Label count, out HFlowContainer flow)
+    {
+        var p = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        p.AddThemeStyleboxOverride("panel", Ui.Box(new Color(0.075f, 0.08f, 0.072f, 0.95f), new Color(1, 1, 1, 0.09f), 1, 8));
+        var v = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        v.AddThemeConstantOverride("separation", 6);
+        p.AddChild(v);
+        var head = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        v.AddChild(head);
+        title = Ui.Label("", 12, Ui.Text);
+        title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        title.ClipText = true;
+        head.AddChild(title);
+        count = Ui.Label("", 11, Ui.Accent, HorizontalAlignment.Right);
+        head.AddChild(count);
+        flow = new HFlowContainer { MouseFilter = MouseFilterEnum.Ignore, CustomMinimumSize = new Vector2(0, Cell) };
+        flow.AddThemeConstantOverride("h_separation", (int)Gap);
+        flow.AddThemeConstantOverride("v_separation", (int)Gap);
+        v.AddChild(flow);
+        parent.AddChild(p);
+        return p;
+    }
+
+    /// <summary>The DayZ-style condition grades.</summary>
+    public static (string Word, Color Color, Color Tint) Condition(double dur) => dur switch
+    {
+        >= 70 => ("Intacto", new Color(0.62f, 0.8f, 0.5f), new Color(0.12f, 0.125f, 0.115f, 0.97f)),
+        >= 50 => ("Desgastado", new Color(0.88f, 0.8f, 0.42f), new Color(0.16f, 0.15f, 0.09f, 0.97f)),
+        >= 30 => ("Danificado", new Color(0.95f, 0.6f, 0.26f), new Color(0.19f, 0.12f, 0.07f, 0.97f)),
+        > 0 => ("Muito danificado", new Color(0.92f, 0.32f, 0.22f), new Color(0.21f, 0.08f, 0.06f, 0.97f)),
+        _ => ("Arruinado", new Color(0.62f, 0.18f, 0.14f), new Color(0.12f, 0.04f, 0.04f, 0.97f)),
+    };
+
+    JsonElement? DataOf(Drag d)
+    {
+        if (d.Kind is "bag" or "worn") return _items.TryGetValue(d.Id, out var it) ? it : null;
+        if (d.Kind == "corpse" && _container is { } c)
+            foreach (var it in c.GetProperty("items").EnumerateArray())
+                if (it.GetProperty("id").GetString() == d.Id) return it;
+        return null;
+    }
+
+    /// <summary>Test hooks: fold / unfold a compartment, and show the tooltip of the first tile of an item.</summary>
+    public void DebugFold(string cid) { if (!Folded.Remove(cid)) Folded.Add(cid); Render(); }
+    public void DebugTip(string def)
+    {
+        static ItemTile? Find(Node n, string def)
+        {
+            foreach (var c in n.GetChildren())
+                if (c is ItemTile t && t.Item.Def == def) return t;
+                else if (Find(c, def) is { } hit) return hit;
+            return null;
+        }
+        _tipPinned = def != "";
+        if (!_tipPinned || (Find(_bag, def) ?? Find(_ground, def)) is not { } tile) { _tip.Visible = false; return; }
+        ShowTip(tile.Item);
+        var r = tile.GetGlobalRect();
+        _tip.GlobalPosition = r.Position + new Vector2(r.Size.X * 0.6f, r.Size.Y * 0.7f);
+    }
+
+    void ShowTip(Drag d)
+    {
+        _tipBody.QueueFreeChildren();
+        var data = DataOf(d);
+        var rarity = data?.GetProperty("rarity").GetString() ?? "Common";
+        _tipBody.AddChild(Ui.Label(d.Name, 13, Ui.RarityColor(rarity)));
+        if (data is { } x)
+        {
+            var qty = x.GetProperty("quantity").GetInt32();
+            _tipBody.AddChild(Ui.Label($"{ItemRules.Pt(x.GetProperty("category").GetString()!)} · {x.GetProperty("weight").GetDouble() * qty:0.00} kg" + (qty > 1 ? $" · ×{qty}" : ""), 11, Ui.Muted));
+            var (word, color, _) = Condition(x.GetProperty("durability").GetDouble());
+            _tipBody.AddChild(Ui.Label(word, 11, color));
+        }
+        else _tipBody.AddChild(Ui.Label(d.Kind == "ground" ? "No chão" : "", 11, Ui.Muted));
+        var hint = d.Kind switch
+        {
+            "ground" or "corpse" => "Clique duplo: pegar",
+            "worn" => "Clique duplo: tirar",
+            _ when ItemRules.Consumables.ContainsKey(d.Def) => "Clique duplo: usar",
+            _ when SlotOf(d.Def) is not null => "Clique duplo: vestir / segurar",
+            _ => "",
+        };
+        if (hint != "") _tipBody.AddChild(Ui.Label(hint, 10, new Color(1, 1, 1, 0.4f)));
+        _tip.Visible = true;
+        _tip.ResetSize();
     }
 
     // ------------------------------------------------------------------ layout helpers
@@ -341,7 +450,7 @@ public partial class InventoryUi : Control
             var cells = c.GetProperty("cells").GetInt32();
             var used = c.GetProperty("used").GetInt32();
             var def = c.GetProperty("def").ValueKind == JsonValueKind.String ? c.GetProperty("def").GetString() : null;
-            var panel = CompPanel(c.GetProperty("name").GetString()!.ToUpperInvariant(), $"{used} / {cells}", def, out var flow);
+            var panel = CompPanel(c.GetProperty("name").GetString()!.ToUpperInvariant(), $"{used} / {cells}", def, out var flow, fold: cid);
             _bag.AddChild(panel);
             _compPanels[cid] = panel;
             foreach (var it in In(cid))
@@ -368,17 +477,30 @@ public partial class InventoryUi : Control
         _weightLabel.Text = $"{usedCells} / {total} slots     {inv.GetProperty("weight").GetDouble():0.0} kg";
     }
 
-    static PanelContainer CompPanel(string title, string count, string? def, out HFlowContainer flow, bool hanger = false, bool danger = false)
+    PanelContainer CompPanel(string title, string count, string? def, out HFlowContainer flow, bool hanger = false, bool danger = false, string? fold = null)
     {
+        var folded = fold is not null && Folded.Contains(fold);
         var p = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore };
         p.AddThemeStyleboxOverride("panel", Ui.Box(danger ? new Color(0.16f, 0.05f, 0.04f, 0.9f) : new Color(0.075f, 0.08f, 0.072f, 0.95f),
             danger ? Ui.Danger : new Color(1, 1, 1, 0.09f), 1, 8));
         var v = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         v.AddThemeConstantOverride("separation", 6);
         p.AddChild(v);
-        var head = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        var head = new HBoxContainer { MouseFilter = fold is null ? MouseFilterEnum.Ignore : MouseFilterEnum.Stop };
         head.AddThemeConstantOverride("separation", 6);
         v.AddChild(head);
+        if (fold is not null)
+        {
+            head.MouseDefaultCursorShape = CursorShape.PointingHand;
+            head.TooltipText = folded ? "Clique para abrir" : "Clique para recolher";
+            head.GuiInput += e =>
+            {
+                if (e is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true }) return;
+                if (!Folded.Remove(fold)) Folded.Add(fold);
+                Callable.From(Render).CallDeferred();
+            };
+            head.AddChild(Ui.Label(folded ? "▸" : "▾", 13, Ui.Muted));
+        }
         if (def is not null) head.AddChild(new ItemIcon { Definition = def, CustomMinimumSize = new Vector2(22, 22) });
         var t = Ui.Label(title, hanger ? 10 : 12, danger ? Ui.Danger : hanger ? Ui.Muted : Ui.Text);
         t.SizeFlagsHorizontal = SizeFlags.ExpandFill;
@@ -389,6 +511,7 @@ public partial class InventoryUi : Control
         flow.AddThemeConstantOverride("h_separation", (int)Gap);
         flow.AddThemeConstantOverride("v_separation", (int)Gap);
         v.AddChild(flow);
+        flow.Visible = !folded;
         return p;
     }
 
@@ -399,9 +522,18 @@ public partial class InventoryUi : Control
         if (_container is not { } c) return;
         _corpseTitle.Text = c.GetProperty("title").GetString()!.ToUpperInvariant();
         var items = c.GetProperty("items");
-        if (items.GetArrayLength() == 0) _corpse.AddChild(Ui.Label("Vazio.", 12, Ui.Muted));
-        foreach (var it in items.EnumerateArray())
-            _corpse.AddChild(new ItemTile(Info(it, "corpse", _containerId!), it));
+        var n = items.GetArrayLength();
+        var slots = c.TryGetProperty("slots", out var sl) ? sl.GetInt32() : 0;
+        var maxKg = c.TryGetProperty("maxKg", out var mk) ? mk.GetDouble() : 0;
+        var kg = items.EnumerateArray().Sum(it => it.GetProperty("weight").GetDouble() * it.GetProperty("quantity").GetInt32());
+        _corpseCount.Text = slots > 0 ? $"{n} / {slots}     {kg:0.0} / {maxKg:0} kg" : $"{n} {(n == 1 ? "item" : "itens")}     {kg:0.0} kg";
+        foreach (var it in items.EnumerateArray().OrderByDescending(it => Cargo.Size(it.GetProperty("definitionId").GetString()!, it.GetProperty("category").GetString()!)))
+        {
+            var (w, h) = Cargo.Shape(Cargo.Size(it.GetProperty("definitionId").GetString()!, it.GetProperty("category").GetString()!));
+            _corpse.AddChild(new ItemTile(Info(it, "corpse", _containerId!), it, Math.Min(w, 4), h));
+        }
+        for (var i = n; i < Math.Min(slots, 60); i++) _corpse.AddChild(new EmptyCell(1, 1, ""));
+        if (n == 0 && slots == 0) _corpse.AddChild(Ui.Label("Vazio.", 12, Ui.Muted));
     }
 
     void RenderGround()
@@ -410,10 +542,14 @@ public partial class InventoryUi : Control
         var key = string.Join("|", near.Select(n => n.Cid + n.Def));
         if (key == _groundKey) return;
         _groundKey = key;
-        _ground.QueueFreeChildren();
+        foreach (var child in _ground.GetChildren()) if (child != _groundEmpty) child.QueueFree();
         _groundEmpty.Visible = near.Count == 0;
-        foreach (var (cid, def, name) in near)
-            _ground.AddChild(new ItemTile(new Drag("ground", "", def, name, cid), null));
+        _groundCount.Text = near.Count == 0 ? "" : $"{near.Count} {(near.Count == 1 ? "item" : "itens")}";
+        foreach (var (cid, def, name) in near.OrderByDescending(n => Cargo.Size(n.Def)))
+        {
+            var (w, h) = Cargo.Shape(Cargo.Size(def));
+            _ground.AddChild(new ItemTile(new Drag("ground", "", def, name, cid), null, Math.Min(w, 4), h));
+        }
     }
 
     static Drag Info(JsonElement it, string kind, string cid = "") =>
@@ -445,7 +581,7 @@ public partial class InventoryUi : Control
             var qty = x.GetProperty("quantity").GetInt32();
             lines.Add($"{ItemRules.Pt(x.GetProperty("category").GetString()!)} · {ItemRules.RarityPt(rarity)} · {x.GetProperty("weight").GetDouble() * qty:0.00} kg" + (qty > 1 ? $" · ×{qty}" : ""));
             var dur = x.GetProperty("durability").GetDouble();
-            if (dur < 100) lines.Add($"Condição {dur:0}%");
+            lines.Add($"Condição: {Condition(dur).Word}" + (dur < 100 ? $" ({dur:0}%)" : ""));
         }
         else lines.Add(d.Kind == "ground" ? "No chão, ao seu lado." : "No corpo.");
         if (ItemRules.Clothing.TryGetValue(d.Def, out var cd))
@@ -490,6 +626,7 @@ public partial class InventoryUi : Control
                 else if (ItemRules.Consumables.ContainsKey(d.Def)) yield return ("Usar", () => OnUse?.Invoke(d.Id));
                 else if (ItemRules.Attachments.ContainsKey(d.Def)) yield return ("Acoplar na arma", () => OnUse?.Invoke(d.Id));
                 else if (d.Def == "veh_repairkit") yield return ("Reparar veículo", () => OnUse?.Invoke(d.Id));
+                else if (d.Def == "veh_fuelcan") yield return ("Abastecer veículo", () => OnUse?.Invoke(d.Id));
                 foreach (var t in ItemRules.Tokens(d.Meta))
                     yield return ("Tirar " + ShortName(t), () => OnUse?.Invoke("detach:" + d.Id + ":" + t));
                 if (_containerId is not null) yield return ("Guardar no corpo", () => OnPut?.Invoke(_containerId, d.Id));
@@ -522,6 +659,17 @@ public partial class InventoryUi : Control
         if (_dollPivot is not null && _drag is null) _dollPivot.RotateY((float)delta * 0.25f * Mathf.Sin((float)Time.GetTicksMsec() / 2500f));
         if (_ghost is not null) _ghost.GlobalPosition = GetGlobalMousePosition() - _ghost.Size / 2;
         foreach (var s in _slots.Values) s.Highlight(_drag is not null && Fits(_drag, s.Slot));
+        // Hover tooltip, DayZ style: name, weight and condition after a short pause over an item.
+        var mp = GetGlobalMousePosition();
+        if (_tipPinned) return;
+        var over = _drag is null ? TileAt(mp) : null;
+        if (over != _hover) { _hover = over; _hoverT = 0; _tip.Visible = false; }
+        else if (over is not null && !_tip.Visible && (_hoverT += delta) > 0.35) ShowTip(over);
+        if (_tip.Visible)
+        {
+            var vs = GetViewportRect().Size;
+            _tip.GlobalPosition = new Vector2(Mathf.Min(mp.X + 18, vs.X - _tip.Size.X - 8), Mathf.Min(mp.Y + 20, vs.Y - _tip.Size.Y - 8));
+        }
     }
 
     public override void _Input(InputEvent e)
@@ -606,7 +754,7 @@ public partial class InventoryUi : Control
     {
         switch (d.Kind)
         {
-            case "bag" when ItemRules.Consumables.ContainsKey(d.Def) || d.Def == "veh_repairkit": OnUse?.Invoke(d.Id); break;
+            case "bag" when ItemRules.Consumables.ContainsKey(d.Def) || d.Def is "veh_repairkit" or "veh_fuelcan": OnUse?.Invoke(d.Id); break;
             case "bag" when SlotOf(d.Def) is not null: OnWear?.Invoke(d.Id, true); break;
             case "worn": OnWear?.Invoke(d.Id, false); break;
             case "ground": OnPickUp?.Invoke(d.Cid, "", false); break;
@@ -658,7 +806,7 @@ public partial class InventoryUi : Control
             if (d.Kind is "bag" or "worn") OnPut?.Invoke(_containerId, d.Id);
             return;
         }
-        if (Over(_groundZone) || Over(_groundZone.GetParent<Control>()))
+        if (Over(_groundZone) || Over(_leftPanel))
         {
             if (d.Kind is "bag" or "worn") OnDrop?.Invoke(d.Id);
         }
@@ -676,7 +824,8 @@ public partial class InventoryUi : Control
         {
             CustomMinimumSize = new Vector2(w * Cell + (w - 1) * Gap, h * Cell + (h - 1) * Gap);
             var rarity = data?.GetProperty("rarity").GetString() ?? "Common";
-            AddThemeStyleboxOverride("panel", Ui.Box(new Color(0.12f, 0.125f, 0.115f, 0.97f), Ui.RarityColor(rarity) with { A = rarity == "Common" ? 0.25f : 0.75f }, 1, 4));
+            var tint = data is { } dd ? Condition(dd.GetProperty("durability").GetDouble()).Tint : new Color(0.12f, 0.125f, 0.115f, 0.97f);
+            AddThemeStyleboxOverride("panel", Ui.Box(tint, Ui.RarityColor(rarity) with { A = rarity == "Common" ? 0.25f : 0.75f }, 1, 4));
             var icon = new ItemIcon { Definition = item.Def, SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
             AddChild(icon);
             if (w >= 2)
@@ -700,7 +849,7 @@ public partial class InventoryUi : Control
                 var dur = x.GetProperty("durability").GetDouble();
                 if (dur < 100)
                 {
-                    var bar = new ColorRect { Color = dur > 50 ? Ui.Olive : dur > 20 ? Ui.Accent : Ui.Danger, MouseFilter = MouseFilterEnum.Ignore };
+                    var bar = new ColorRect { Color = Condition(dur).Color, MouseFilter = MouseFilterEnum.Ignore };
                     bar.SetAnchorsPreset(LayoutPreset.BottomLeft, true);
                     bar.OffsetTop = -2; bar.OffsetRight = (float)(dur / 100) * CustomMinimumSize.X;
                     icon.AddChild(bar);
@@ -793,10 +942,20 @@ public partial class InventoryUi : Control
             Style();
         }
 
+        /// <summary>The faint outline shown in an empty slot (what goes there), like the silhouettes in DayZ.</summary>
+        static string Placeholder(string slot) => slot switch
+        {
+            "Weapon" => ItemRules.Weapons.Keys.FirstOrDefault(k => k.StartsWith("rifle_")) ?? "",
+            _ => new[] { "cloth_cap", "cloth_flannel", "mil_vest_l3", "cloth_gloves", "mil_backpack", "cloth_cargo", "cloth_boots" }
+                .FirstOrDefault(d => ItemRules.Clothing.TryGetValue(d, out var c) && c.Slot == slot)
+                ?? ItemRules.Clothing.FirstOrDefault(kv => kv.Value.Slot == slot).Key ?? "",
+        };
+
         public void Set(Drag? item)
         {
             Item = item;
-            _icon.Definition = item?.Def ?? "";
+            _icon.Definition = item?.Def ?? Placeholder(Slot);
+            _icon.Modulate = item is null ? new Color(0.55f, 0.6f, 0.55f, 0.16f) : Colors.White;
             _name.Text = item?.Name ?? "vazio";
             _name.Modulate = item is null ? new Color(1, 1, 1, 0.35f) : Colors.White;
             Style();

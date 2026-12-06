@@ -232,6 +232,7 @@ public partial class ServerGame : Node3D
             SendVehiclesTo(peer);
             SendExplosivesTo(peer);
             SendStructuresTo(peer);
+            SendChargesTo(peer);
             SendPrivate(p);
             SendInventory(p);
             if (!p.Alive) _net.RpcId(peer, GameNet.MethodName.Died, "Você estava morto ao entrar.");
@@ -299,6 +300,14 @@ public partial class ServerGame : Node3D
         _zombies[z.Id] = z;
         AddChild(z);
         return pos;
+    }
+
+    /// <summary>Test hook: a common infected at a world position.</summary>
+    public void DebugZombieAt(Vector3 pos)
+    {
+        var z = Zombie.Create(_nextZombieId++, ZombieKind.Common, pos + Vector3.Up * 0.05f);
+        _zombies[z.Id] = z;
+        AddChild(z);
     }
 
     /// <summary>
@@ -382,6 +391,7 @@ public partial class ServerGame : Node3D
     }
 
     public void DebugWeather(string? mode) { _wxForced = mode; _nextClock = 0; }
+    public void DebugSetHour(float hour) { _staffClock = true; _hour = hour; _nextClock = 0; }
 
     /// <summary>Test hook: pays for and hands an item to the player (through the real trader purchase).</summary>
     public async Task<bool> DebugGive(int peer, string def)
@@ -400,12 +410,19 @@ public partial class ServerGame : Node3D
 
     /// <summary>Test hook: the effect kind of the last shot (20+ loud, 40+ suppressed) and its zombie hearing radius.</summary>
     public int DebugLastShotKind { get; private set; }
+    public string DebugLastShotHit = "";
     public void DebugFire(int peer, Vector3 dir)
     {
         if (!_players.TryGetValue(peer, out var p)) return;
         p.NextFire = 0;
         DebugLastShotKind = 0;
         OnFire(peer, p.Pos + Vector3.Up * 1.6f, dir);
+    }
+    public void DebugFireFrom(int peer, Vector3 origin, Vector3 dir)
+    {
+        if (!_players.TryGetValue(peer, out var p)) return;
+        p.NextFire = 0;
+        OnFire(peer, origin, dir);
     }
     public string DebugItemMeta(int peer, string def) => _players.TryGetValue(peer, out var p)
         ? string.Join(";", p.Items.Where(i => i.DefinitionId == def).Select(i => i.Metadata ?? "-")) : "";
@@ -588,7 +605,7 @@ public partial class ServerGame : Node3D
             }
             if (hit.Count == 0) { if (i == 0) endPoint = origin + d * w.Range; continue; }
             var at = (Vector3)hit["position"];
-            if (i == 0) endPoint = at;
+            if (i == 0) { endPoint = at; DebugLastShotHit = $"{hit["collider"].As<Node>()?.Name} at {origin.DistanceTo(at):0.0} m"; }
             var collider = hit["collider"].As<Node>();
             if (collider is Zombie z)
             {
@@ -797,6 +814,8 @@ public partial class ServerGame : Node3D
         if (needed <= 0) return;
         var ammo = p.Items.Where(i => i.DefinitionId == w.Ammo).ToList();
         if (ammo.Count == 0) { Notice(p, "Sem munição compatível no inventário."); return; }
+        // The weapon is out of action from the moment the reload starts (not only once the backend has answered).
+        p.ReloadUntil = _now + w.ReloadSeconds;
         p.Busy = true;
         var loaded = 0;
         try
@@ -812,7 +831,7 @@ public partial class ServerGame : Node3D
         catch (BackendException e) { Notice(p, e.Message); }
         finally { p.Busy = false; }
         if (!_players.ContainsKey(peer)) return;
-        p.ReloadUntil = _now + w.ReloadSeconds;
+        if (loaded == 0) { p.ReloadUntil = 0; return; }
         p.PendingMag = current + loaded;
         _net.Rpc(GameNet.MethodName.Effect, 7, p.Pos + Vector3.Up * 1.4f, Vector3.Zero);
         await RefreshInventory(p);
@@ -835,7 +854,9 @@ public partial class ServerGame : Node3D
         if (item is null) return;
         if (ItemRules.Attachments.ContainsKey(item.DefinitionId)) { await Accessory(peer, itemIdText, attach: true); return; }
         if (item.DefinitionId == "veh_repairkit") { await RepairVehicle(p, item); return; }
-        if (item.DefinitionId == "base_chest") { await PlaceChest(p, item); return; }
+        if (item.DefinitionId == "veh_fuelcan") { await RefuelVehicle(p, item); return; }
+        if (StorageKinds.IsStorage(item.DefinitionId)) { await PlaceChest(p, item); return; }
+        if (item.DefinitionId == "exp_c4") { await PlantC4(p, item); return; }
         if (ItemRules.Weapons.ContainsKey(item.DefinitionId)) { OnEquip(peer, itemIdText); return; }
         if (ItemRules.Clothing.TryGetValue(item.DefinitionId, out var cloth)) { ToggleWear(p, item, cloth); return; }
         if (!ItemRules.Consumables.TryGetValue(item.DefinitionId, out var fx)) { Notice(p, "Este item não pode ser usado assim."); return; }
@@ -987,8 +1008,9 @@ public partial class ServerGame : Node3D
     bool CanReach(ServerPlayer p, Guid containerId, out string title)
     {
         title = "";
-        if (_loot.TryGetValue(containerId, out var l) && l.Pos.DistanceTo(p.Pos) < 3.2f) { title = "Esconderijo"; return true; }
-        if (_corpses.TryGetValue(containerId, out var c) && c.Pos.DistanceTo(p.Pos) < 3.2f) { title = $"Corpo de {c.Name}"; return true; }
+        // In reach and in sight: nothing is taken through a wall or a closed door.
+        if (_loot.TryGetValue(containerId, out var l) && l.Pos.DistanceTo(p.Pos) < 3.2f && FloorSnap.Clear(this, p.Pos + Vector3.Up * 1.4f, l.Pos + Vector3.Up * 0.12f)) { title = "Esconderijo"; return true; }
+        if (_corpses.TryGetValue(containerId, out var c) && c.Pos.DistanceTo(p.Pos) < 3.2f && FloorSnap.Clear(this, p.Pos + Vector3.Up * 1.4f, c.Pos + Vector3.Up * 0.25f)) { title = $"Corpo de {c.Name}"; return true; }
         return CanReachChest(p, containerId, out title);
     }
 
@@ -1005,7 +1027,8 @@ public partial class ServerGame : Node3D
         try
         {
             var c = await _api.Container(cid);
-            _net.RpcId(p.Peer, GameNet.MethodName.ContainerContents, JsonSerializer.Serialize(new { id = cid, title, items = c.Items }, Json));
+            var chest = Chests.FirstOrDefault(x => x.Id == cid);
+            _net.RpcId(p.Peer, GameNet.MethodName.ContainerContents, JsonSerializer.Serialize(new { id = cid, title, items = c.Items, slots = chest?.Spec.Slots ?? 0, maxKg = chest?.Spec.MaxKg ?? 0, kind = chest?.Kind }, Json));
         }
         catch (BackendException e)
         {
@@ -1051,6 +1074,7 @@ public partial class ServerGame : Node3D
         if (!_players.TryGetValue(peer, out var p) || !p.Alive || p.Busy) return;
         if (!Guid.TryParse(containerText, out var cid) || !_loot.TryGetValue(cid, out var spot)) return;
         if (spot.Pos.DistanceTo(p.Pos) > 3.2f) { Notice(p, "Muito longe."); return; }
+        if (!FloorSnap.Clear(this, p.Pos + Vector3.Up * 1.4f, spot.Pos + Vector3.Up * 0.12f)) { Notice(p, "Não alcança: tem algo no caminho."); return; }
         p.Busy = true;
         try
         {
@@ -1145,8 +1169,8 @@ public partial class ServerGame : Node3D
         if (p.Equipped == id) p.Equipped = null;
         foreach (var slot in p.Worn.Where(w => w.Value == id).Select(w => w.Key).ToList()) p.Worn.Remove(slot);
         var forward = new Vector3(-Mathf.Sin(p.Yaw), 0, -Mathf.Cos(p.Yaw));
-        var pos = _world.Ground(p.Pos.X + forward.X * 0.7f, p.Pos.Z + forward.Z * 0.7f);
-        if (pos.Y < p.Pos.Y - 1.5f || pos.Y > p.Pos.Y + 1.5f) pos = p.Pos;   // inside buildings the terrain is not the floor
+        // On whatever is really under the spot in front of the player (the terrain is not the floor in buildings, on roads or slabs).
+        var pos = FloorSnap.Snap(this, new Vector3(p.Pos.X + forward.X * 0.7f, p.Pos.Y + 0.4f, p.Pos.Z + forward.Z * 0.7f), 0.6f, 3.5f);
         p.Busy = true;
         try
         {
@@ -1295,6 +1319,16 @@ public partial class ServerGame : Node3D
             .ToList();
         DebugTraderJson = JsonSerializer.Serialize(new { wallet = balance.Wallet, market = trader.Market, title = trader.Title, sell, buy }, Json);
         _net.RpcId(p.Peer, GameNet.MethodName.TraderData, DebugTraderJson);
+    }
+
+    /// <summary>Test hook: what each trader asks for the storage containers ("TITLE: id=price,…" per line).</summary>
+    public async Task<string> DebugStorageOffers()
+    {
+        var prices = await Prices();
+        var lines = _world.Traders.Select(t => t.Title + "|" + t.Market + ": " + string.Join(",", StorageKinds.All
+            .Where(k => prices.TryGetValue(k.Id, out var pr) && pr.BuyPrice > 0 && Carries(t, k.Id))
+            .Select(k => $"{k.Id}={PriceAt(t, prices[k.Id].BuyPrice)}")));
+        return string.Join('\n', lines);
     }
 
     /// <summary>Last trader screen sent (tests).</summary>
@@ -1559,7 +1593,7 @@ public partial class ServerGame : Node3D
                 SendPrivate(p);
             }
 
-        if (_now >= _nextSnapshot) { _nextSnapshot = _now + 0.05; BroadcastSnapshots(); BroadcastVehicles(); }
+        if (_now >= _nextSnapshot) { _nextSnapshot = _now + 0.05; BroadcastSnapshots(); BroadcastVehicles(); TickBaseDoors(); TickCharges(); SyncBaseBodies(); }
         if (_now >= _nextSurvival) { _nextSurvival = _now + 1; SurvivalTick(1, night); }
         if (_now >= _nextClock)
         {

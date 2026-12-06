@@ -388,8 +388,10 @@ public partial class Hud : Control
     }
 
     /// <summary>Accepts "[E] Vasculhar" style text; the bracketed key becomes a keycap.</summary>
+    public string LastPrompt { get; private set; } = "";
     public void SetPrompt(string text)
     {
+        LastPrompt = text ?? "";
         if (string.IsNullOrEmpty(text)) { _promptBox.Visible = false; return; }
         _promptBox.Visible = true;
         if (text.StartsWith('[') && text.IndexOf(']') is var close and > 0)

@@ -83,6 +83,8 @@ public class GameDb(DbContextOptions<GameDb> options) : DbContext(options)
             if ((SeedData.LegacyItemNames.TryGetValue(item.Id, out var old) && item.Name == old
                  || SeedData.PreviousItemNames.TryGetValue(item.Id, out var previous) && item.Name == previous) && names.TryGetValue(item.Id, out var pt))
                 item.Name = pt;
+        // The wooden chest moved from building materials to the storage category (sold by the storage merchant).
+        if (await ItemDefinitions.FindAsync(["base_chest"], ct) is { Category: ItemCategory.BuildingMaterial } chest) chest.Category = ItemCategory.Storage;
         await AddMissing(BaseTiers, SeedData.BaseTiers(), t => t.Level, ct);
         await AddMissing(VehicleTypes, SeedData.VehicleTypes(), v => v.Type, ct);
         await AddMissing(TraderPrices, SeedData.TraderPrices(), p => p.ItemDefinitionId, ct);

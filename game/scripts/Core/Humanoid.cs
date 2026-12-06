@@ -52,8 +52,8 @@ public partial class Humanoid : Node3D
 
     static readonly Dictionary<HumanoidStyle, string> RigFiles = new()
     {
-        [HumanoidStyle.Survivor] = "survivor", [HumanoidStyle.Infected] = "zombie_common", [HumanoidStyle.InfectedRunner] = "zombie_runner",
-        [HumanoidStyle.InfectedMilitary] = "zombie_military", [HumanoidStyle.InfectedBrute] = "zombie_brute",
+        [HumanoidStyle.Survivor] = "survivor", [HumanoidStyle.Infected] = "zombie_common", [HumanoidStyle.InfectedRunner] = "zombie_common",   // lean, pale and bloody (the old parasite model was not believable)
+        [HumanoidStyle.InfectedMilitary] = "zombie_military", [HumanoidStyle.InfectedBrute] = "zombie_common",   // a big, heavy man, not a monster
     };
 
     // clip name → (file, loops, nominal speed in m/s used to match the feet to the movement)
@@ -80,20 +80,74 @@ public partial class Humanoid : Node3D
         return h;
     }
 
+    // Realistic Rocketbox bodies for the infected (decayed in the shader); the police one is the military/riot zombie.
+    // Everyday Brazilians — jeans, T-shirts, work clothes — plus a few uniforms.
+    static readonly string[] ZombieBodies = ["Male_Adult_04", "Male_Adult_08", "Male_Adult_12", "Male_Adult_01", "Female_Adult_01", "Female_Adult_03", "Female_Adult_07", "Female_Adult_12", "Construction_Male_02", "Construction_Male_02", "Medical_Male_02"];
+    static readonly string[] BruteBodies = ["Construction_Male_02", "Male_Adult_08", "Male_Adult_12"];
+
+    /// <summary>Test hook: force the infected body (Rocketbox avatar name) of the next zombies created.</summary>
+    public static string? DebugZombieBody;
+
     bool BuildRig(HumanoidStyle style, string? model)
     {
         var file = RigFiles[style];
-        if (style == HumanoidStyle.Survivor && Survivors.IsValid(model) && ResourceLoader.Exists($"{Dir}characters/{model}.fbx")) file = model!;
-        var path = $"{Dir}characters/{file}.fbx";
+        var female = false;
+        string? rocket = null;
+        if (style == HumanoidStyle.Survivor && Survivors.IsValid(model))
+        {
+            var e = Survivors.All.First(s => s.Id == model);
+            female = e.Female;
+            if (e.Rocketbox is { } rb && RocketboxRig.Exists(rb)) rocket = rb;
+            else if (ResourceLoader.Exists($"{Dir}characters/{model}.fbx")) file = model!;
+        }
+        else if (style == HumanoidStyle.Survivor && RocketboxRig.Exists("Male_Adult_01")) rocket = "Male_Adult_01";
+        else if (style != HumanoidStyle.Survivor)
+        {
+            string[] pool = style switch
+            {
+                HumanoidStyle.InfectedMilitary => ["Police_Male_02"],
+                HumanoidStyle.InfectedBrute => BruteBodies,
+                _ => ZombieBodies,
+            };
+            var pick = DebugZombieBody ?? pool[(int)(GD.Randi() % (uint)pool.Length)];
+            if (RocketboxRig.Exists(pick)) rocket = pick;
+        }
+        var path = rocket is not null ? RocketboxRig.PathOf(rocket) : $"{Dir}characters/{file}.fbx";
+        if (rocket is not null) file = "rb:" + rocket;
         if (!ResourceLoader.Exists(path)) return false;
         _rig = GD.Load<PackedScene>(path).Instantiate<Node3D>();
-        _rig.RotationDegrees = new Vector3(0, 180, 0);    // Mixamo characters face +Z
+        _rig.RotationDegrees = new Vector3(0, 180, 0);    // Mixamo and Rocketbox characters face +Z
         AddChild(_rig);
+        var zombieLook = style != HumanoidStyle.Survivor;
         foreach (var mi in _rig.FindChildren("*", "MeshInstance3D", true, false))
-            if (mi is MeshInstance3D m) { m.VisibilityRangeEnd = 260; m.VisibilityRangeEndMargin = 20; }
+            if (mi is MeshInstance3D m)
+            {
+                m.VisibilityRangeEnd = 260; m.VisibilityRangeEndMargin = 20;
+                if (rocket is null) SkinLook.Apply(m, style);
+            }
+        if (rocket is not null)
+        {
+            var decay = !zombieLook ? 0 : style == HumanoidStyle.InfectedRunner ? 1f : 0.85f;
+            var blood = !zombieLook ? 0 : style == HumanoidStyle.InfectedRunner ? 0.9f : 0.75f;
+            RocketboxRig.Dress(_rig, rocket, decay, blood);
+            female = rocket.StartsWith("Female");
+        }
+        if (style == HumanoidStyle.InfectedBrute) _rig.Scale = new Vector3(1.2f, 1.16f, 1.22f);
+        else if (style == HumanoidStyle.InfectedRunner) _rig.Scale = new Vector3(0.94f, 1.01f, 0.94f);
         _anim = _rig.FindChildren("*", "AnimationPlayer", true, false) is { Count: > 0 } aps ? (AnimationPlayer)aps[0] : null;
         var skeleton = _rig.FindChildren("*", "Skeleton3D", true, false) is { Count: > 0 } sk ? (Skeleton3D)sk[0] : null;
         _skeleton = skeleton;
+        if (skeleton is not null && rocket is not null)
+        {
+            RocketboxRig.Prepare(_rig, skeleton);
+            if (OS.GetEnvironment("ASH_RBDEBUG") == "1")
+            {
+                var chain = "";
+                for (Node? n = skeleton; n is not null && n != this; n = n.GetParent()) if (n is Node3D n3) chain += $" {n3.Name}:{n3.Transform.Origin:0.00}/{n3.Scale:0.00}/{n3.RotationDegrees:0}";
+                GD.Print($"[autotest] rb {rocket} chain{chain} hipsRest={skeleton.GetBoneGlobalRest(skeleton.FindBone("Hips")).Origin:0.00} headRest={skeleton.GetBoneGlobalRest(skeleton.FindBone("Head")).Origin:0.00}");
+            }
+        }
+        if (skeleton is not null && style == HumanoidStyle.Survivor) NormaliseHeight(skeleton, female);
         if (_anim is null || skeleton is null) return true;   // static model is still better than the placeholder
         _zombie = style != HumanoidStyle.Survivor;
         if (!Libraries.TryGetValue(file, out var lib)) Libraries[file] = lib = Retarget(skeleton, _zombie ? ZombieClips : PlayerClips);
@@ -160,12 +214,29 @@ public partial class Humanoid : Node3D
                     }
                 }
                 else if (type == Animation.TrackType.Scale3D) a.RemoveTrack(t);
+                else if (type == Animation.TrackType.Rotation3D && SourceRests.TryGetValue(file, out var rests)
+                         && rests.TryGetValue(Regex.Replace(bone, "^" + Regex.Escape(prefix), ""), out var srcRest))
+                {
+                    // The clip was made on another body (a broad-shouldered brute): copying its rotations as they are
+                    // hunches the shoulders and bows the legs. Keep only the motion relative to its rest pose and
+                    // apply that on this character's own rest pose.
+                    var dstRest = skeleton.GetBoneRest(skeleton.FindBone(bone)).Basis.GetRotationQuaternion();
+                    var inv = srcRest.Inverse();
+                    for (var k = 0; k < a.TrackGetKeyCount(t); k++)
+                    {
+                        var q = (Quaternion)a.TrackGetKeyValue(t, k);
+                        a.TrackSetKeyValue(t, k, (dstRest * (inv * q)).Normalized());
+                    }
+                }
             }
             a.LoopMode = loop ? Animation.LoopModeEnum.Linear : Animation.LoopModeEnum.None;
             lib.AddAnimation(name, a);
         }
         return lib;
     }
+
+    /// <summary>Rest rotations of the skeleton each clip was exported on (bone name without its prefix).</summary>
+    static readonly Dictionary<string, Dictionary<string, Quaternion>> SourceRests = new();
 
     static Animation? Source(string file)
     {
@@ -175,6 +246,13 @@ public partial class Humanoid : Node3D
         if (ResourceLoader.Exists(path))
         {
             var root = GD.Load<PackedScene>(path).Instantiate();
+            if (root.FindChildren("*", "Skeleton3D", true, false) is { Count: > 0 } sks && sks[0] is Skeleton3D sk)
+            {
+                var rests = new Dictionary<string, Quaternion>();
+                for (var b = 0; b < sk.GetBoneCount(); b++)
+                    rests[Regex.Replace(sk.GetBoneName(b), @"^mixamorig\d*_", "")] = sk.GetBoneRest(b).Basis.GetRotationQuaternion();
+                SourceRests[file] = rests;
+            }
             if (root.FindChildren("*", "AnimationPlayer", true, false) is { Count: > 0 } aps && aps[0] is AnimationPlayer ap)
                 foreach (var n in ap.GetAnimationList())
                     if (ap.GetAnimation(n) is { } a && a.Length > 0.1f) { found = a; break; }
@@ -666,6 +744,28 @@ public partial class Humanoid : Node3D
 
     HandTargets? _arms;
     bool _firstPerson;
+
+    /// <summary>
+    /// Character files come at different scales (one survivor imported about 40 % too tall): scale the rig so the head
+    /// bone sits at a normal adult height — 1.60 m for men, 1.50 m for women (eyes about 9 cm above it).
+    /// </summary>
+    void NormaliseHeight(Skeleton3D skeleton, bool female)
+    {
+        var head = -1;
+        for (var i = 0; i < skeleton.GetBoneCount(); i++)
+            if (skeleton.GetBoneName(i).ToString().EndsWith("Head")) { head = i; break; }
+        if (head < 0) return;
+        var t = skeleton.Transform;
+        for (var n = skeleton.GetParent(); n is not null && n != _rig; n = n.GetParent())
+            if (n is Node3D n3) t = n3.Transform * t;
+        var y = (t * skeleton.GetBoneGlobalRest(head).Origin).Y;
+        var target = female ? 1.50f : 1.60f;
+        if (y > 0.5f && Mathf.Abs(y / target - 1) > 0.06f) _rig!.Scale = Vector3.One * (target / y);
+        HeadRestHeight = y * _rig!.Scale.Y;
+    }
+
+    /// <summary>Head bone height at rest after <see cref="NormaliseHeight"/> (tests).</summary>
+    public float HeadRestHeight { get; private set; }
 
     /// <summary>Eye height of this model above its feet (metres), from the head bone.</summary>
     public float EyeHeight()

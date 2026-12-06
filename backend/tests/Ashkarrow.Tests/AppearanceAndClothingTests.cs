@@ -33,7 +33,7 @@ public class AppearanceAndClothingTests
         Assert.Equal(Appearance.DefaultModel, c.Model);
         var me = host.As(auth.Token);
 
-        Assert.Equal(8, (await Get<string[]>(me, "/me/appearance/models")).Length);
+        Assert.Equal(9, (await Get<string[]>(me, "/me/appearance/models")).Length);
         await Put<object>(me, "/me/appearance", new { model = "f_sophie" });
         Assert.Equal("f_sophie", (await Get<CharacterDto>(me, "/me/character")).Model);
 

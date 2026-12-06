@@ -238,56 +238,104 @@ public static class Explosion
         return root;
     }
 
-    static ShaderMaterial? _muzzleSmokeMat;
-    /// <summary>The little grey puff a gun breathes out of the muzzle (bigger for rifles and shotguns).</summary>
+    static ShaderMaterial? _muzzleSmokeMat, _impactDustMat;
+    /// <summary>
+    /// The smoke a gun breathes out with each shot: a quick puff thrown forward out of the muzzle, then a thin wisp
+    /// that hangs in the air and drifts up (bigger for rifles and shotguns).
+    /// </summary>
     public static void MuzzleSmoke(Node parent, Vector3 at, Vector3 dir, float size)
     {
-        var p = Burst(Mathf.Max(2, (int)(4 * size)), 0.8f + 0.6f * size, 0.2f * size, _muzzleSmokeMat ??= SmokeMat(0.8f, 0.3f),
-            Ramp((0, new Color(0.75f, 0.74f, 0.72f, 0.0f)), (0.08f, new Color(0.78f, 0.77f, 0.75f, 0.22f)), (1, new Color(0.8f, 0.8f, 0.8f, 0))),
-            0.3f, 1.4f * size, new Vector3(0.1f, 0.3f, 0), 15, 3f);
-        p.Direction = dir;
-        p.Explosiveness = 0.85f;
-        p.EmissionSphereRadius = 0.03f;
-        parent.AddChild(p);
-        p.GlobalPosition = at;
-        parent.GetTree().CreateTimer(3.5 + size).Timeout += () => { if (GodotObject.IsInstanceValid(p)) p.QueueFree(); };
+        _muzzleSmokeMat ??= SmokeMat(0.7f, 0.25f);
+        var puff = Burst(Mathf.Max(4, (int)(8 * size)), 1.1f + 0.7f * size, 0.3f * size, _muzzleSmokeMat,
+            Ramp((0, new Color(0.72f, 0.71f, 0.69f, 0.0f)), (0.06f, new Color(0.74f, 0.73f, 0.71f, 0.42f)), (0.5f, new Color(0.78f, 0.78f, 0.77f, 0.2f)), (1, new Color(0.82f, 0.82f, 0.82f, 0))),
+            0.6f, 3.2f * size, new Vector3(0.05f, 0.35f, 0), 12, 4.5f);
+        puff.Direction = dir;
+        puff.Explosiveness = 0.9f;
+        puff.EmissionSphereRadius = 0.025f;
+        parent.AddChild(puff);
+        puff.GlobalPosition = at;
+        var wisp = Burst(Mathf.Max(3, (int)(5 * size)), 2.4f + size, 0.2f * size, _muzzleSmokeMat,
+            Ramp((0, new Color(0.7f, 0.7f, 0.69f, 0.0f)), (0.15f, new Color(0.75f, 0.75f, 0.74f, 0.22f)), (1, new Color(0.8f, 0.8f, 0.8f, 0))),
+            0.05f, 0.3f, new Vector3(0.08f, 0.22f, 0.03f), 40, 1.5f);
+        wisp.Explosiveness = 0.3f;
+        wisp.EmissionSphereRadius = 0.02f;
+        parent.AddChild(wisp);
+        wisp.GlobalPosition = at;
+        parent.GetTree().CreateTimer(4.5 + size).Timeout += () =>
+        {
+            if (GodotObject.IsInstanceValid(puff)) puff.QueueFree();
+            if (GodotObject.IsInstanceValid(wisp)) wisp.QueueFree();
+        };
+    }
+
+    static StandardMaterial3D? _chipMat;
+    /// <summary>
+    /// Where a bullet strikes: a few chips kicked out off the surface and a small, short-lived dust spit — no smoke
+    /// cloud (the smoke comes from the gun).
+    /// </summary>
+    public static void Impact(Node parent, Vector3 at, Vector3 normal)
+    {
+        if (normal.LengthSquared() < 0.01f) normal = Vector3.Up;
+        normal = normal.Normalized();
+        var dust = Burst(3, 0.45f, 0.16f, _impactDustMat ??= SmokeMat(0.8f, 0.2f),
+            Ramp((0, new Color(0.5f, 0.47f, 0.42f, 0.0f)), (0.1f, new Color(0.52f, 0.49f, 0.44f, 0.35f)), (1, new Color(0.55f, 0.52f, 0.48f, 0))),
+            0.8f, 2.2f, new Vector3(0, -1.5f, 0), 25, 5f);
+        dust.Direction = normal;
+        dust.EmissionSphereRadius = 0.02f;
+        parent.AddChild(dust);
+        dust.GlobalPosition = at + normal * 0.03f;
+        var chips = new CpuParticles3D
+        {
+            Emitting = true, OneShot = true, Amount = 6, Lifetime = 0.55f, Explosiveness = 1, Spread = 35, Direction = normal,
+            InitialVelocityMin = 2.5f, InitialVelocityMax = 5.5f, Gravity = new Vector3(0, -9.8f, 0), ScaleAmountMin = 0.5f, ScaleAmountMax = 1.1f, LocalCoords = false,
+            Mesh = new BoxMesh { Size = new Vector3(0.012f, 0.008f, 0.01f), Material = _chipMat ??= new StandardMaterial3D { AlbedoColor = new Color(0.36f, 0.34f, 0.31f), Roughness = 1 } },
+            AngularVelocityMin = -600, AngularVelocityMax = 600,
+        };
+        parent.AddChild(chips);
+        chips.GlobalPosition = at + normal * 0.02f;
+        parent.GetTree().CreateTimer(1.2).Timeout += () =>
+        {
+            if (GodotObject.IsInstanceValid(dust)) dust.QueueFree();
+            if (GodotObject.IsInstanceValid(chips)) chips.QueueFree();
+        };
     }
 
     static StandardMaterial3D? _tracerMat;
     /// <summary>
     /// A tracer: a glowing streak a few metres long flying from the muzzle to where the bullet stops at a visible
-    /// speed (bullets are faster, but a true-speed streak would be a single frame).
+    /// speed (bullets are faster, but a true-speed streak would be a single frame). Over-bright so it blooms and reads
+    /// in daylight too.
     /// </summary>
     public static void Tracer(Node parent, Vector3 from, Vector3 to, bool dim)
     {
         var len = from.DistanceTo(to);
         if (len < 1.5f) return;
         var dir = (to - from) / len;
-        var seg = Mathf.Min(len * 0.5f, 5.5f);
+        var seg = Mathf.Min(len * 0.45f, 7f);
         _tracerMat ??= new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, BlendMode = BaseMaterial3D.BlendModeEnum.Add, Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            AlbedoColor = new Color(1f, 0.78f, 0.42f), VertexColorUseAsAlbedo = true, CullMode = BaseMaterial3D.CullModeEnum.Disabled, NoDepthTest = false,
+            AlbedoColor = new Color(3.2f, 2.0f, 0.9f), VertexColorUseAsAlbedo = true, CullMode = BaseMaterial3D.CullModeEnum.Disabled, NoDepthTest = false,
         };
-        // Two crossed ribbons, bright head fading to the tail.
+        // Two crossed ribbons, bright head fading to the tail; a thin hot core inside a wider glow.
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
-        const float w = 0.022f;
-        foreach (var side in new[] { Vector3.Right, Vector3.Up })
-        {
-            var a0 = -side * w; var a1 = side * w;
-            var head = new Color(1, 1, 1, dim ? 0.45f : 1f); var tail = new Color(1, 0.6f, 0.3f, 0);
-            st.SetColor(tail); st.AddVertex(a0); st.SetColor(tail); st.AddVertex(a1); st.SetColor(head); st.AddVertex(a1 + Vector3.Forward * seg);
-            st.SetColor(tail); st.AddVertex(a0); st.SetColor(head); st.AddVertex(a1 + Vector3.Forward * seg); st.SetColor(head); st.AddVertex(a0 + Vector3.Forward * seg);
-        }
+        foreach (var (w, a) in new[] { (0.035f, 0.45f), (0.012f, 1f) })
+            foreach (var side in new[] { Vector3.Right, Vector3.Up })
+            {
+                var a0 = -side * w; var a1 = side * w;
+                var head = new Color(1, 1, 1, (dim ? 0.4f : 1f) * a); var tail = new Color(1, 0.55f, 0.25f, 0);
+                st.SetColor(tail); st.AddVertex(a0); st.SetColor(tail); st.AddVertex(a1); st.SetColor(head); st.AddVertex(a1 + Vector3.Forward * seg);
+                st.SetColor(tail); st.AddVertex(a0); st.SetColor(head); st.AddVertex(a1 + Vector3.Forward * seg); st.SetColor(head); st.AddVertex(a0 + Vector3.Forward * seg);
+            }
         var mi = new MeshInstance3D { Mesh = st.Commit(), MaterialOverride = _tracerMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off };
         parent.AddChild(mi);
         var up = Mathf.Abs(dir.Y) > 0.99f ? Vector3.Right : Vector3.Up;
         mi.LookAtFromPosition(from, from + dir, up);
-        const float speed = 420f;
+        const float speed = 300f;
         var travel = Mathf.Max(len - seg * 0.5f, 0.1f);
         var tw = mi.CreateTween();
-        tw.TweenMethod(Callable.From<float>(t => mi.GlobalPosition = from + dir * t), 0f, travel, travel / speed);
+        tw.TweenMethod(Callable.From<float>(t => mi.GlobalPosition = from + dir * t), 0f, travel, Mathf.Max(travel / speed, 0.1f));
         tw.TweenCallback(Callable.From(mi.QueueFree));
     }
 

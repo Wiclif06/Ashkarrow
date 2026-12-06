@@ -342,44 +342,112 @@ public partial class DeathScreen : Control
 {
     public Action? OnRespawn;
     Label _cause = null!;
+    Label _time = null!;
+    Button _button = null!;
+    ColorRect _fade = null!;
+    Control _card = null!;
+    double _shownAt;
+    double _aliveSince = Time.GetTicksMsec() / 1000.0;
+
+    const string VignetteShader = """
+        shader_type canvas_item;
+        uniform float t = 1.0;
+        void fragment() {
+            vec2 d = UV - vec2(0.5);
+            float r = length(d * vec2(1.0, 0.8));
+            float v = smoothstep(0.15, 0.85, r);
+            // Desaturated dark-red veil, heavier at the edges.
+            COLOR = vec4(mix(vec3(0.05, 0.0, 0.0), vec3(0.16, 0.0, 0.0), v), (0.55 + 0.4 * v) * t);
+        }
+        """;
 
     public override void _Ready()
     {
         SetAnchorsPreset(LayoutPreset.FullRect, true);
         Visible = false;
-        var dim = new ColorRect { Color = new Color(0.02f, 0, 0, 0.78f) };
-        dim.SetAnchorsPreset(LayoutPreset.FullRect, true);
-        AddChild(dim);
-        var v = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
-        v.SetAnchorsPreset(LayoutPreset.Center, true);
-        v.OffsetLeft = -300; v.OffsetRight = 300; v.OffsetTop = -120; v.OffsetBottom = 120;
-        v.AddThemeConstantOverride("separation", 14);
-        AddChild(v);
-        v.AddChild(Ui.Label("VOCÊ MORREU", 44, Ui.Danger, HorizontalAlignment.Center));
-        _cause = Ui.Label("", 16, Ui.Text, HorizontalAlignment.Center);
-        v.AddChild(_cause);
-        v.AddChild(Ui.Label("Seu equipamento ficou no corpo. Outros jogadores podem saqueá-lo.", 13, Ui.Muted, HorizontalAlignment.Center));
-        _button = Ui.Button("RENASCER", () => OnRespawn?.Invoke(), 220);
+        _fade = new ColorRect { Material = new ShaderMaterial { Shader = new Shader { Code = VignetteShader } }, MouseFilter = MouseFilterEnum.Stop };
+        _fade.SetAnchorsPreset(LayoutPreset.FullRect, true);
+        AddChild(_fade);
+
+        _card = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        _card.SetAnchorsPreset(LayoutPreset.Center, true);
+        _card.OffsetLeft = -360; _card.OffsetRight = 360; _card.OffsetTop = -170; _card.OffsetBottom = 170;
+        _card.AddThemeConstantOverride("separation", 10);
+        AddChild(_card);
+
+        var title = Ui.Label("VOCÊ MORREU", 64, new Color(0.82f, 0.13f, 0.1f), HorizontalAlignment.Center);
+        title.AddThemeConstantOverride("shadow_offset_x", 0);
+        title.AddThemeConstantOverride("shadow_offset_y", 3);
+        title.AddThemeConstantOverride("shadow_outline_size", 14);
+        title.AddThemeColorOverride("font_shadow_color", new Color(0, 0, 0, 0.85f));
+        _card.AddChild(title);
+
+        // Thin red rule that fades at both ends.
+        var rule = new TextureRect
+        {
+            Texture = new GradientTexture2D
+            {
+                Width = 520, Height = 2,
+                Gradient = new Gradient { Offsets = [0f, 0.5f, 1f], Colors = [new Color(0.8f, 0.15f, 0.1f, 0), new Color(0.8f, 0.15f, 0.1f, 0.9f), new Color(0.8f, 0.15f, 0.1f, 0)] },
+            },
+            StretchMode = TextureRect.StretchModeEnum.Scale, CustomMinimumSize = new Vector2(520, 2), SizeFlagsHorizontal = SizeFlags.ShrinkCenter,
+        };
+        _card.AddChild(rule);
+
+        _cause = Ui.Label("", 20, Ui.Text, HorizontalAlignment.Center);
+        _card.AddChild(_cause);
+        _time = Ui.Label("", 14, Ui.Muted, HorizontalAlignment.Center);
+        _card.AddChild(_time);
+        _card.AddChild(new Control { CustomMinimumSize = new Vector2(0, 8) });
+        _card.AddChild(Ui.Label("Seu equipamento ficou no corpo. Outros jogadores podem saqueá-lo.", 13, new Color(0.7f, 0.66f, 0.62f), HorizontalAlignment.Center));
+        _card.AddChild(new Control { CustomMinimumSize = new Vector2(0, 14) });
+
+        _button = Ui.Button("RENASCER", () => OnRespawn?.Invoke(), 260);
+        _button.CustomMinimumSize = new Vector2(260, 46);
         _button.SizeFlagsHorizontal = SizeFlags.ShrinkCenter;
-        v.AddChild(_button);
+        _button.AddThemeFontSizeOverride("font_size", 17);
+        var normal = Ui.Box(new Color(0.12f, 0.02f, 0.02f, 0.85f), new Color(0.75f, 0.16f, 0.12f, 0.9f), 1, 10);
+        var hover = Ui.Box(new Color(0.42f, 0.06f, 0.05f, 0.95f), new Color(0.95f, 0.3f, 0.22f), 1, 10);
+        var off = Ui.Box(new Color(0.08f, 0.04f, 0.04f, 0.6f), new Color(0.35f, 0.12f, 0.1f, 0.6f), 1, 10);
+        _button.AddThemeStyleboxOverride("normal", normal);
+        _button.AddThemeStyleboxOverride("hover", hover);
+        _button.AddThemeStyleboxOverride("pressed", hover);
+        _button.AddThemeStyleboxOverride("disabled", off);
+        _button.AddThemeStyleboxOverride("focus", new StyleBoxEmpty());
+        _card.AddChild(_button);
     }
 
-    Button _button = null!;
+    /// <summary>Call when the player (re)spawns, for the "survived for" line.</summary>
+    public void MarkAlive() => _aliveSince = Time.GetTicksMsec() / 1000.0;
 
     public void Show(string cause)
     {
         _cause.Text = cause;
+        var lived = Time.GetTicksMsec() / 1000.0 - _aliveSince;
+        var h = (int)(lived / 3600); var m = (int)(lived / 60) % 60;
+        _time.Text = h > 0 ? $"Sobreviveu {h} h {m} min" : $"Sobreviveu {Math.Max(m, 0)} min";
         Visible = true;
         Input.MouseMode = Input.MouseModeEnum.Visible;
+        _shownAt = Time.GetTicksMsec() / 1000.0;
+        Modulate = new Color(1, 1, 1, 0);
+        CreateTween().TweenProperty(this, "modulate:a", 1f, 1.2f).SetTrans(Tween.TransitionType.Sine);
         // The cursor reappears at the screen centre, on top of the button: block accidental clicks for a moment.
         _button.Disabled = true;
-        GetTree().CreateTimer(3.0).Timeout += () => _button.Disabled = false;
+    }
+
+    public override void _Process(double delta)
+    {
+        if (!Visible || !_button.Disabled) return;
+        var left = 3.0 - (Time.GetTicksMsec() / 1000.0 - _shownAt);
+        if (left <= 0) { _button.Disabled = false; _button.Text = "RENASCER"; }
+        else _button.Text = $"RENASCER ({Math.Ceiling(left):0})";
     }
 
     public void Close()
     {
         Visible = false;
         Input.MouseMode = Input.MouseModeEnum.Captured;
+        MarkAlive();
     }
 }
 
