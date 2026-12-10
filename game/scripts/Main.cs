@@ -63,7 +63,7 @@ public partial class Main : Node
         AddChild(_menuLayer);
         var overlay = new CanvasLayer { Layer = 30 };
         AddChild(overlay);
-        overlay.AddChild(new FpsCounter());
+        // (No FPS readout on screen: removed at the player's request.)
         if (_args.Contains("--autotest")) { _ = AutoTestSafe(); return; }
         if (_args.Contains("--autojoin")) { _ = AutoJoin(); return; }
         ShowMenu();
@@ -100,7 +100,7 @@ public partial class Main : Node
         Key("move_forward", Godot.Key.W); Key("move_back", Godot.Key.S); Key("move_left", Godot.Key.A); Key("move_right", Godot.Key.D);
         Key("jump", Godot.Key.Space); Key("sprint", Godot.Key.Shift); Key("crouch", Godot.Key.Ctrl); Key("crouch", Godot.Key.C); Key("interact", Godot.Key.E);
         Key("inventory", Godot.Key.Tab); Key("reload", Godot.Key.R); Key("toggle_view", Godot.Key.V); Key("chat", Godot.Key.Enter);
-        Key("weapon_1", Godot.Key.Key1); Key("weapon_2", Godot.Key.Key2); Key("weapon_3", Godot.Key.Key3); Key("holster", Godot.Key.X); Key("map", Godot.Key.M); Key("vehicle", Godot.Key.F); Key("light", Godot.Key.L);
+        Key("weapon_1", Godot.Key.Key1); Key("weapon_2", Godot.Key.Key2); Key("weapon_3", Godot.Key.Key3); Key("holster", Godot.Key.X); Key("map", Godot.Key.M); Key("vehicle", Godot.Key.F); Key("light", Godot.Key.L); Key("nvg", Godot.Key.N);
         Key("ignition", Godot.Key.G); Key("gear_up", Godot.Key.E); Key("gear_down", Godot.Key.Q);
         Mouse("fire", MouseButton.Left); Mouse("aim", MouseButton.Right);
     }
@@ -428,6 +428,33 @@ public partial class Main : Node
             }
             else
             {
+                // Where the scene's nodes are: descendants under each node two levels down (the biggest first).
+                var counts = new System.Collections.Generic.Dictionary<string, int>();
+                int CountAll(Node n) { var c = 1; foreach (var ch in n.GetChildren()) c += CountAll(ch); return c; }
+                foreach (var top in GetTree().Root.GetChildren())
+                    foreach (var ch in top.GetChildren())
+                        foreach (var g in ch.GetChildren())
+                        {
+                            var key = $"{ch.Name}/{System.Text.RegularExpressions.Regex.Replace(g.Name.ToString(), @"[0-9@]+", "#")}:{g.GetClass()}";
+                            counts[key] = (counts.TryGetValue(key, out var had) ? had : 0) + CountAll(g);
+                        }
+                Log("perf nodes: " + string.Join(", ", counts.OrderByDescending(k => k.Value).Take(14).Select(k => $"{k.Key}={k.Value}")));
+                foreach (var worldName in new[] { "ServerWorld", "WorldVisual" })
+                {
+                    var byClass = new System.Collections.Generic.Dictionary<string, int>();
+                    int visMeshes = 0;
+                    void Walk(Node n)
+                    {
+                        var k = n.GetClass();
+                        byClass[k] = (byClass.TryGetValue(k, out var c) ? c : 0) + 1;
+                        if (n is GeometryInstance3D gi && gi.IsVisibleInTree()) visMeshes++;
+                        foreach (var ch in n.GetChildren()) Walk(ch);
+                    }
+                    var w = GetTree().Root.FindChild(worldName, true, false);
+                    if (w is null) continue;
+                    Walk(w);
+                    Log($"perf {worldName} visibleGeometry={visMeshes} classes: " + string.Join(", ", byClass.OrderByDescending(k => k.Value).Take(10).Select(k => $"{k.Key}={k.Value}")));
+                }
                 // Walk the busiest places and sample frame rate and memory: memory must not keep climbing.
                 var spots = new[] { new Vector3(fq.X, 0, fq.Z), new Vector3(950, 0, 1100), new Vector3(-300, 0, 900), new Vector3(-350, 0, -540), new Vector3(1850, 0, -640) };
                 for (var round = 0; round < 3; round++)
@@ -435,7 +462,7 @@ public partial class Main : Node
                     {
                         cq.DebugTeleport(s, round * 1.3f);
                         await Wait(5.0);
-                        Log($"perf r{round} {s}: fps={Engine.GetFramesPerSecond()} frame={Performance.GetMonitor(Performance.Monitor.TimeProcess) * 1000:0.0}ms {cq.DebugSummary()} {Mem()}");
+                        Log($"perf r{round} {s}: fps={Engine.GetFramesPerSecond()} frame={Performance.GetMonitor(Performance.Monitor.TimeProcess) * 1000:0.0}ms {cq.DebugSummary()} {Mem()} streamed={(GetTree().Root.FindChild("RangeStreamer", true, false) is Ashkarrow.World.RangeStreamer rs ? $"{rs.Shown}/{rs.Total}" : "-")}");
                     }
             }
             Log("DONE");
@@ -2298,6 +2325,53 @@ public partial class Main : Node
             Log("DONE");
             return;
         }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "sons")
+        {
+            // Recorded sounds installed, footstep surface on grass / road / shop floor, day and night ambience.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            var atmo = cq.DebugAtmo;
+            var fails = 0;
+            foreach (var n in new[] { "step_dirt", "step_stone", "step_concrete", "door_open", "door_close", "impact_meat", "impact_stone", "impact_wood",
+                         "impact_metal", "reload_pistol", "reload_rifle", "reload_smg", "reload_shotgun", "reload_bolt", "ambient_birds", "ambient_crickets", "ambient_wind" })
+                if (!Sfx.HasRecording(n)) { Log("FAIL: missing recording " + n); fails++; }
+            async Task<string> StepAt(Vector3 at)
+            {
+                var p = new Vector3(at.X, w.Height(at.X, at.Z) + 0.6f, at.Z);
+                cq.DebugServerTeleport?.Invoke(p);
+                me.Teleport(p);
+                await Wait(1.5);
+                return me.DebugStepSound;
+            }
+            var mk = w.Landmarks.FindIndex(l => l.Text == "MERCADO");
+            var (_, spos, sface) = w.Landmarks[mk];
+            var flat = new Vector3(sface.X, 0, sface.Z).Normalized();
+            var road = w.Roads.Where(r => r.Width > 6).OrderByDescending(r => r.A.DistanceTo(r.B)).First();
+            var mid = road.A.Lerp(road.B, 0.5f);
+            var sideways = new Vector2(road.B.Y - road.A.Y, road.A.X - road.B.X).Normalized();
+            var onRoad = await StepAt(new Vector3(mid.X, 0, mid.Y));
+            var field = mid + sideways * 40;
+            var onGrass = await StepAt(new Vector3(field.X, 0, field.Y));
+            var inShop = await StepAt(spos - flat * 2.5f);
+            Log($"steps: road={onRoad} grass={onGrass} shop={inShop}");
+            if (onRoad != "step_stone") { Log("FAIL: road step"); fails++; }
+            if (onGrass != "step_dirt") { Log("FAIL: grass step"); fails++; }
+            if (inShop != "step_concrete") { Log("FAIL: shop floor step"); fails++; }
+            await StepAt(new Vector3(field.X, 0, field.Y));
+            _server!.DebugSetHour(11);
+            await Wait(4);
+            Log("day ambience: " + atmo.DebugAmbient);
+            if (!atmo.DebugAmbient.Contains("crickets=off") || atmo.DebugAmbient.Contains("birds=off")) { Log("FAIL: day ambience"); fails++; }
+            _server!.DebugSetHour(23);
+            await Wait(4);
+            Log("night ambience: " + atmo.DebugAmbient);
+            if (!atmo.DebugAmbient.Contains("birds=off") || atmo.DebugAmbient.Contains("crickets=off")) { Log("FAIL: night ambience"); fails++; }
+            _server!.DebugSetHour(11);
+            Log(fails == 0 ? "sounds ok" : $"FAIL: {fails}");
+            Log("DONE");
+            return;
+        }
         if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "clima")
         {
             // Weather spells, lightning + thunder, rain muffled under a roof, recorded gunshots near and far.
@@ -3507,8 +3581,282 @@ public partial class Main : Node
                     int Hits(ItemRules.HitZone zz) { float hp = 1f; int n = 0; while (hp > 0 && n < 20) { hp -= ItemRules.ZombieShare(wd, zz, 1, dist) + 0.0001f; n++; } return n; }
                     int hb = Hits(ItemRules.HitZone.Body), hl = Hits(ItemRules.HitZone.Limb), hh = Hits(ItemRules.HitZone.Head);
                     Log($"zombie {sn} @{dist}m: body={hb} limb={hl} head={hh}");
-                    if (hb != 2 || hl != 2 || hh != 1) Log($"FAIL: {sn} on a zombie at {dist} m should be 2 body/limb, 1 head");
+                    var want = sn == "sniper_longwatch" ? (1, 1, 1) : (2, 2, 1);
+                    if ((hb, hl, hh) != want) Log($"FAIL: {sn} on a zombie at {dist} m should be {want.Item1} body / {want.Item2} limb / {want.Item3} head");
                 }
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "escada")
+        {
+            // Apartment lobby: walk up the stairs to the first floor (it used to end in the ceiling).
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            if (me.ThirdPerson) me.ToggleView();
+            Log($"stairwells: {w.Stairwells.Count}");
+            var tried = 0; var ok = 0;
+            foreach (var (foot, up, floorY) in w.Stairwells.OrderBy(s => s.Foot.DistanceTo(me.GlobalPosition)).Take(2))
+            {
+                tried++;
+                _server!.DebugClearZombies(foot, 60);
+                cq.DebugServerTeleport?.Invoke(foot);
+                me.Teleport(foot);
+                me.Rotation = new Vector3(0, Mathf.Atan2(-up.X, -up.Z), 0);
+                me.LookDown(-0.2f);
+                await Wait(2.0);
+                Shot($"escada_{tried}_baixo.png");
+                Input.ActionPress("move_forward");
+                await Wait(4.5);
+                Input.ActionRelease("move_forward");
+                // At the top: step off sideways onto the floor (the stairwell is open at the back).
+                var right = up.Cross(Vector3.Up).Normalized();
+                me.Rotation = new Vector3(0, Mathf.Atan2(-right.X, -right.Z), 0);
+                Input.ActionPress("move_forward");
+                await Wait(1.6);
+                Input.ActionRelease("move_forward");
+                await Wait(0.8);
+                var y = me.GlobalPosition.Y;
+                Log($"stairs {tried}: feet at {y:0.00}, first floor {floorY:0.00}");
+                if (Mathf.Abs(y - floorY) < 0.25f) ok++;
+                me.Rotation = new Vector3(0, Mathf.Atan2(up.X, up.Z), 0);
+                me.LookDown(0.1f);
+                await Wait(1.5);
+                Shot($"escada_{tried}_andar.png");
+            }
+            if (tried == 0) Log("FAIL: no apartment stairs");
+            else if (ok < tried) Log($"FAIL: only {ok}/{tried} climbs reached the first floor");
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "mar")
+        {
+            // The open sea: swim (float with the head out); ~50 m out a shark circles; turn back and it leaves; stay and it kills.
+            var cq = _client!;
+            var world = cq.World!;
+            if (cq.Me!.ThirdPerson) cq.Me.ToggleView();
+            // Walk a line out to sea from the town side and find the shallows and the open water.
+            Vector3 At(float off)
+            {
+                var dir = new Vector3(0.35f, 0, 1).Normalized();
+                for (var r = 1500f; r < 3600; r += 1)
+                {
+                    var p = dir * r;
+                    if (world.Offshore(p) >= off) return p;
+                }
+                return dir * 3600;
+            }
+            var near = At(28);
+            var far = At(75);
+            Log($"swim spots: 28 m out {near} (depth {Ashkarrow.World.WorldGen.WaterLevel - world.Height(near.X, near.Z):0.0} m), 75 m out {far}");
+            var seaYaw = Mathf.Atan2(-(far - near).X, -(far - near).Z);
+            cq.DebugTeleport(near, seaYaw);
+            await Wait(5.0);
+            Log($"near the shore: swimming={cq.Me.Swimming} y={cq.Me.GlobalPosition.Y:0.00} shark='{cq.DebugShark}'");
+            if (!cq.Me.Swimming) Log("FAIL: deep water should make the player swim");
+            cq.Me.LookDown(0.05f);
+            Shot("mar_nadando.png");
+            // Out past 50 m: the shark comes; back to the shallows: it leaves.
+            cq.DebugTeleport(far, seaYaw + Mathf.Pi);
+            await Wait(6.0);
+            Log($"far out: swimming={cq.Me.Swimming} shark='{cq.DebugShark}'");
+            if (cq.DebugShark != "Circling") Log("FAIL: no shark out at sea");
+            cq.Me.LookDown(0.12f);
+            Shot("mar_tubarao.png");
+            cq.DebugTeleport(near, seaYaw + Mathf.Pi);
+            await Wait(2.0);
+            Log($"back near the shore: shark='{cq.DebugShark}' alive={cq.Me.Alive}");
+            if (cq.DebugShark is not ("Leaving" or "")) Log("FAIL: the shark should give up near the shore");
+            await Wait(7.0);
+            // Out again and stay: taken.
+            _server!.DebugInvincible(1, false);
+            cq.DebugTeleport(far, seaYaw + Mathf.Pi);
+            for (var i = 0; i < 12 && cq.Me.Alive; i++)
+            {
+                await Wait(1.0);
+                Log($"  out {i + 1} s: {_server!.DebugSharkState(1)} shark='{cq.DebugShark}'");
+                if (i == 4 && cq.DebugSharkAt is { } fin)
+                {
+                    var toFin = fin - cq.Me.GlobalPosition;
+                    cq.Me.Rotation = cq.Me.Rotation with { Y = Mathf.Atan2(-toFin.X, -toFin.Z) };
+                    cq.Me.LookDown(0.1f);
+                    await Wait(0.3);
+                    Shot("mar_tubarao2.png");
+                }
+            }
+            Log($"stayed out: kills={_server!.DebugSharkKills} alive={cq.Me.Alive} shark='{cq.DebugShark}'");
+            if (_server.DebugSharkKills != 1 || cq.Me.Alive) Log("FAIL: the shark should kill a swimmer who stays out");
+            Shot("mar_morto.png");
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "termica")
+        {
+            // Thermal goggles at night: without them N does nothing; with them the infected glow red/yellow, the rest green.
+            var cq = _client!;
+            cq.DebugTeleport(new Vector3(-300, 0, 900), 0.3f);
+            if (cq.Me!.ThirdPerson) cq.Me.ToggleView();
+            _server!.DebugSetHour(23.5f);
+            await Wait(4.0);
+            cq.ToggleThermal();
+            Log($"without goggles: thermal={cq.ThermalOn}");
+            if (cq.ThermalOn) Log("FAIL: thermal vision without the goggles");
+            if (!await _server.DebugGive(1, "rare_nvg")) Log("FAIL: no goggles");
+            await Wait(1.0);
+            Ashkarrow.Ai.Zombie.DebugFrozen = true;
+            var fwd = -cq.Me.GlobalBasis.Z with { Y = 0 };
+            for (var i = 0; i < 3; i++)
+                _server.DebugZombieAt(cq.Me.GlobalPosition + fwd.Normalized() * (7 + i * 5) + fwd.Cross(Vector3.Up).Normalized() * (i - 1) * 2.5f);
+            await Wait(2.5);
+            cq.Me.LookDown(0.05f);
+            Shot("termica_antes.png");
+            Log($"night fps={Engine.GetFramesPerSecond()}");
+            cq.ToggleThermal();
+            await Wait(1.5);
+            Log($"with goggles: thermal={cq.ThermalOn} fps={Engine.GetFramesPerSecond()}");
+            if (!cq.ThermalOn) Log("FAIL: the goggles did not switch on");
+            Shot("termica_ligada.png");
+            cq.DebugThermalPost(false);
+            await Wait(0.3);
+            Shot("termica_sempos.png");
+            cq.DebugThermalPost(true);
+            cq.DebugTeleport(new Vector3(950, 0, 1100), 1.2f);
+            await Wait(3.0);
+            Shot("termica_cidade.png");
+            cq.ToggleThermal();
+            await Wait(0.5);
+            if (cq.ThermalOn) Log("FAIL: N should switch the goggles off");
+            Ashkarrow.Ai.Zombie.DebugFrozen = false;
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "vidro")
+        {
+            // Window glass: two shots crack it (bullets stopped), the third shatters it, later shots go through.
+            var cq = _client!;
+            if (cq.Me!.ThirdPerson) cq.Me.ToggleView();
+            if (!await _server!.DebugGive(1, "rifle_ranger")) Log("FAIL: no rifle");
+            await Wait(0.8);
+            cq.DebugEquip("rifle_ranger");
+            await Wait(1.0);
+            var world = cq.World!;
+            Log($"windows: {world.Windows.Count}");
+            var space = cq.GetWorld3D().DirectSpaceState;
+            Ashkarrow.World.WindowDef? pick = null;
+            Vector3 stand = default, eye = default;
+            foreach (var win in world.Windows.OrderBy(x => x.Xf.Origin.DistanceTo(new Vector3(950, 0, 1100))))
+            {
+                if (win.Size.Y < 0.8f || win.Size.Y > 2.2f) continue;
+                var nrm = win.Size.X < win.Size.Z ? win.Xf.Basis.Orthonormalized().X : win.Xf.Basis.Orthonormalized().Z;
+                var ground = world.Ground(win.Xf.Origin.X, win.Xf.Origin.Z).Y;
+                if (win.Xf.Origin.Y - ground > 2.2f || win.Xf.Origin.Y - ground < 0.8f) continue;
+                foreach (var sgn in new[] { 1f, -1f })
+                {
+                    var at = win.Xf.Origin + nrm * sgn * 4f;
+                    var g = world.Ground(at.X, at.Z);
+                    var e = g + Vector3.Up * 1.65f;
+                    if (Mathf.Abs(e.Y - win.Xf.Origin.Y) > 1.2f) continue;
+                    var hit = space.IntersectRay(PhysicsRayQueryParameters3D.Create(e, win.Xf.Origin + (win.Xf.Origin - e).Normalized() * 0.5f, Ashkarrow.World.WorldGen.LayerWorld));
+                    if (Ashkarrow.World.WorldGen.WindowFromHit(hit) != win.Id) continue;
+                    // Somewhere to stand: nothing solid round the feet.
+                    var room = space.IntersectShape(new PhysicsShapeQueryParameters3D { Shape = new CapsuleShape3D { Radius = 0.35f, Height = 1.6f }, Transform = new Transform3D(Basis.Identity, g + Vector3.Up * 1.0f), CollisionMask = 1 }, 1);
+                    if (room.Count > 0) continue;
+                    pick = win; stand = at; eye = e;
+                    break;
+                }
+                if (pick is not null) break;
+            }
+            if (pick is null) { Log("FAIL: no window to test"); Log("DONE"); return; }
+            var to = pick.Xf.Origin - eye;
+            cq.DebugTeleport(stand, Mathf.Atan2(-to.X, -to.Z));
+            await Wait(3.0);
+            eye = cq.Me.Eye;
+            to = pick.Xf.Origin - eye;
+            cq.Me.LookDown(-Mathf.Atan2(to.Y, new Vector2(to.X, to.Z).Length()));
+            Log($"window {pick.Id} at {pick.Xf.Origin} size {pick.Size} from {eye}");
+            var dist = eye.DistanceTo(pick.Xf.Origin);
+            for (var i = 1; i <= 4; i++)
+            {
+                var aim = (pick.Xf.Origin + new Vector3(0.12f * (i - 2), 0.1f * (i % 2), 0) - eye).Normalized();
+                _server.DebugFireFrom(1, eye, aim);
+                await Wait(0.9);
+                var gone = _server.DebugGlassBroken > 0;
+                Log($"shot {i}: hit '{_server.DebugLastShotHit}' cracks={cq.DebugGlassCracks} shattered={cq.DebugGlassShattered} broken={gone} glassDist={dist:0.0}");
+                if (i == 2) Shot("vidro_trincado.png");
+                if (i == 3) { await Wait(0.15); Shot("vidro_quebrando.png"); }
+            }
+            if (cq.DebugGlassCracks < 2) Log("FAIL: the first two shots should crack the glass");
+            if (_server.DebugGlassBroken != 1 || cq.DebugGlassShattered != 1) Log("FAIL: the third shot should shatter the pane");
+            if (System.Text.RegularExpressions.Regex.Match(_server.DebugLastShotHit, @"at ([0-9.,]+) m") is { Success: true } hm
+                && float.Parse(hm.Groups[1].Value.Replace(',', '.'), System.Globalization.CultureInfo.InvariantCulture) < dist + 0.3f)
+                Log("FAIL: a shot after the glass broke should go through the frame");
+            await Wait(1.5);
+            Shot("vidro_quebrado.png");
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "zumbi")
+        {
+            // Shots judged on the body as drawn: head, leg (slows it), a near miss; the body stays, with loot, on the ground.
+            var cq = _client!;
+            cq.DebugTeleport(new Vector3(-300, 0, 900), 0.3f);
+            if (cq.Me!.ThirdPerson) cq.Me.ToggleView();
+            await Wait(3.0);
+            if (!await _server!.DebugGive(1, "rifle_ranger")) Log("FAIL: no rifle");
+            await Wait(0.8);
+            cq.DebugEquip("rifle_ranger");
+            await Wait(1.5);
+            Ashkarrow.Ai.Zombie.DebugFrozen = true;
+            var me = cq.Me;
+            var fwd = -me.GlobalBasis.Z with { Y = 0 };
+            var spot = me.GlobalPosition + fwd.Normalized() * 9;
+            _server.DebugZombieAt(spot);
+            await Wait(2.5);
+            var hits0 = _server.DebugZombieHits;
+            // A shot 45 cm beside the chest: the old stand-in cylinder counted these.
+            if (cq.DebugZombieBone("Spine2") is { } chest)
+            {
+                var side = fwd.Cross(Vector3.Up).Normalized();
+                cq.DebugFireSeenAt(chest + side * 0.45f);
+                await Wait(0.6);
+                Log($"near miss: hits {_server.DebugZombieHits - hits0} (want 0) zone={cq.DebugSeenZone}");
+                if (_server.DebugZombieHits != hits0) Log("FAIL: a shot beside the body hit it");
+            }
+            else Log("FAIL: no infected body drawn");
+            // Leg: hit, slowed, alive.
+            if (cq.DebugZombieBone("LeftLeg") is { } shin)
+            {
+                cq.DebugFireSeenAt(shin);
+                await Wait(0.6);
+                var st = _server.DebugZombieNear(spot);
+                Log($"leg shot: seen={cq.DebugSeenZone} {st}");
+                if (!st.Contains("lastZone=Leg") || !st.Contains("legHits=1")) Log("FAIL: a shot in the leg should count as the leg and slow it");
+            }
+            Shot("zumbi_vivo.png");
+            // Head: one shot, dead.
+            if (cq.DebugZombieBone("Head") is { } head)
+            {
+                cq.DebugFireSeenAt(head + Vector3.Up * 0.07f);
+                await Wait(0.6);
+                var st = _server.DebugZombieNear(spot);
+                Log($"head shot: seen={cq.DebugSeenZone} {st}");
+                if (!st.Contains("state=Dead") || !st.Contains("lastZone=Head")) Log("FAIL: a head shot should kill and count as the head");
+            }
+            await Wait(4.0);
+            Log($"after 4 s: {_server.DebugZombieNear(spot)} bodies drawn={cq.DebugDeadBodies}");
+            Shot("zumbi_corpo.png");
+            await Wait(12.0);
+            var end = _server.DebugZombieNear(spot);
+            Log($"after 16 s: {end} bodies drawn={cq.DebugDeadBodies}");
+            if (cq.DebugDeadBodies < 1) Log("FAIL: the body vanished");
+            if (!end.Contains("loot=1")) Log("FAIL: no loot by the body");
+            if (System.Text.RegularExpressions.Regex.Match(end, @"above=(-?[0-9.]+)") is { Success: true } m && Math.Abs(float.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)) > 0.15f)
+                Log("FAIL: the body is not on the ground");
+            me.LookDown(0.5f);
+            await Wait(1.0);
+            Shot("zumbi_loot.png");
+            Log("prompt: " + cq.DebugPrompt);
+            Ashkarrow.Ai.Zombie.DebugFrozen = false;
             Log("DONE");
             return;
         }
@@ -3597,7 +3945,48 @@ public partial class Main : Node
             // Look across the forest and measure FPS with each feature switched off in turn.
             c.DebugTeleport(new Vector3(200, 0, -800), 0.6f);
             await Wait(5.0);
+            Log($"probe forest fps={Engine.GetFramesPerSecond()} {c.DebugSummary().Split(" fps=")[1]}");
+            Shot("probe_floresta.png");
+            void TriReport(string where)
+            {
+                var eyeP = GetViewport().GetCamera3D().GlobalPosition;
+                var tris = new System.Collections.Generic.Dictionary<string, long>();
+                foreach (var n in GetTree().Root.FindChild("WorldVisual", true, false)!.GetChildren())
+                {
+                    if (n is not GeometryInstance3D g || !g.Visible) continue;
+                    Mesh? mesh = g is MultiMeshInstance3D mm ? mm.Multimesh?.Mesh : (g as MeshInstance3D)?.Mesh;
+                    if (mesh is null) continue;
+                    var count = g is MultiMeshInstance3D m2 ? m2.Multimesh.InstanceCount : 1;
+                    var box = g is MultiMeshInstance3D m3 ? m3.Multimesh.GetAabb() : mesh.GetAabb();
+                    var d = (g.GlobalTransform * box).GetCenter().DistanceTo(eyeP);
+                    if (g.VisibilityRangeEnd > 0 && (d > g.VisibilityRangeEnd || d < g.VisibilityRangeBegin)) continue;
+                    long t = 0;
+                    for (var s = 0; s < mesh.GetSurfaceCount(); s++)
+                    {
+                        var arr = mesh.SurfaceGetArrays(s);
+                        var idx = arr[(int)Mesh.ArrayType.Index].AsInt32Array();
+                        t += idx.Length > 0 ? idx.Length / 3 : arr[(int)Mesh.ArrayType.Vertex].AsVector3Array().Length / 3;
+                    }
+                    var key = $"{(mesh.ResourcePath != "" ? System.IO.Path.GetFileName(mesh.ResourcePath) : mesh.ResourceName != "" ? mesh.ResourceName : "anon" + mesh.GetAabb().Size.ToString("0.0"))}/{g.CastShadow}";
+                    tris[key] = (tris.TryGetValue(key, out var had) ? had : 0) + t * count;
+                }
+                Log($"probe tris {where}: " + string.Join(", ", tris.OrderByDescending(k => k.Value).Take(12).Select(k => $"{k.Key}={k.Value / 1000}k")));
+            }
+            TriReport("forest");
+            c.DebugTeleport(new Vector3(1720, 0, -1080), 0.6f);
+            await Wait(6.0);
+            Shot("probe_cidade.png");
+            TriReport("city");
             Log($"probe baseline fps={Engine.GetFramesPerSecond()} vsync={DisplayServer.WindowGetVsyncMode()} mode={DisplayServer.WindowGetMode()} gpu={RenderingServer.GetVideoAdapterName()} size={GetViewport().GetVisibleRect().Size} cpu_process_ms={Performance.GetMonitor(Performance.Monitor.TimeProcess) * 1000:0.0} physics_ms={Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000:0.0} active={Performance.GetMonitor(Performance.Monitor.Physics3DActiveObjects)} pairs={Performance.GetMonitor(Performance.Monitor.Physics3DCollisionPairs)} islands={Performance.GetMonitor(Performance.Monitor.Physics3DIslandCount)} static={OS.GetStaticMemoryUsage() / 1048576}MB");
+            Ashkarrow.Core.Prof.Reset(); Ashkarrow.Core.Prof.On = true;
+            var f0 = Engine.GetProcessFrames();
+            await Wait(4.0);
+            Ashkarrow.Core.Prof.On = false;
+            var frames = Math.Max(1, Engine.GetProcessFrames() - f0);
+            int processing = 0, physicsing = 0;
+            void CountProc(Node n) { if (n.IsProcessing()) processing++; if (n.IsPhysicsProcessing()) physicsing++; foreach (var ch in n.GetChildren()) CountProc(ch); }
+            CountProc(GetTree().Root);
+            Log($"probe scripts per frame ({frames} frames, processing={processing} physics={physicsing}): " + string.Join(", ", Ashkarrow.Core.Prof.All.OrderByDescending(k => k.Value).Take(14).Select(k => $"{k.Key}={k.Value / frames:0.00}ms")));
             foreach (var f in new[] { "volumetric", "ssao", "glow", "shadows", "grass", "vegetation", "terrain" })
             {
                 c.DebugToggle(f, false);

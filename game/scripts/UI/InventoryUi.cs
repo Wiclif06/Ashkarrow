@@ -653,6 +653,7 @@ public partial class InventoryUi : Control
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("InventoryUi.I");
         if (!Visible) return;
         _groundTimer -= delta;
         if (_groundTimer <= 0) { _groundTimer = 0.4; RenderGround(); }

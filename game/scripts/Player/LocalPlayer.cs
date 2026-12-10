@@ -45,10 +45,11 @@ public partial class LocalPlayer : CharacterBody3D
         {
             if (_noclip == value) return;
             _noclip = value;
-            CollisionMask = value ? 0u : 1u;
+            CollisionMask = value ? 0u : 1u | Ashkarrow.World.WorldGen.LayerBodyOnly;
             Velocity = Vector3.Zero;
             if (value) SetPose(Stance.Stand);
-            _body.SetGhost(value ? 0.75f : 0f);
+            // Flying: a free camera — no body, arms or gun in view (nor their shadow).
+            ApplyView();
         }
     }
     public bool Sprinting { get; private set; }
@@ -80,7 +81,7 @@ public partial class LocalPlayer : CharacterBody3D
     public override void _Ready()
     {
         CollisionLayer = Layer;
-        CollisionMask = 1;
+        CollisionMask = 1 | Ashkarrow.World.WorldGen.LayerBodyOnly;
         FloorMaxAngle = Mathf.DegToRad(50);
         FloorSnapLength = 0.4f;
         _capsule = new CapsuleShape3D { Radius = 0.33f, Height = 1.8f };
@@ -128,7 +129,7 @@ public partial class LocalPlayer : CharacterBody3D
             if (value == _scopeView) return;
             _scopeView = value;
             _viewMesh.Visible = !value;
-            if (_arms is not null) _arms.Visible = !value && !ThirdPerson && _seat is null;
+            if (_arms is not null) _arms.Visible = !value && !ThirdPerson && _seat is null && !_noclip;
         }
     }
 
@@ -172,7 +173,7 @@ public partial class LocalPlayer : CharacterBody3D
             _draw = 1f;   // raise the weapon into view
             Sfx.Play2D(this, "click", -10, 0.8f);
         }
-        _viewModel.Visible = !ThirdPerson && _viewMesh.Mesh is not null;
+        _viewModel.Visible = !ThirdPerson && !_noclip && _viewMesh.Mesh is not null;
         if (look is null) _canAds = false;
         _body.SetHeld(weaponId);
         // Accessories: the angled grip brings the sights up faster; flashlight and laser on the side rail.
@@ -368,9 +369,11 @@ public partial class LocalPlayer : CharacterBody3D
         if (Perspective == "ThirdPersonOnly") ThirdPerson = true;
         _arm.SpringLength = ThirdPerson ? 2.6f : 0f;
         _arm.Position = ThirdPerson ? new Vector3(0.55f, 0.2f, 0) : Vector3.Zero;
-        _body.Visible = ThirdPerson && _alive;
-        _viewModel.Visible = !ThirdPerson && _alive && _viewMesh.Mesh is not null;
-        if (_arms is not null) _arms.Visible = !ThirdPerson && _alive;
+        var shown = _alive && !_noclip;
+        _body.Visible = ThirdPerson && shown;
+        // Swimming: both arms are busy in the water, the gun is not held up.
+        _viewModel.Visible = !ThirdPerson && shown && !Swimming && _viewMesh.Mesh is not null;
+        if (_arms is not null) _arms.Visible = !ThirdPerson && shown && !Swimming;
     }
 
     /// <summary>
@@ -543,6 +546,7 @@ public partial class LocalPlayer : CharacterBody3D
 
     public override void _PhysicsProcess(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("LocalPlayer.P");
         var dt = (float)delta;
         if (_noclip) { Fly(dt); return; }
         if (Seat is not null) { Ride(dt); return; }
@@ -621,7 +625,7 @@ public partial class LocalPlayer : CharacterBody3D
             if (_stepDist > (Sprinting ? 2.4f : 1.7f))
             {
                 _stepDist = 0;
-                Sfx.PlayAt(GetParent(), "step", GlobalPosition, Prone ? -30 : Crouching ? -27 : Sprinting ? -17 : -22, (float)GD.RandRange(0.85, 1.15), 25);
+                Sfx.PlayAt(GetParent(), StepSound(), GlobalPosition, Prone ? -30 : Crouching ? -27 : Sprinting ? -17 : -22, (float)GD.RandRange(0.85, 1.15), 25);
             }
         }
         _lastStepPos = GlobalPosition;
@@ -635,8 +639,36 @@ public partial class LocalPlayer : CharacterBody3D
         }
     }
 
+    /// <summary>In water too deep to stand in: floating with the head out, swimming slowly.</summary>
+    public bool Swimming { get; private set; }
+
+    void Swim(float dt)
+    {
+        var input = InputEnabled && Alive && Input.MouseMode == Input.MouseModeEnum.Captured
+            ? Input.GetVector("move_left", "move_right", "move_forward", "move_back") : Vector2.Zero;
+        var fast = Input.IsActionPressed("sprint") && Stamina > 5;
+        Sprinting = false;
+        var speed = fast ? 2.6f : 1.6f;
+        var dir = (Transform.Basis * new Vector3(input.X, 0, input.Y)).Normalized();
+        var v = Velocity;
+        v.X = Mathf.MoveToward(v.X, dir.X * speed, 3f * dt);
+        v.Z = Mathf.MoveToward(v.Z, dir.Z * speed, 3f * dt);
+        // Float on the swell: the feet hang ~1.25 m under the moving surface (the head stays out), bobbing a little
+        // with each stroke.
+        var target = Ashkarrow.World.Waves.Surface(GlobalPosition) - 1.2f + Mathf.Sin(_stepPhase) * 0.05f;
+        v.Y = Mathf.Clamp((target - GlobalPosition.Y) * 4f, -2.5f, 2.5f);
+        _stepPhase += dt * (input == Vector2.Zero ? 1.2f : fast ? 4f : 2.6f);
+        Velocity = v;
+        MoveAndSlide();
+    }
+
     void Walk(float dt)
     {
+        // Deeper than the chest: swim instead of walking on the bottom.
+        var depth = GlobalPosition.Y < Ashkarrow.World.WorldGen.WaterLevel ? Ashkarrow.World.Waves.Surface(GlobalPosition) - GlobalPosition.Y : 0;
+        var swim = Swimming ? depth > 1.0f : depth > 1.4f;
+        if (swim != Swimming) { Swimming = swim; ApplyView(); }
+        if (Swimming && _seat is null) { Swim(dt); return; }
         var v = Velocity;
         if (!IsOnFloor()) v.Y -= Gravity * dt;
 
@@ -655,7 +687,7 @@ public partial class LocalPlayer : CharacterBody3D
                 {
                     v.Y = JumpVelocity;
                     _jumpCd = 0.45f;
-                    Sfx.PlayAt(GetParent(), "step", GlobalPosition, -20, 0.8f, 20);
+                    Sfx.PlayAt(GetParent(), StepSound(), GlobalPosition, -20, 0.8f, 20);
                 }
             }
             // Jump against a wall and keep Space held: grab the ledge on the way up.
@@ -811,7 +843,7 @@ public partial class LocalPlayer : CharacterBody3D
         _mantleSplit = vault ? 0.42f : 0.6f;
         DebugMantleInfo = (vault ? "vault " : "climb ") + h.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
         _shape.Disabled = true;   // the body follows the scripted path; collision returns when it lands
-        Sfx.PlayAt(GetParent(), "step", GlobalPosition, -16, 0.7f, 20);
+        Sfx.PlayAt(GetParent(), StepSound(), GlobalPosition, -16, 0.7f, 20);
     }
 
     void MantleStep(float dt)
@@ -847,7 +879,7 @@ public partial class LocalPlayer : CharacterBody3D
             Velocity = fwd * (_vault ? 2.2f : 0.4f);
             _jumpCd = 0.3f;
             if (_vault) _landDip = 0.07f;
-            Sfx.PlayAt(GetParent(), "step", GlobalPosition, -17, 0.9f, 20);
+            Sfx.PlayAt(GetParent(), StepSound(), GlobalPosition, -17, 0.9f, 20);
         }
     }
 
@@ -866,13 +898,33 @@ public partial class LocalPlayer : CharacterBody3D
         {
             _landDip = Mathf.Clamp(_fallSpeed * 0.018f, 0.04f, 0.22f);
             _jumpCd = Mathf.Max(_jumpCd, 0.25f);
-            Sfx.PlayAt(GetParent(), "step", GlobalPosition, Mathf.Clamp(-22 + _fallSpeed * 1.2f, -20, -6), 0.75f, 25);
+            Sfx.PlayAt(GetParent(), StepSound(), GlobalPosition, Mathf.Clamp(-22 + _fallSpeed * 1.2f, -20, -6), 0.75f, 25);
         }
         _airTime = 0;
         _fallSpeed = 0;
     }
 
     float _stepPhase, _sprintPose;
+
+    /// <summary>Distance to the nearest road centre line (set by the client once the world exists).</summary>
+    public System.Func<float, float, float>? RoadDistance;
+
+    /// <summary>Footstep for what is underfoot: dirt and grass on open ground, gravelly stone on the roads,
+    /// hard concrete on floors, pavements and anything built.</summary>
+    public string DebugStepSound => StepSound();
+
+    string StepSound()
+    {
+        for (var i = 0; i < GetSlideCollisionCount(); i++)
+        {
+            var c = GetSlideCollision(i);
+            if (c.GetNormal().Y < 0.6f) continue;
+            if (c.GetColliderShape() is Node { Name: var n } && n.ToString() == "TerrainShape")
+                return RoadDistance?.Invoke(GlobalPosition.X, GlobalPosition.Z) < 4.2f ? "step_stone" : "step_dirt";
+            return "step_concrete";
+        }
+        return RoadDistance?.Invoke(GlobalPosition.X, GlobalPosition.Z) < 4.2f ? "step_stone" : "step_dirt";
+    }
 
     /// <summary>Changes stance: the capsule shrinks for crouching and lying down; getting up needs head room.</summary>
     /// <summary>Test hook: swing the third-person camera around the player (radians; 0 = behind).</summary>
@@ -887,7 +939,7 @@ public partial class LocalPlayer : CharacterBody3D
         _capsule.Height = height;
         _capsule.Radius = pose == Stance.Prone ? 0.36f : 0.33f;
         _shape.Position = new Vector3(0, height / 2, 0);
-        Sfx.PlayAt(GetParent(), "step", GlobalPosition, -24, 0.7f, 15);
+        Sfx.PlayAt(GetParent(), StepSound(), GlobalPosition, -24, 0.7f, 15);
     }
 
     /// <summary>Messages for the HUD.</summary>
@@ -914,7 +966,7 @@ public partial class LocalPlayer : CharacterBody3D
         Camera.AddChild(_arms);
         _arms.MakeFirstPersonArms(ArmTargets);
         _arms.SetOutfit(_pendingOutfit);
-        _arms.Visible = !ThirdPerson;
+        _arms.Visible = !ThirdPerson && !_noclip;
         Callable.From(() => { if (_arms is not null && IsInstanceValid(_arms)) _armsEye = _arms.EyeHeight(); }).CallDeferred();
     }
 
@@ -1135,7 +1187,7 @@ public partial class LocalPlayer : CharacterBody3D
     public static float GripTilt = 10f, GripRoll = 270f, SupportRoll = 90f;
     /// <summary>Long-gun support hand: sign of its palm axis, how far the fingers turn across the gun (0 = along it,
     /// 1 = straight across), and the wrist's offset left of and below the measured point.</summary>
-    public static float SupportSign = 1f, SupportAcross = 0.7f, SupportSide = 0.0f, SupportDrop = 0.02f;
+    public static float SupportSign = 1f, SupportAcross = 0.85f, SupportSide = -0.03f, SupportDrop = 0.045f;
     public static Vector3 GripOffset = new(-0.085f, -0.015f, 0.03f), SupportOffset = new(-0.085f, -0.055f, -0.045f);
 
     /// <summary>Where shots leave from: the camera in first person (so they go exactly down the crosshair whether

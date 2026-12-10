@@ -31,6 +31,8 @@ public class ServerPlayer
     public double NextCough;
     public bool LegFracture, ArmFracture;
     public bool Alive = true, Invincible, Invisible;
+    /// <summary>Server time a shark started hunting this swimmer (out past the shallows), or -1.</summary>
+    public double SharkSince = -1;
     /// <summary>Backend role (Owner / Admin / …). Owner and Admin may use the chat commands.</summary>
     public string Role = "";
     /// <summary>Admin fly mode: invisible, invincible, no collision and no speed check.</summary>
@@ -224,6 +226,7 @@ public partial class ServerGame : Node3D
                 loot = _loot.Select(l => new { c = l.Key, p = V(l.Value.Pos), i = l.Value.Item, n = l.Value.Name, t = l.Value.Tier }),
                 corpses = _corpses.Select(k => new { c = k.Key, p = V(k.Value.Pos), n = k.Value.Name, m = k.Value.Model }),
                 doors = _openDoors,
+                glass = _world.BrokenWindows,
                 players = _players.Values.Where(o => o.Peer != peer).Select(o => new { peer = o.Peer, name = o.Name, model = o.Model, weapon = o.HeldWeapon, look = o.Look }),
                 model = p.Model,
             };
@@ -280,6 +283,17 @@ public partial class ServerGame : Node3D
 
     public int DebugZombieHits, DebugFires;
 
+    /// <summary>Test hook: the infected nearest a point — state, leg hits, speed when chasing, height above the ground under it.</summary>
+    public string DebugZombieNear(Vector3 at)
+    {
+        var z = _zombies.Values.OrderBy(z => z.GlobalPosition.DistanceTo(at)).FirstOrDefault();
+        if (z is null) return "none";
+        var g = GetWorld3D().DirectSpaceState.IntersectRay(PhysicsRayQueryParameters3D.Create(z.GlobalPosition + Vector3.Up * 0.5f, z.GlobalPosition + Vector3.Down * 30, WorldGen.LayerWorld));
+        var above = g.Count > 0 ? z.GlobalPosition.Y - ((Vector3)g["position"]).Y : 99;
+        return FormattableString.Invariant($"state={z.State} legHits={z.LegHits} run={z.RunSpeed:0.00} health={z.Health:0} above={above:0.00} lastZone={DebugLastZombieZone} loot={DebugZombieLoot}");
+    }
+    bool _noLoot;
+
     public string DebugState(int peer)
     {
         var dead = _zombies.Values.Count(z => z.State == ZombieState.Dead);
@@ -317,6 +331,12 @@ public partial class ServerGame : Node3D
     public string DebugShotTest(int peer)
     {
         if (!_players.TryGetValue(peer, out var p)) return "no player";
+        _noLoot = true;
+        try { return ShotTable(p); } finally { _noLoot = false; }
+    }
+
+    string ShotTable(ServerPlayer p)
+    {
         var parts = new List<string>();
         foreach (var kind in new[] { ZombieKind.Common, ZombieKind.Runner, ZombieKind.Military, ZombieKind.Brute })
             foreach (var zone in new[] { ItemRules.HitZone.Head, ItemRules.HitZone.Body, ItemRules.HitZone.Limb })
@@ -546,7 +566,10 @@ public partial class ServerGame : Node3D
 
     // ------------------------------------------------------------------ combat
 
-    public void OnFire(int peer, Vector3 origin, Vector3 dir)
+    /// <param name="hintZombie">The infected the shooter's own client saw the round strike (-1: none; -2: no client
+    /// judgement, the server traces the infected too). Infected are judged on the client's animated bodies, which is
+    /// what the shooter aimed at; the server checks the claim is plausible (near that infected, nothing solid between).</param>
+    public void OnFire(int peer, Vector3 origin, Vector3 dir, int hintZombie = -2, Vector3 hintAt = default, int hintZone = 0)
     {
         if (!_players.TryGetValue(peer, out var p) || !p.Alive || _now < p.ReloadUntil) return;
         var w = p.Weapon;
@@ -589,9 +612,18 @@ public partial class ServerGame : Node3D
         for (var i = 0; i < w.Pellets; i++)
         {
             var d = (dir + new Vector3(_rng.RandfRange(-1, 1), _rng.RandfRange(-1, 1), _rng.RandfRange(-1, 1)) * w.Spread * (p.Sprint ? 2.5f : 1f) * ItemRules.HipSpreadFactor(p.HeldWeapon)).Normalized();
-            var query = PhysicsRayQueryParameters3D.Create(origin, origin + d * w.Range, WorldGen.LayerWorld | HitboxLayer | Zombie.Layer,
-                new Godot.Collections.Array<Rid> { p.Hitbox.GetRid() });
-            var hit = space.IntersectRay(query);
+            var mask = WorldGen.LayerWorld | HitboxLayer | (hintZombie == -2 ? Zombie.Layer : 0u);
+            var exclude = new Godot.Collections.Array<Rid> { p.Hitbox.GetRid() };
+            var hit = space.IntersectRay(PhysicsRayQueryParameters3D.Create(origin, origin + d * w.Range, mask, exclude));
+            // Window glass: every hit cracks the pane and stops the bullet; the third shatters it and that bullet
+            // (and every later one) carries on through the empty frame.
+            var glassHit = false;
+            for (var pass = 0; pass < 4 && WorldGen.WindowFromHit(hit) is var wid && wid >= 0; pass++)
+            {
+                var gat = (Vector3)hit["position"];
+                if (!HitGlass(wid, gat, d)) { glassHit = true; break; }
+                hit = space.IntersectRay(PhysicsRayQueryParameters3D.Create(gat + d * 0.09f, origin + d * w.Range, mask, exclude));
+            }
             // Vehicles stop bullets (their bodies are not physics objects on the server: boxes tested here).
             var hitT = hit.Count == 0 ? w.Range : origin.DistanceTo((Vector3)hit["position"]);
             if (w.Mode != FireMode.Melee) ShotExplosives(origin, d, RayVehicle(origin, d, hitT) is { } vx ? vx.T : hitT, w.Damage, p);
@@ -617,7 +649,28 @@ public partial class ServerGame : Node3D
                 var zone = PlayerZone(at, victim, d);
                 shotPlayers[victim] = shotPlayers.TryGetValue(victim, out var prev) ? (zone < prev.Zone ? zone : prev.Zone, zone < prev.Zone ? at : prev.At, d, prev.N + 1) : (zone, at, d, 1);
             }
-            else if (w.Mode != FireMode.Melee) _net.Rpc(GameNet.MethodName.Effect, 3, at, (Vector3)hit["normal"]);
+            else if (w.Mode != FireMode.Melee && !glassHit) _net.Rpc(GameNet.MethodName.Effect, 3, at, (Vector3)hit["normal"]);
+        }
+        if (hintZombie >= 0 && _zombies.TryGetValue(hintZombie, out var hz) && hz.State != ZombieState.Dead && PlausibleHit(hz, origin, hintAt, w))
+        {
+            // Shot pellets: those of this blast that pass close to the point seen hit.
+            var n = 1;
+            if (w.Pellets > 1)
+            {
+                n = 0;
+                var aim = (hintAt - origin).Normalized();
+                var dist = origin.DistanceTo(hintAt);
+                for (var i = 0; i < w.Pellets; i++)
+                {
+                    var d = (aim + new Vector3(_rng.RandfRange(-1, 1), _rng.RandfRange(-1, 1), _rng.RandfRange(-1, 1)) * w.Spread * ItemRules.HipSpreadFactor(p.HeldWeapon)).Normalized();
+                    if ((origin + d * dist).DistanceTo(hintAt) < 0.3f) n++;
+                }
+                n = Math.Max(n, 1);
+            }
+            var zone = hintZone switch { 0 => ItemRules.HitZone.Head, 1 => ItemRules.HitZone.Body, 2 => ItemRules.HitZone.Limb, _ => ItemRules.HitZone.Leg };
+            shotZombies[hz] = (zone, hintAt, n);
+            endPoint = hintAt;
+            DebugLastShotHit = $"infected {hintZombie} ({zone}) at {origin.DistanceTo(hintAt):0.0} m";
         }
         foreach (var (z, hitZ) in shotZombies) ShootZombie(z, hitZ.Zone, hitZ.At, p, ItemRules.ZombieShare(w, hitZ.Zone, hitZ.N, origin.DistanceTo(hitZ.At)));
         foreach (var (veh, front) in shotVehicles) DamageVehicle(veh, (front ? 1f : 0.25f) / VehicleSpecs.Get(veh.Type).FrontShots + 0.0001f);
@@ -690,7 +743,7 @@ public partial class ServerGame : Node3D
     {
         var dy = at.Y - feet.Y;
         if (dy >= headHeight) return ItemRules.HitZone.Head;
-        if (dy < 0.85f) return ItemRules.HitZone.Limb;
+        if (dy < 0.85f) return ItemRules.HitZone.Leg;
         var flat = new Vector3(shotDir.X, 0, shotDir.Z);
         if (flat.LengthSquared() > 1e-4f)
         {
@@ -700,10 +753,27 @@ public partial class ServerGame : Node3D
         return ItemRules.HitZone.Body;
     }
 
+    /// <summary>A client's "I hit that infected there": within the gun's reach, close to where the server has the
+    /// body (it is drawn a moment behind), and nothing solid between the muzzle and the point.</summary>
+    bool PlausibleHit(Zombie z, Vector3 origin, Vector3 at, WeaponDef w)
+    {
+        if (origin.DistanceTo(at) > w.Range + 1) return false;
+        var rel = at - z.GlobalPosition;
+        if (new Vector2(rel.X, rel.Z).Length() > 2.2f || rel.Y < -0.6f || rel.Y > 2.8f) return false;
+        var back = (origin - at).Normalized() * 0.25f;
+        var los = GetWorld3D().DirectSpaceState.IntersectRay(PhysicsRayQueryParameters3D.Create(origin, at + back, WorldGen.LayerWorld));
+        return los.Count == 0;
+    }
+
+    /// <summary>Last zone a shot landed on an infected (tests).</summary>
+    public ItemRules.HitZone DebugLastZombieZone;
+
     void ShootZombie(Zombie z, ItemRules.HitZone zone, Vector3 at, ServerPlayer by, float share)
     {
         if (z.State == ZombieState.Dead) return;
         DebugZombieHits++;
+        DebugLastZombieZone = zone;
+        if (zone == ItemRules.HitZone.Leg) z.LegHits++;
         z.Health -= Zombie.MaxHealth(z.Kind) * share + 0.01f;
         z.Hear(by.Pos, _now);
         z.Stagger(_now, 0.25, (z.GlobalPosition - by.Pos) with { Y = 0 });
@@ -711,6 +781,7 @@ public partial class ServerGame : Node3D
         if (z.Health <= 0)
         {
             z.Kill(_now);
+            if (!_noLoot) _ = ZombieLoot(z);
             _net.RpcId(by.Peer, GameNet.MethodName.Effect, 11, at, at);
             if (zone == ItemRules.HitZone.Head) _net.RpcId(by.Peer, GameNet.MethodName.Notice, "Tiro na cabeça");
         }
@@ -735,6 +806,7 @@ public partial class ServerGame : Node3D
         if (z.Health <= 0)
         {
             z.Kill(_now);
+            _ = ZombieLoot(z);
             _net.RpcId(by.Peer, GameNet.MethodName.Effect, 11, at, at);
             if (mult > 1) _net.RpcId(by.Peer, GameNet.MethodName.Notice, "Tiro na cabeça");
         }
@@ -833,7 +905,11 @@ public partial class ServerGame : Node3D
         if (!_players.ContainsKey(peer)) return;
         if (loaded == 0) { p.ReloadUntil = 0; return; }
         p.PendingMag = current + loaded;
-        _net.Rpc(GameNet.MethodName.Effect, 7, p.Pos + Vector3.Up * 1.4f, Vector3.Zero);
+        var id = w.ItemId;
+        var kind = id.StartsWith("smg_") ? 1 : id.StartsWith("shotgun_") ? 3
+            : id is "rifle_mosin" or "rifle_mosin_pu" or "rifle_enfield" or "sniper_harrow" or "sniper_longwatch" ? 4
+            : id.StartsWith("rifle_") || id.StartsWith("lmg_") ? 2 : 0;
+        _net.Rpc(GameNet.MethodName.Effect, 7, p.Pos + Vector3.Up * 1.4f, new Vector3(kind, 0, 0));
         await RefreshInventory(p);
         SendInventory(p);
         SendPrivate(p);
@@ -1057,6 +1133,27 @@ public partial class ServerGame : Node3D
     }
 
     readonly HashSet<int> _openDoors = new();
+    readonly Dictionary<int, int> _glassHits = new();
+    /// <summary>Test hook: window panes shot out.</summary>
+    public int DebugGlassBroken;
+    public const int GlassShots = 3;
+
+    /// <summary>A bullet reaches window <paramref name="id"/>: true when the pane is (now) gone and the bullet goes on.</summary>
+    bool HitGlass(int id, Vector3 at, Vector3 dir)
+    {
+        if (_world.BrokenWindows.Contains(id)) return true;
+        var n = _glassHits[id] = _glassHits.GetValueOrDefault(id) + 1;
+        if (n < GlassShots)
+        {
+            _net.Rpc(GameNet.MethodName.GlassCracked, id, at, dir);
+            return false;
+        }
+        _world.BreakWindow(id);
+        _glassHits.Remove(id);
+        _net.Rpc(GameNet.MethodName.GlassBroken, id, at, dir);
+        DebugGlassBroken++;
+        return true;
+    }
 
     /// <summary>E on a door: the server keeps the state (players must be next to it) and tells everyone.</summary>
     public void OnToggleDoor(int peer, int doorId)
@@ -1568,11 +1665,13 @@ public partial class ServerGame : Node3D
 
     public override void _PhysicsProcess(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("ServerGame.P");
         _now += delta;
         if (!_ready) return;
         if ((int)_now != (int)(_now - delta)) ExpirePiles();   // once a second
         var night = _hour < 6 || _hour > 19;
 
+        var __pz = Ashkarrow.Core.Prof.S("Server.zombies");
         foreach (var z in _zombies.Values)
         {
             if (z.Tick(delta, _now, _players, night) is { } hit && _players.TryGetValue(hit.Peer, out var victim))
@@ -1585,6 +1684,7 @@ public partial class ServerGame : Node3D
             }
         }
 
+        __pz.Dispose();
         foreach (var p in _players.Values)
             if (p.PendingMag >= 0 && _now >= p.ReloadUntil && p.EquippedItem is { } it)
             {
@@ -1593,7 +1693,12 @@ public partial class ServerGame : Node3D
                 SendPrivate(p);
             }
 
-        if (_now >= _nextSnapshot) { _nextSnapshot = _now + 0.05; BroadcastSnapshots(); BroadcastVehicles(); TickBaseDoors(); TickCharges(); SyncBaseBodies(); }
+        if (_now >= _nextSnapshot)
+        {
+            _nextSnapshot = _now + 0.05;
+            using (Ashkarrow.Core.Prof.S("Server.snapshots")) BroadcastSnapshots();
+            using (Ashkarrow.Core.Prof.S("Server.snapOther")) { BroadcastVehicles(); TickBaseDoors(); TickCharges(); SyncBaseBodies(); }
+        }
         if (_now >= _nextSurvival) { _nextSurvival = _now + 1; SurvivalTick(1, night); }
         if (_now >= _nextClock)
         {
@@ -1609,7 +1714,7 @@ public partial class ServerGame : Node3D
         if (_now >= _nextSettings) { _nextSettings = _now + 60; _ = RefreshSettings(); }
         if (_now >= _nextZombieRespawn) { _nextZombieRespawn = _now + 15; RecycleZombies(); TickExplosives(); }
         if (_now >= _nextNight) { _nextNight = _now + 6; TickNight(); }
-        if (_now >= _nextFire) { _nextFire = _now + 0.25; TickFire(0.25f); }
+        if (_now >= _nextFire) { _nextFire = _now + 0.25; TickFire(0.25f); TickSharks(); }
         if (_vehicles.Count > 0) TickRunOver((float)delta);
 
         foreach (var p in _players.Values.Where(p => p.Alive && _now >= p.NextSave).ToList())
@@ -1621,6 +1726,51 @@ public partial class ServerGame : Node3D
         {
             _corpses.Remove(cid);
             _net.Rpc(GameNet.MethodName.CorpseRemoved, cid.ToString());
+        }
+    }
+
+    /// <summary>Metres past the waist-deep line where the open sea's shark finds a swimmer, and how long it circles.</summary>
+    public const float SharkRange = 50f;
+    public const double SharkCircle = 8.0;
+    /// <summary>Test hook: swimmers taken by the shark.</summary>
+    public int DebugSharkKills;
+    public string DebugSharkState(int peer) => _players.TryGetValue(peer, out var p)
+        ? FormattableString.Invariant($"since={(p.SharkSince < 0 ? -1 : _now - p.SharkSince):0.0} off={_world.Offshore(p.Pos):0} y={p.Pos.Y:0.00} alive={p.Alive}") : "-";
+
+    /// <summary>
+    /// Swim out past ~50 m and a shark comes: a fin circles for a few seconds (time to turn back), then it strikes.
+    /// Getting back to within ~40 m of the shallows (or out of the water) and it loses interest.
+    /// </summary>
+    void TickSharks()
+    {
+        foreach (var p in _players.Values)
+        {
+            if (!p.Alive) { p.SharkSince = -1; continue; }
+            // In the water (riding the swell, so up to half a metre above the still level) over deep bottom.
+            var inSea = p.Pos.Y < WorldGen.WaterLevel + 0.6f && _world.Height(p.Pos.X, p.Pos.Z) < WorldGen.WaterLevel - 1.3f;
+            var off = _world.Offshore(p.Pos);
+            if (inSea && off > SharkRange)
+            {
+                if (p.SharkSince < 0)
+                {
+                    p.SharkSince = _now;
+                    _net.RpcId(p.Peer, GameNet.MethodName.Shark, 1, p.Pos);
+                    _net.RpcId(p.Peer, GameNet.MethodName.Notice, "Uma barbatana corta a água perto de você… volte para a praia!");
+                }
+                else if (_now - p.SharkSince > SharkCircle && !p.Invincible)
+                {
+                    p.SharkSince = -1;
+                    _net.RpcId(p.Peer, GameNet.MethodName.Shark, 2, p.Pos);
+                    _net.Rpc(GameNet.MethodName.Effect, 2, p.Pos + Vector3.Up * 1.2f, Vector3.Up);
+                    DebugSharkKills++;
+                    DamagePlayer(p, 10000, "Devorado por um tubarão", null, Vector3.Down, ignoreArmor: true);
+                }
+            }
+            else if (p.SharkSince >= 0 && (!inSea || off < SharkRange - 10))
+            {
+                p.SharkSince = -1;
+                _net.RpcId(p.Peer, GameNet.MethodName.Shark, 0, p.Pos);
+            }
         }
     }
 
@@ -1752,6 +1902,9 @@ public partial class ServerGame : Node3D
 
     void Notice(ServerPlayer p, string text) => _net.RpcId(p.Peer, GameNet.MethodName.Notice, text);
 
+    /// <summary>Infected farther than this from a survivor are not sent to them.</summary>
+    public const float ZombieViewRange = 200f;
+
     void BroadcastSnapshots()
     {
         if (_net.Multiplayer.MultiplayerPeer is null || _net.Multiplayer.MultiplayerPeer.GetConnectionStatus() != MultiplayerPeer.ConnectionStatus.Connected) return;
@@ -1780,18 +1933,35 @@ public partial class ServerGame : Node3D
                 _net.Rpc(GameNet.MethodName.PlayerLook, p.Peer, p.SentLook);
             }
 
-        var zs = _zombies.Values.ToList();
-        var zids = new int[zs.Count];
-        var zdata = new float[zs.Count * 6];
-        for (var i = 0; i < zs.Count; i++)
+        // Each survivor only hears about the infected around them (the whole map's 700+ bodies every 50 ms made every
+        // client build, move and animate them all).
+        foreach (var viewer in _players.Values)
         {
-            var z = zs[i];
-            zids[i] = z.Id;
-            var gp = z.GlobalPosition;
-            zdata[i * 6] = gp.X; zdata[i * 6 + 1] = gp.Y; zdata[i * 6 + 2] = gp.Z;
-            zdata[i * 6 + 3] = z.Yaw; zdata[i * 6 + 4] = (int)z.State; zdata[i * 6 + 5] = (int)z.Kind * 100 + Mathf.Min(z.SpeedNow, 9);
+            var at = viewer.Pos;
+            var look = new Vector3(-Mathf.Sin(viewer.Yaw), 0, -Mathf.Cos(viewer.Yaw));
+            // Around the survivor, plus a narrow cone ahead out to scope range (a sniper sees them 800 m away).
+            bool Sent(Zombie z)
+            {
+                var to = z.GlobalPosition - at;
+                var d2 = to.LengthSquared();
+                if (d2 < ZombieViewRange * ZombieViewRange) return true;
+                if (d2 > 900f * 900f) return false;
+                var flat = new Vector3(to.X, 0, to.Z);
+                return flat.Normalized().Dot(look) > 0.985f;
+            }
+            var zs = _zombies.Values.Where(Sent).ToList();
+            var zids = new int[zs.Count];
+            var zdata = new float[zs.Count * 6];
+            for (var i = 0; i < zs.Count; i++)
+            {
+                var z = zs[i];
+                zids[i] = z.Id;
+                var gp = z.GlobalPosition;
+                zdata[i * 6] = gp.X; zdata[i * 6 + 1] = gp.Y; zdata[i * 6 + 2] = gp.Z;
+                zdata[i * 6 + 3] = z.Yaw; zdata[i * 6 + 4] = (int)z.State; zdata[i * 6 + 5] = (int)z.Kind * 100 + Mathf.Min(z.SpeedNow, 9);
+            }
+            _net.RpcId(viewer.Peer, GameNet.MethodName.Zombies, zids, zdata);
         }
-        _net.Rpc(GameNet.MethodName.Zombies, zids, zdata);
     }
 
     // ------------------------------------------------------------------ infected population
@@ -1858,6 +2028,49 @@ public partial class ServerGame : Node3D
         }
     }
 
+    /// <summary>What a dead infected still has on it: a piece or two of the clothes it died in, sometimes something
+    /// from its pockets. Lies by the body (Tab / E) like a dropped pile, for as long as the body stays.</summary>
+    async Task ZombieLoot(Zombie z)
+    {
+        string Pick(params string[] pool) => pool[_rng.RandiRange(0, pool.Length - 1)];
+        var items = new List<string>();
+        switch (z.Kind)
+        {
+            case ZombieKind.Military:
+                items.Add(Pick("cloth_cargo", "cloth_boots", "cloth_cargo", "cloth_gloves"));
+                if (_rng.Randf() < 0.12f) items.Add("mil_helmet");
+                if (_rng.Randf() < 0.25f) items.Add(Pick("med_bandage", "food_mre"));
+                break;
+            case ZombieKind.Brute:
+                items.Add(Pick("cloth_jacket_leather", "cloth_boots", "cloth_jeans", "cloth_flannel"));
+                if (_rng.Randf() < 0.3f) items.Add(Pick("drink_water", "food_beans"));
+                break;
+            default:
+                items.Add(Pick("cloth_tshirt", "cloth_jeans", "cloth_sneakers", "cloth_cap", "cloth_flannel", "cloth_hoodie", "cloth_tshirt", "cloth_jeans"));
+                if (_rng.Randf() < 0.35f) items.Add(Pick("cloth_tshirt", "cloth_jeans", "cloth_sneakers", "cloth_beanie"));
+                if (_rng.Randf() < 0.2f) items.Add(Pick("med_bandage", "drink_water", "food_beans"));
+                break;
+        }
+        var pos = z.GlobalPosition + Vector3.Up * 0.02f;
+        try
+        {
+            var r = await _api.SpawnPile(BackendClient.NewOp(), items, new Vec3(pos.X, pos.Y, pos.Z), (int)(CorpseSeconds / 60));
+            var top = (await _api.Container(r.ContainerId)).Items.FirstOrDefault();
+            if (top is null) return;
+            _loot[r.ContainerId] = (pos, top.DefinitionId, top.Name, 0);
+            _piles[r.ContainerId] = r.ExpiresAt;
+            _net.Rpc(GameNet.MethodName.GroundAdded, r.ContainerId.ToString(), pos, top.DefinitionId, top.Name);
+            DebugZombieLoot++;
+        }
+        catch (BackendException e) { GD.PushWarning($"[server] infected loot failed: {e.Message}"); }
+    }
+
+    public int DebugZombieLoot;
+    /// <summary>How long a dead infected stays where it fell.</summary>
+    const double CorpseSeconds = 600;
+    const int MaxBodies = 90;
+    readonly HashSet<int> _replaced = new();
+
     void RecycleZombies()
     {
         // Infected that wander into the safe zone are dealt with by its guards.
@@ -1867,11 +2080,20 @@ public partial class ServerGame : Node3D
             z.QueueFree();
             SpawnZombie(far: true);
         }
-        foreach (var z in _zombies.Values.Where(z => z.State == ZombieState.Dead && _now - z.DiedAt > 25).ToList())
+        // Bodies stay (10 min, the oldest go first past a limit); the living population is topped up meanwhile.
+        var dead = _zombies.Values.Where(z => z.State == ZombieState.Dead).OrderBy(z => z.DiedAt).ToList();
+        foreach (var z in dead.Where(z => _now - z.DiedAt > 20 && !_replaced.Contains(z.Id)))
         {
+            _replaced.Add(z.Id);
+            if (!_nightZombies.Remove(z.Id)) SpawnZombie(far: true);   // the night horde is not replaced
+        }
+        for (var i = 0; i < dead.Count; i++)
+        {
+            var z = dead[i];
+            if (_now - z.DiedAt < CorpseSeconds && dead.Count - i <= MaxBodies) continue;
+            if (!_replaced.Remove(z.Id) && !_nightZombies.Remove(z.Id)) SpawnZombie(far: true);
             _zombies.Remove(z.Id);
             z.QueueFree();
-            if (!_nightZombies.Remove(z.Id)) SpawnZombie(far: true);   // the night horde is not replaced
         }
     }
 

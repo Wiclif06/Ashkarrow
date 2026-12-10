@@ -195,7 +195,7 @@ public static class WeaponModels
     }
 
     static readonly Vector3 HipPistol = new(0.17f, -0.17f, -0.36f);
-    static readonly Vector3 HipRifle = new(0.14f, -0.14f, -0.32f);
+    static readonly Vector3 HipRifle = new(0.135f, -0.122f, -0.31f);   // stock in the shoulder pocket, the grip hand in view
 
     /// <summary>
     /// How a pack model becomes a held weapon. <paramref name="Src"/> is "ext:&lt;key&gt;" (tools/build-weapons.mjs) or
@@ -589,7 +589,7 @@ public static class WeaponModels
 
     static float BaseScopeFov(string id) => id switch
     {
-        "sniper_longwatch" => 7.5f,   // 10x
+        "sniper_longwatch" => 5f,     // 15x (the wheel takes it to 60x)
         "sniper_harrow" => 9.4f,      // 8x
         "rifle_mosin_pu" => 21f,      // 3.5x PU
         _ => 18.7f,                   // 4x

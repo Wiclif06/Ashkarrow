@@ -144,7 +144,11 @@ O painel tem cinco abas:
 - A pele dos personagens tem subsurface scattering.
 - Itens largados e derrubados caem até o chão (não ficam flutuando).
 - Postos de gasolina com bombas modernas (3 bicos por lado, mangueiras, visores e terminal de cartão) voltadas para as pistas. Ilhas com meio-fio zebrado, frades amarelos, lixeira e extintor. Cobertura com forro, luminárias embutidas, pilares revestidos e faixa de marca. Piso com juntas e manchas de óleo. Gaiola de botijões e freezer de gelo na frente da loja.
-- Minimapa limpo: cores chapadas (mata, campo, água), estradas amarelas, ruas brancas, casas, nomes dos lugares próximos e pontos cardeais N, L, S e O.
+- Minimapa com relevo: sombreado das encostas, tons mais claros no alto, curvas de nível a cada 10 m (mais fortes a cada 50 m), estradas amarelas, ruas brancas, casas, nomes dos lugares próximos e pontos cardeais N, L, S e O.
+- Um ano de abandono: cerca de 1 em cada 7 vidraças já começa quebrada, as manchas de umidade e escorridos ficaram mais fortes, há mais mato e lixo nas calçadas e a igreja está com a pintura desbotada.
+- Favela do Morro: fica na encosta de um morro de ~55 m, com becos de concreto (sem capim), casas de 1 a 4 andares com porta de entrada e fios entre os postes.
+- Vidros: 2 tiros trincam a vidraça e o 3º a estilhaça, com cacos e som. Depois disso as balas atravessam.
+- Mar: as ondas são calculadas igual na tela e no servidor. Quem nada mais de 50 m além da arrebentação atrai um tubarão; ele circula e ataca em 8 s, a menos que a pessoa volte para perto da praia.
 - Telhados de fibrocimento ondulado na favela, mais tijolo aparente e reboco desbotado. Caminhão-baú, pneus, ganchos de açougue e destroços de helicóptero foram refeitos com mais detalhes.
 
 ## Personagens realistas (Microsoft Rocketbox)
@@ -190,6 +194,13 @@ O painel tem cinco abas:
 - Sem combustível, o motor apaga e não pega mais.
 - Para abastecer, chegue a até 6 m do veículo parado e use um "Galão de combustível (20 L)". Leva 6 segundos.
 
+- Interior dos carros: painel com mostradores iluminados, volante de couro com 3 raios, saídas de ar, rádio, porta-luvas, pedais, assoalho de carpete e retrovisor espelhado. Os vidros ficaram mais transparentes.
+
+## Visão noturna térmica
+
+- Item "Óculos de visão noturna térmica" (`rare_nvg`). Com ele no inventário, a tecla **N** liga e desliga.
+- Ligado: zumbis e jogadores aparecem em amarelo e vermelho; o resto da imagem fica verde e clara, mesmo à noite.
+
 ## Gráficos
 
 - Presets: Baixo, Médio, Alto, Ultra e **Ultra realista**.
@@ -229,4 +240,8 @@ Rodam com a variável `ASH_AUTOTEST_ONLY=<modo>` (veja os scripts de teste locai
 - `rbinfo`: lista malhas e ossos de dois avatares Rocketbox.
 - `portas`: ~140 portas de todo tipo, por fora e por dentro; aperta E e confere se abre. Também confere se algum item é oferecido através de parede.
 - `pedidos`: fotos do minimapa (cidade e estrada), trava de tiro na recarga e tela de morte.
+- `vidro`: 3 tiros numa vidraça (trinca, trinca, estilhaça) e o 4º atravessa.
+- `termica`: liga a visão térmica e confere a cor dos zumbis.
+- `mar`: nado, tubarão, fuga para a praia e morte.
+- `favela`: fotos da encosta, de um beco, da rua principal e de cima do morro.
 - `modelos`: todos os sobreviventes lado a lado.

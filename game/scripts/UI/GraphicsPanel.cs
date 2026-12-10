@@ -53,7 +53,7 @@ public partial class GraphicsPanel : PanelContainer
         v.AddChild(_vsync);
         _showFps = new CheckBox { Text = "Mostrar FPS (F3)", FocusMode = FocusModeEnum.None };
         _showFps.Toggled += on => Change(() => Graphics.Set(showFps: on));
-        v.AddChild(_showFps);
+        // FPS readout removed from the game (the checkbox is kept off-screen for the saved setting).
 
         _hint = Ui.Label("", 12, Ui.Muted);
         _hint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -113,6 +113,7 @@ public partial class FpsCounter : Label
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("GraphicsPanel.I");
         Visible = Graphics.ShowFps;
         if (!Visible || Time.GetTicksMsec() < _next) return;
         _next = Time.GetTicksMsec() + 500;

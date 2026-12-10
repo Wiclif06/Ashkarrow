@@ -1491,10 +1491,11 @@ public static class Fixtures
     /// <summary>Lobby staircase going up along −Z (apartments): treads, stringers and a hand rail. 1.2 m wide, 4 m run.</summary>
     public static Mesh Stairs => Get("stairs", k =>
     {
-        const int steps = 16;
+        // 17 risers of 18.3 cm: up to the first-floor slab (3.11 m above the lobby floor).
+        const int steps = 17;
         for (var i = 0; i < steps; i++)
         {
-            var y = 0.18f * (i + 0.5f);
+            var y = 0.183f * (i + 0.5f) + 0.09f;
             k.Box(new Vector3(0, y / 2, -0.25f * i), new Vector3(1.2f, y, 0.26f), new Color(0.7f, 0.68f, 0.64f));
             k.Box(new Vector3(0, y + 0.012f, -0.25f * i + 0.02f), new Vector3(1.2f, 0.025f, 0.3f), new Color(0.45f, 0.42f, 0.38f), M.Gloss);
         }
@@ -1696,6 +1697,66 @@ public static class Fixtures
             var b = new Basis(Vector3.Up, i * Mathf.Tau / 3);
             k.Box(b * new Vector3(0, -0.29f, 0.42f), new Vector3(0.13f, 0.012f, 0.62f), blade, M.Wood, b * new Basis(Vector3.Forward, 0.12f));
         }
+    });
+
+    /// <summary>What a house left in a hurry has on the floor: loose papers, a crushed can or two, a bottle on its side,
+    /// a dropped rag or shirt, a plastic bag (about 0.9 x 0.9 m, flat on the floor).</summary>
+    public static Mesh FloorClutter(int seed) => Get($"clutter{Math.Abs(seed) % 6}", k =>
+    {
+        var r = new Random(Math.Abs(seed) % 6 * 7919 + 13);
+        float F(float a, float b) => a + (float)r.NextDouble() * (b - a);
+        Basis Yaw() => new(Vector3.Up, F(0, Mathf.Tau));
+        var paper = new[] { new Color(0.66f, 0.63f, 0.55f), new Color(0.6f, 0.56f, 0.46f), new Color(0.7f, 0.68f, 0.63f), new Color(0.52f, 0.5f, 0.44f) };
+        for (var i = 0; i < 4 + r.Next(4); i++)
+            k.Box(new Vector3(F(-0.45f, 0.45f), 0.002f + i * 0.0015f, F(-0.45f, 0.45f)), new Vector3(F(0.12f, 0.21f), 0.002f, F(0.15f, 0.29f)), paper[r.Next(paper.Length)], M.Matte, Yaw() * new Basis(Vector3.Right, F(-0.06f, 0.06f)));
+        // Cans, some flattened, lying on their side.
+        var cans = new[] { new Color(0.7f, 0.1f, 0.08f), new Color(0.75f, 0.75f, 0.72f), new Color(0.15f, 0.35f, 0.6f), new Color(0.2f, 0.45f, 0.18f) };
+        for (var i = 0; i < 1 + r.Next(3); i++)
+            k.Cyl(new Vector3(F(-0.4f, 0.4f), 0.033f, F(-0.4f, 0.4f)), 0.033f, r.Next(3) == 0 ? 0.05f : 0.12f, cans[r.Next(cans.Length)], M.Metal,
+                Yaw() * new Basis(Vector3.Right, Mathf.Pi / 2), 10);
+        if (r.Next(2) == 0)
+        {
+            // A glass bottle on its side.
+            var glass = r.Next(2) == 0 ? new Color(0.16f, 0.32f, 0.12f) : new Color(0.38f, 0.22f, 0.08f);
+            var b = Yaw() * new Basis(Vector3.Right, Mathf.Pi / 2);
+            var at = new Vector3(F(-0.35f, 0.35f), 0.038f, F(-0.35f, 0.35f));
+            k.Cyl(at, 0.038f, 0.2f, glass, M.Glass, b, 10);
+            k.Cyl(at + b * new Vector3(0, 0.14f, 0), 0.014f, 0.08f, glass, M.Glass, b, 8);
+        }
+        if (r.Next(3) > 0)
+        {
+            // A rag or a dropped shirt: a few flat, crumpled pieces of cloth.
+            var cloth = new[] { new Color(0.32f, 0.36f, 0.45f), new Color(0.55f, 0.18f, 0.15f), new Color(0.62f, 0.6f, 0.55f), new Color(0.2f, 0.22f, 0.2f) }[r.Next(4)];
+            var c = new Vector3(F(-0.3f, 0.3f), 0, F(-0.3f, 0.3f));
+            for (var i = 0; i < 4; i++)
+                k.Round(c + new Vector3(F(-0.15f, 0.15f), 0.012f + i * 0.008f, F(-0.15f, 0.15f)), new Vector3(F(0.18f, 0.32f), 0.025f, F(0.14f, 0.26f)), 0.012f, cloth.Darkened(i * 0.05f), M.Fabric, Yaw());
+        }
+        if (r.Next(3) == 0)
+            k.Round(new Vector3(F(-0.35f, 0.35f), 0.07f, F(-0.35f, 0.35f)), new Vector3(0.26f, 0.14f, 0.22f), 0.06f, new Color(0.88f, 0.88f, 0.86f), M.Gloss, Yaw());   // plastic bag
+    });
+
+    /// <summary>Things on a kitchen worktop: a pot with its lid, a stack of plates, bottles and a jar (about 1 m long).</summary>
+    public static Mesh WorktopClutter(int seed) => Get($"worktop{Math.Abs(seed) % 4}", k =>
+    {
+        var r = new Random(Math.Abs(seed) % 4 * 104729 + 7);
+        float F(float a, float b) => a + (float)r.NextDouble() * (b - a);
+        var steel = new Color(0.62f, 0.62f, 0.6f);
+        var px = F(-0.4f, -0.15f);
+        k.Cyl(new Vector3(px, 0.08f, 0), 0.12f, 0.16f, r.Next(2) == 0 ? steel : new Color(0.25f, 0.25f, 0.27f), M.Metal, null, 16);
+        k.Cyl(new Vector3(px, 0.165f, 0), 0.125f, 0.012f, steel, M.Metal, null, 16);
+        k.Box(new Vector3(px + 0.17f, 0.12f, 0), new Vector3(0.12f, 0.02f, 0.025f), new Color(0.1f, 0.1f, 0.1f), M.Matte);
+        for (var i = 0; i < 3 + r.Next(4); i++)
+            k.Cyl(new Vector3(0.12f, 0.006f + i * 0.013f, F(-0.02f, 0.02f)), 0.11f, 0.011f, new Color(0.92f, 0.9f, 0.86f), M.Gloss, null, 16);
+        var bottles = new[] { new Color(0.16f, 0.32f, 0.12f), new Color(0.75f, 0.7f, 0.45f), new Color(0.5f, 0.12f, 0.1f), new Color(0.85f, 0.85f, 0.85f) };
+        for (var i = 0; i < 1 + r.Next(3); i++)
+        {
+            var at = new Vector3(0.32f + i * 0.09f, 0, F(-0.12f, 0.08f));
+            var c = bottles[r.Next(bottles.Length)];
+            k.Cyl(at + new Vector3(0, 0.1f, 0), 0.035f, 0.2f, c, i % 2 == 0 ? M.Glass : M.Gloss, null, 10);
+            k.Cyl(at + new Vector3(0, 0.23f, 0), 0.014f, 0.06f, c, i % 2 == 0 ? M.Glass : M.Gloss, null, 8);
+        }
+        k.Cyl(new Vector3(-0.05f, 0.06f, 0.12f), 0.05f, 0.12f, new Color(0.85f, 0.6f, 0.2f), M.Glass, null, 10);   // a jar
+        k.Cyl(new Vector3(-0.05f, 0.125f, 0.12f), 0.052f, 0.012f, new Color(0.7f, 0.1f, 0.1f), M.Metal, null, 10);
     });
 
     /// <summary>Curtains over a window w wide: a rod and two fabric panels drawn to the sides, in folds.</summary>

@@ -5,6 +5,9 @@ namespace Ashkarrow.World;
 /// <summary>Client-side sky, sun, fog and rain driven by the server's world clock and weather.</summary>
 public partial class Atmosphere : Node3D
 {
+    /// <summary>Night-vision goggles on: the image intensifier amplifies the little light there is.</summary>
+    public bool NightVision;
+    bool _nvApplied;
     DirectionalLight3D _sun = null!;
     DirectionalLight3D _moon = null!;
     Godot.Environment _env = null!;
@@ -56,7 +59,7 @@ public partial class Atmosphere : Node3D
     float _boltT = 99, _nextBolt = 8;
     float[] _boltPattern = [];
     // Weather audio: rain bed + storm bed on a bus whose low-pass closes when there is a roof over the listener.
-    AudioStreamPlayer _rainSound = null!, _stormSound = null!;
+    AudioStreamPlayer _rainSound = null!, _stormSound = null!, _birdsSound = null!, _cricketsSound = null!, _windSound = null!;
     AudioEffectLowPassFilter _muffle = null!;
     float _sheltered, _shelterCheck;
     const string WeatherBus = "Weather";
@@ -164,6 +167,10 @@ public partial class Atmosphere : Node3D
         _muffle = (AudioEffectLowPassFilter)AudioServer.GetBusEffect(AudioServer.GetBusIndex(WeatherBus), 0);
         _rainSound = Loop("res://assets/audio/weather/rain_loop.ogg");
         _stormSound = Loop("res://assets/audio/weather/storm_loop.ogg");
+        // Background of the world: birds by day, crickets at night, wind always (stronger in a storm).
+        _birdsSound = Loop("res://assets/audio/ambient/birds.ogg");
+        _cricketsSound = Loop("res://assets/audio/ambient/crickets.mp3");
+        _windSound = Loop("res://assets/audio/ambient/wind.wav");
 
         Core.Graphics.Changed += ApplyQuality;
         ApplyQuality();
@@ -177,6 +184,13 @@ public partial class Atmosphere : Node3D
         if (ResourceLoader.Exists(path) && GD.Load<AudioStream>(path) is { } s)
         {
             if (s is AudioStreamOggVorbis ogg) ogg.Loop = true;
+            if (s is AudioStreamMP3 mp3) mp3.Loop = true;
+            if (s is AudioStreamWav wav)
+            {
+                wav.LoopMode = AudioStreamWav.LoopModeEnum.Forward;
+                wav.LoopBegin = 0;
+                wav.LoopEnd = (int)(wav.GetLength() * wav.MixRate);
+            }
             p.Stream = s;
         }
         AddChild(p);
@@ -260,7 +274,16 @@ public partial class Atmosphere : Node3D
         var rainLevel = _rainAmount * (1f - _storm * 0.35f);
         SetLoop(_rainSound, Db(rainLevel * 0.9f) + shelterDb);
         SetLoop(_stormSound, Db(_storm * _rainAmount * 0.9f) + shelterDb);
+        var day = Mathf.SmoothStep(5.2f, 6.8f, Hour) * (1f - Mathf.SmoothStep(18.2f, 19.6f, Hour));
+        var ambientDb = -9f * _sheltered;
+        SetLoop(_birdsSound, Db(day * (1f - _rainAmount) * 0.32f) + ambientDb);
+        SetLoop(_cricketsSound, Db((1f - day) * (1f - _rainAmount * 0.85f) * 0.26f) + ambientDb);
+        SetLoop(_windSound, Db(0.13f + _storm * 0.3f + _fog * 0.04f) + ambientDb);
+        DebugAmbient = $"birds={(_birdsSound.Playing ? _birdsSound.VolumeDb.ToString("0") : "off")} crickets={(_cricketsSound.Playing ? _cricketsSound.VolumeDb.ToString("0") : "off")} wind={(_windSound.Playing ? _windSound.VolumeDb.ToString("0") : "off")}";
     }
+
+    /// <summary>Test hook: the ambience loops' levels (dB) or "off".</summary>
+    public string DebugAmbient { get; private set; } = "";
     float _shelterTarget;
 
     static void SetLoop(AudioStreamPlayer p, float db)
@@ -294,6 +317,7 @@ public partial class Atmosphere : Node3D
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("Atmosphere.I");
         // Sun path: rises at 6h in the east, sets at 18h.
         var t = (Hour - 6f) / 12f * Mathf.Pi;
         var elevation = Mathf.Sin(t);
@@ -319,7 +343,17 @@ public partial class Atmosphere : Node3D
         _sky.SkyTopColor = nightTop.Lerp(dayTop, day);
         _sky.SkyHorizonColor = nightHorizon.Lerp(dayHorizon, day).Lerp(new Color(0.75f, 0.45f, 0.28f), dusk * 0.5f * day);
         _sky.GroundHorizonColor = _sky.SkyHorizonColor * 0.7f;
-        _env.AmbientLightEnergy = Mathf.Lerp(0.08f, _pano is null ? 0.75f : 0.45f, day) * (1f - _storm * 0.35f);
+        _env.AmbientLightEnergy = Mathf.Lerp(0.08f, _pano is null ? 0.75f : 0.45f, day) * (1f - _storm * 0.35f) * (NightVision ? 5f : 1f);
+        // Through the goggles: a plain linear image (the post-process does the amplifying and keeps the warm
+        // bodies' colour), no fog or glow smearing it.
+        if (NightVision != _nvApplied)
+        {
+            _nvApplied = NightVision;
+            _env.TonemapMode = NightVision ? Godot.Environment.ToneMapper.Linear : Godot.Environment.ToneMapper.Agx;
+            _env.GlowEnabled = !NightVision && Core.Graphics.Glow;
+            _env.VolumetricFogEnabled = !NightVision && Core.Graphics.Volumetric;
+            _env.FogEnabled = !NightVision;
+        }
         if (_skyShader is not null)
         {
             _skyEnergy = Mathf.Lerp(0.01f, 1.0f, day) * (1f - _rainAmount * 0.35f - _storm * 0.35f);

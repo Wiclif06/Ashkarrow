@@ -1,0 +1,4 @@
+All CC0 1.0 (public domain), from OpenGameArt.org:
+- birds.ogg: "Ambient Bird Sounds" by isaiah658
+- crickets.mp3: "Crickets Ambient Noise - loopable" by Wolfgang_
+- wind.wav: 30 s loop cut from wind1.wav of "wind1" (five synthesized wind sounds, PureData)

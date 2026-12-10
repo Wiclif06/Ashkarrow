@@ -1,0 +1,4 @@
+All CC0 1.0 (public domain), from OpenGameArt.org:
+- pistol.wav: "Handgun Reload Sound Effect" by zer0_sol
+- shotgun_shell.mp3, shotgun_rack.mp3: "Shotgun Reload Sound effects" by zer0_sol
+- rifle.wav, smg.wav, shotgun_cock.wav: "Gun reload sounds" by SpringySpringo

@@ -473,6 +473,7 @@ public static class Props
                 break;
             default:
                 if (def.StartsWith("cloth_")) { Folded(n, def); break; }
+                if (def.StartsWith("ammo_")) { Ammo(n, def); break; }
                 n.Free();
                 return null;
         }
@@ -507,11 +508,83 @@ public static class Props
                 foreach (var s in new[] { -1f, 1f })
                     Part(n, RoundedBox(new Vector3(0.09f, 0.025f, 0.2f), 0.012f, 0.006f), cloth, new Vector3(s * 0.05f, 0.012f + (s > 0 ? 0.02f : 0), 0), new Vector3(0, s * 12, 0));
                 break;
-            default:
-                var thick = def is "cloth_parka" or "cloth_hoodie" ? 0.09f : 0.06f;
-                Part(n, RoundedBox(new Vector3(0.36f, thick, 0.28f), 0.025f, 0.012f), cloth, new Vector3(0, thick / 2, 0));
-                Part(n, RoundedBox(new Vector3(0.36f, 0.02f, 0.03f), 0.01f), Fabric(c.Darkened(0.15f)), new Vector3(0, thick + 0.002f, 0.04f));
+            case "cloth_jeans" or "cloth_cargo":
+                // Trousers dropped flat: waistband, two legs a little apart, creased; cargo pockets on the thighs.
+                var seam = Fabric(c.Darkened(0.25f));
+                Part(n, RoundedBox(new Vector3(0.4f, 0.03f, 0.07f), 0.012f, 0.004f), cloth, new Vector3(0, 0.015f, -0.36f));
+                Part(n, RoundedBox(new Vector3(0.36f, 0.025f, 0.2f), 0.012f, 0.006f), cloth, new Vector3(0, 0.0125f, -0.23f));
+                foreach (var s in new[] { -1f, 1f })
+                {
+                    Part(n, RoundedBox(new Vector3(0.17f, 0.022f, 0.66f), 0.01f, 0.006f), cloth, new Vector3(s * 0.1f, 0.011f, 0.17f), new Vector3(0, -s * 4, 0));
+                    Part(n, RoundedBox(new Vector3(0.004f, 0.003f, 0.62f), 0.001f), seam, new Vector3(s * 0.1f + s * 0.07f, 0.0235f, 0.17f), new Vector3(0, -s * 4, 0));
+                    if (def == "cloth_cargo") Part(n, RoundedBox(new Vector3(0.11f, 0.014f, 0.15f), 0.006f, 0.004f), Fabric(c.Darkened(0.08f)), new Vector3(s * 0.12f, 0.028f, 0.02f), new Vector3(0, -s * 4, 0));
+                }
+                Part(n, RoundedBox(new Vector3(0.012f, 0.004f, 0.012f), 0.002f), Metal(new Color(0.7f, 0.6f, 0.35f)), new Vector3(0, 0.033f, -0.36f));
                 break;
+            default:
+                // Tops dropped flat: body, sleeves out to the sides (long ones for jackets), collar; a hood, zip or
+                // checks where the garment has them.
+                var longSleeve = def is "cloth_hoodie" or "cloth_parka" or "cloth_raincoat" or "cloth_jacket_leather" or "cloth_flannel";
+                var bulk = def is "cloth_parka" ? 0.05f : def is "cloth_hoodie" or "cloth_jacket_leather" or "cloth_raincoat" ? 0.035f : 0.018f;
+                var mat = def == "cloth_jacket_leather" ? Organic(c, 0.55f) : def == "cloth_raincoat" ? Plastic(c, 0.4f) : cloth;
+                var body = new Vector3(def == "cloth_parka" ? 0.5f : 0.44f, bulk, def is "cloth_parka" or "cloth_raincoat" ? 0.7f : 0.56f);
+                Part(n, RoundedBox(body, Mathf.Min(0.03f, bulk * 0.6f), bulk * 0.4f), mat, new Vector3(0, bulk / 2, 0.02f));
+                foreach (var s in new[] { -1f, 1f })
+                {
+                    if (longSleeve)
+                        Part(n, RoundedBox(new Vector3(0.12f, bulk * 0.9f, 0.52f), Mathf.Min(0.025f, bulk * 0.45f), bulk * 0.3f), mat,
+                            new Vector3(s * (body.X / 2 + 0.07f), bulk * 0.45f, -body.Z / 2 + 0.3f), new Vector3(0, s * 14, 0));
+                    else
+                        Part(n, RoundedBox(new Vector3(0.15f, bulk, 0.14f), 0.01f, 0.004f), mat,
+                            new Vector3(s * (body.X / 2 + 0.05f), bulk / 2, -body.Z / 2 + 0.1f), new Vector3(0, -s * 35, 0));
+                }
+                Part(n, Torus(0.055f, 0.075f), Fabric(c.Darkened(0.2f)), new Vector3(0, bulk + 0.002f, -body.Z / 2 + 0.04f), null, new Vector3(1, 0.4f, 0.8f));
+                if (def is "cloth_hoodie" or "cloth_parka" or "cloth_raincoat")
+                    Part(n, Sphere(0.13f, 0.1f, 14), mat, new Vector3(0, bulk * 0.6f, -body.Z / 2 - 0.06f), null, new Vector3(1.1f, 0.35f, 0.9f));
+                if (def is "cloth_jacket_leather" or "cloth_parka" or "cloth_raincoat")
+                    Part(n, RoundedBox(new Vector3(0.012f, 0.004f, body.Z - 0.06f), 0.002f), Metal(new Color(0.45f, 0.45f, 0.47f), 0.3f), new Vector3(0, bulk + 0.002f, 0.04f));
+                if (def == "cloth_flannel")
+                    for (var i = -2; i <= 2; i++)
+                    {
+                        Part(n, RoundedBox(new Vector3(body.X - 0.02f, 0.003f, 0.018f), 0.001f), Fabric(c.Darkened(0.45f)), new Vector3(0, bulk + 0.001f, 0.02f + i * 0.1f));
+                        Part(n, RoundedBox(new Vector3(0.018f, 0.003f, body.Z - 0.02f), 0.001f), Fabric(c.Darkened(0.45f)), new Vector3(i * 0.085f, bulk + 0.0015f, 0.02f));
+                    }
+                if (def == "cloth_tshirt") Part(n, RoundedBox(new Vector3(0.14f, 0.003f, 0.1f), 0.004f), Fabric(new Color(0.25f, 0.35f, 0.5f)), new Vector3(0, bulk + 0.001f, -0.04f));
+                break;
+        }
+    }
+
+    /// <summary>Ammunition: a small printed carton of rounds for pistol and rifle calibres (a few loose rounds
+    /// beside it), a red box of shells for 12 gauge, a green steel can for .50.</summary>
+    static void Ammo(Node3D n, string def)
+    {
+        var brass = Metal(new Color(0.78f, 0.6f, 0.3f), 0.3f);
+        var lead = Metal(new Color(0.45f, 0.42f, 0.4f), 0.4f);
+        if (def == "ammo_50")
+        {
+            var can = Metal(new Color(0.24f, 0.28f, 0.17f), 0.55f);
+            Part(n, RoundedBox(new Vector3(0.3f, 0.19f, 0.15f), 0.01f), can, new Vector3(0, 0.095f, 0));
+            Part(n, RoundedBox(new Vector3(0.31f, 0.025f, 0.16f), 0.006f), can, new Vector3(0, 0.2f, 0));
+            Part(n, RoundedBox(new Vector3(0.12f, 0.012f, 0.025f), 0.005f), Metal(new Color(0.2f, 0.22f, 0.15f), 0.5f), new Vector3(0, 0.22f, 0));
+            Part(n, RoundedBox(new Vector3(0.1f, 0.05f, 0.002f), 0.001f), Plastic(new Color(0.85f, 0.8f, 0.4f), 0.8f), new Vector3(0, 0.1f, 0.076f));
+            return;
+        }
+        var (size, print, roundLen, roundR, tip) = def switch
+        {
+            "ammo_12g" => (new Vector3(0.13f, 0.07f, 0.11f), new Color(0.7f, 0.12f, 0.08f), 0.07f, 0.0105f, Plastic(new Color(0.75f, 0.1f, 0.08f), 0.5f)),
+            "ammo_9mm" or "ammo_45" or "ammo_357" => (new Vector3(0.11f, 0.04f, 0.075f), new Color(0.15f, 0.3f, 0.55f), def == "ammo_357" ? 0.04f : 0.03f, def == "ammo_45" ? 0.0062f : 0.0052f, lead),
+            "ammo_308" => (new Vector3(0.16f, 0.07f, 0.06f), new Color(0.35f, 0.3f, 0.12f), 0.071f, 0.006f, Metal(new Color(0.72f, 0.45f, 0.3f), 0.3f)),
+            _ => (new Vector3(0.14f, 0.065f, 0.06f), new Color(0.22f, 0.32f, 0.18f), 0.058f, 0.005f, Metal(new Color(0.72f, 0.45f, 0.3f), 0.3f)),
+        };
+        Part(n, RoundedBox(size, 0.003f), Plastic(new Color(0.82f, 0.78f, 0.68f), 0.85f), new Vector3(0, size.Y / 2, 0));
+        Part(n, RoundedBox(new Vector3(size.X * 0.98f, size.Y * 0.45f, size.Z + 0.002f), 0.002f), Plastic(print, 0.7f), new Vector3(0, size.Y * 0.55f, 0));
+        for (var i = 0; i < 3; i++)
+        {
+            var pos = new Vector3(size.X / 2 + 0.03f + i * roundR * 2.4f, roundR, -0.02f + i * 0.012f);
+            var shell = def == "ammo_12g" ? tip : brass;
+            Part(n, Cyl(roundR, roundR, roundLen * 0.75f, 10), shell, pos, new Vector3(90, 0, 8 * i));
+            if (def == "ammo_12g") Part(n, Cyl(roundR * 1.05f, roundR * 1.05f, roundLen * 0.25f, 10), brass, pos + new Vector3(0, 0, roundLen * 0.5f), new Vector3(90, 0, 0));
+            else Part(n, Cyl(roundR * 0.35f, roundR, roundLen * 0.25f, 10), tip, pos + new Vector3(0, 0, -roundLen * 0.5f), new Vector3(90, 0, 0));
         }
     }
 }

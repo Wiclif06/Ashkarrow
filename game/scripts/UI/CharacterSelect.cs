@@ -242,6 +242,7 @@ public partial class CharacterSelect : Control
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("CharacterSelect.I");
         // Gentle sway around a three-quarter view instead of a full spin.
         _t += delta;
         if (_turntable is not null) _turntable.Rotation = new Vector3(0, Mathf.Pi - 0.25f + Mathf.Sin((float)_t * 0.5f) * 0.35f, 0);

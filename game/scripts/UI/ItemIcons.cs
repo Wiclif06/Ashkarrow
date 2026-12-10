@@ -64,6 +64,7 @@ public partial class ItemIcons : SubViewport
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("ItemIcons.I");
         if (_current is null)
         {
             if (_queue.Count == 0) return;

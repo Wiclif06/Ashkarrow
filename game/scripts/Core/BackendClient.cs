@@ -104,6 +104,8 @@ public class BackendClient
     public Task<StorageCreated> CreateStorage(Vec3 pos, double maxWeight, int maxSlots) => Send<StorageCreated>(HttpMethod.Post, "/server/containers/storage", new { position = pos, maxWeight, maxSlots });
     public Task<MoveResult> Move(string op, Guid itemId, Guid to, Guid? actor, int? qty = null) =>
         Send<MoveResult>(HttpMethod.Post, "/server/items/move", new { operationId = op, itemId, toContainerId = to, quantity = qty, actorCharacterId = actor });
+    public Task<DropResult> SpawnPile(string op, List<string> defs, Vec3 pos, int minutes) =>
+        Send<DropResult>(HttpMethod.Post, "/server/loot/pile", new { operationId = op, definitionIds = defs, position = pos, minutes });
     public Task<DropResult> Drop(string op, Guid itemId, Vec3 pos, Guid? actor) =>
         Send<DropResult>(HttpMethod.Post, $"/server/items/{itemId}/drop", new { operationId = op, position = pos, actorCharacterId = actor });
     public Task<ConsumeResult> Consume(string op, Guid itemId, int qty, Guid? actor) =>

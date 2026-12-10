@@ -118,6 +118,7 @@ public partial class GrassField : Node3D
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("GrassField.I");
         if (Follow is null || _meshes.Count == 0) return;
         // Build at most two new cells per frame so walking never causes a hitch.
         for (var n = 0; n < 2 && _pending.Count > 0; n++)

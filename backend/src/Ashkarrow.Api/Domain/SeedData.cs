@@ -80,6 +80,7 @@ public static class SeedData
     public static readonly IReadOnlyDictionary<string, string> PreviousItemNames = new Dictionary<string, string>
     {
         ["pistol_vk9"] = "Pistola VK-9",
+        ["rare_nvg"] = "Óculos de visão noturna",
         ["pistol_marrow45"] = "Pistola Marrow .45",
         ["smg_rook"] = "Submetralhadora Rook",
         ["rifle_ranger"] = "Fuzil AR-M Ranger",
@@ -234,7 +235,7 @@ public static class SeedData
         I("tool_fishingrod", "Vara de pescar", ItemCategory.Tool, Rarity.Common, 1.0, dur: true),
         I("tool_lockpick", "Gazua", ItemCategory.Tool, Rarity.Rare, 0.05, 5),
         // Rare
-        I("rare_nvg", "Óculos de visão noturna", ItemCategory.Rare, Rarity.Legendary, 0.9, dur: true),
+        I("rare_nvg", "Óculos de visão noturna térmica", ItemCategory.Rare, Rarity.Legendary, 0.9, dur: true),
         I("rare_bunker_card", "Cartão de acesso ao bunker", ItemCategory.Rare, Rarity.Legendary, 0.01),
         // Keys
         I("key_vehicle", "Chave de veículo", ItemCategory.Key, Rarity.Common, 0.02),

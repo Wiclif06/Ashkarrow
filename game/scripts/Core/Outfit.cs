@@ -212,11 +212,15 @@ public static class Outfit
         if (place == Cargo.Shoulder || longMelee)
         {
             // Flat on the back, diagonal. Rifles point the muzzle up past the right shoulder; long tools the other way.
-            var angle = Mathf.DegToRad(longMelee ? -25f : 62f);
-            basis = longMelee ? new Basis(Vector3.Back, angle) : new Basis(Vector3.Back, angle);
+            // The barrel passes behind the outer edge of the right shoulder blade, well clear of the neck and head:
+            // a shallower slant, the gun low and off to the left, and far enough out to clear the scope and stock.
+            var length = box.Size.X;
+            var angle = Mathf.DegToRad(longMelee ? -25f : length > 1.05f ? 44f : 50f);
+            basis = new Basis(Vector3.Back, angle);
             var centre = longMelee ? new Vector3(0, box.End.Y * 0.45f, 0) : box.GetCenter();
             mesh.Position = -centre;
-            at = new Vector3(0, 0.02f, 0.13f + bagDepth + (longMelee ? 0.02f : 0));
+            var depth = longMelee ? 0.15f : 0.15f + Mathf.Max(0, box.Size.Y - 0.2f) * 0.35f;   // scopes and magazines stand off the back
+            at = new Vector3(longMelee ? 0 : -0.04f, longMelee ? 0.02f : -0.06f, depth + bagDepth);
             bone = "Spine2";
             if (!melee)
             {

@@ -34,6 +34,7 @@ public partial class Minimap : Control
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("Minimap.I");
         var want = Mathf.Lerp(190f, 460f, Mathf.Clamp(Speed / 25f, 0, 1));
         _range = Mathf.Lerp(_range, want, 1 - Mathf.Exp(-(float)delta * 1.5f));
         if (Player?.Invoke() is { } p) _yaw = Mathf.LerpAngle(_yaw, p.Yaw, 1 - Mathf.Exp(-(float)delta * 12));

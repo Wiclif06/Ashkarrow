@@ -40,6 +40,7 @@ public partial class TerrainStreamer : Node3D
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("TerrainStreamer.I");
         if (GetViewport().GetCamera3D() is not { } cam) return;
         var p = cam.GlobalPosition;
 

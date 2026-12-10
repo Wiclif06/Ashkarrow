@@ -445,6 +445,7 @@ public partial class Chest : StaticBody3D
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("Chest.I");
         if (Mathf.IsEqualApprox(_angle, _target)) return;
         // Heavy safe doors swing slower.
         var speed = Kind.Style == "vault" ? 1.1f : Kind.Safe ? 1.8f : 3.5f;

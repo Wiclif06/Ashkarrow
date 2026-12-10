@@ -12,6 +12,13 @@ uniform vec3 mid_color : source_color = vec3(0.015, 0.1, 0.13);
 uniform vec3 shallow_color : source_color = vec3(0.05, 0.26, 0.25);
 uniform vec3 lake_color : source_color = vec3(0.05, 0.10, 0.08);
 
+// Near the camera a dense patch really moves with the waves; the far plane is cut away under it.
+uniform bool displaced = false;
+uniform vec3 patch_center = vec3(0.0);
+uniform float patch_r = 280.0;
+// The waves' clock, set by the game (World/Waves.cs runs the same waves on the CPU for swimmers).
+uniform float wave_time = 0.0;
+
 varying vec3 wpos;
 
 // Sine-free hash: stays precise at the map's large coordinates (sin() of huge arguments turned into blocky squares).
@@ -45,10 +52,24 @@ float wave(vec2 p, float t, float sea, vec2 toShore) {
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	if (displaced) {
+		vec2 p = wpos.xz;
+		float ax = p.x * p.x;
+		float az = p.y * p.y;
+		float e = pow(ax * ax + az * az, 0.25);
+		float sea = smoothstep(coast_r - 450.0, coast_r + 40.0, e);
+		vec2 g = vec2(sign(p.x) * ax * abs(p.x), sign(p.y) * az * abs(p.y));
+		vec2 toShore = -normalize(g + vec2(1e-6));
+		float fade = 1.0 - smoothstep(patch_r * 0.6, patch_r * 0.95, length(p - patch_center.xz));
+		float h = wave(p, wave_time, sea, toShore) * fade;
+		VERTEX.y += h;
+		wpos.y += h;
+	}
 }
 
 void fragment() {
 	vec2 p = wpos.xz;
+	if (!displaced && length(p - patch_center.xz) < patch_r - 3.0) discard;
 	float ax = p.x * p.x;
 	float az = p.y * p.y;
 	float e = pow(ax * ax + az * az, 0.25);
@@ -56,7 +77,7 @@ void fragment() {
 	// Towards the shore: the gradient of the rounded-square norm, pointing inwards.
 	vec2 g = vec2(sign(p.x) * ax * abs(p.x), sign(p.y) * az * abs(p.y));
 	vec2 toShore = -normalize(g + vec2(1e-6));
-	float t = TIME;
+	float t = wave_time;
 
 	// Normal from finite differences (fade the detail with distance to avoid shimmering).
 	float dist = length(VERTEX);
@@ -88,7 +109,9 @@ void fragment() {
 	float edge = 1.0 - smoothstep(0.0, 0.5 + 0.6 * sea, thick);
 	float along = dot(p, toShore);
 	float breaker = smoothstep(0.72, 0.98, sin(along * 0.09 - t * 0.9 + vnoise(p * 0.004) * 6.0)) * (1.0 - smoothstep(0.3, 3.0, thick)) * sea;
-	float foam = clamp(edge * lace + breaker * (0.5 + 0.5 * lace), 0.0, 1.0);
+	// Right by the camera the "thin water" is a swimmer's own hands or something just under the surface, not a
+	// beach: no foam there.
+	float foam = clamp(edge * lace + breaker * (0.5 + 0.5 * lace), 0.0, 1.0) * smoothstep(3.0, 12.0, dist);
 
 	// Refraction: the bottom seen through the surface, bent by the waves and absorbed with depth (red goes first,
 	// then green), so the shallows read turquoise over sand and the open water deepens to blue.
@@ -107,7 +130,7 @@ void fragment() {
 	EMISSION = under * absorb * (1.0 - k) * (1.0 - foam);
 	vec3 body = col * mix(1.0 - absorb, vec3(1.0), k);
 	ALBEDO = mix(body, vec3(0.88, 0.9, 0.9), foam);
-	ROUGHNESS = mix(0.1, 0.7, foam);
+	ROUGHNESS = mix(0.04, 0.7, foam);
 	METALLIC = 0.0;
 	SPECULAR = 0.32;
 	ALPHA = 1.0;

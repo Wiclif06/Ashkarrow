@@ -40,6 +40,7 @@ public partial class MainMenu : Control
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("Screens.I");
         _t += delta;
         var s = _photoHolder.Size;
         if (_photo is not null)
@@ -437,6 +438,7 @@ public partial class DeathScreen : Control
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("Screens.I");
         if (!Visible || !_button.Disabled) return;
         var left = 3.0 - (Time.GetTicksMsec() / 1000.0 - _shownAt);
         if (left <= 0) { _button.Disabled = false; _button.Text = "RENASCER"; }

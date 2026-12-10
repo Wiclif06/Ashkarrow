@@ -46,6 +46,75 @@ public partial class Humanoid : Node3D
             if (_skeleton.GetBoneName(i).EndsWith(suffix)) return _skeleton.GlobalTransform * _skeleton.GetBoneGlobalPose(i).Origin;
         return null;
     }
+    int[]? _hitBones;
+
+    /// <summary>
+    /// Where a ray meets the body as it is drawn this frame (bone capsules of the animated skeleton): distance along
+    /// the ray and the part hit (0 head, 1 torso, 2 arm, 3 leg), or null for a miss. Shots are judged on what the
+    /// shooter sees, not on a stand-in cylinder.
+    /// </summary>
+    public (float T, int Zone)? RayHit(Vector3 from, Vector3 dir, float maxT)
+    {
+        if (_skeleton is null || !IsVisibleInTree()) return null;
+        if (_hitBones is null)
+        {
+            string[] names = ["Head", "Neck", "Hips", "Spine2", "LeftArm", "LeftForeArm", "LeftHand", "RightArm", "RightForeArm", "RightHand",
+                "LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot"];
+            _hitBones = new int[names.Length];
+            for (var n = 0; n < names.Length; n++)
+            {
+                _hitBones[n] = -1;
+                for (var b = 0; b < _skeleton.GetBoneCount(); b++)
+                    if (_skeleton.GetBoneName(b).EndsWith(names[n]) && !_skeleton.GetBoneName(b).EndsWith("Top" + names[n])) { _hitBones[n] = b; break; }
+            }
+        }
+        if (_hitBones.Any(b => b < 0)) return null;
+        var gx = _skeleton.GlobalTransform;
+        Vector3 P(int i) => gx * _skeleton.GetBoneGlobalPose(_hitBones[i]).Origin;
+        var scale = _rig?.Scale.X ?? 1f;
+        var head = P(0); var neck = P(1);
+        var up = (head - neck).Normalized();
+        var crown = head + up * 0.2f * scale;
+        (float T, int Zone)? best = null;
+        void Seg(Vector3 a, Vector3 b, float r, int zone)
+        {
+            if (RaySegment(from, dir, a, b, r * scale) is { } t && t < maxT && (best is null || t < best.Value.T)) best = (t, zone);
+        }
+        Seg(head - up * 0.03f * scale, crown, 0.11f, 0);
+        // Torso: belly to chest, then a narrower upper chest that stops short of the neck (a shot at the jaw is a head shot).
+        var chest = P(3);
+        Seg(P(2), chest, 0.155f, 1);
+        Seg(chest, neck - (neck - chest).Normalized() * 0.05f * scale, 0.12f, 1);
+        Seg(P(4), P(5), 0.065f, 2); Seg(P(5), P(6), 0.055f, 2);
+        Seg(P(7), P(8), 0.065f, 2); Seg(P(8), P(9), 0.055f, 2);
+        Seg(P(10), P(11), 0.09f, 3); Seg(P(11), P(12), 0.065f, 3);
+        Seg(P(13), P(14), 0.09f, 3); Seg(P(14), P(15), 0.065f, 3);
+        return best;
+    }
+
+    /// <summary>Distance along a ray to a capsule (segment a-b, radius r), approximated at the closest approach.</summary>
+    static float? RaySegment(Vector3 o, Vector3 d, Vector3 a, Vector3 b, float r)
+    {
+        var u = b - a;
+        var w = o - a;
+        var uu = u.Dot(u); var ud = u.Dot(d); var uw = u.Dot(w); var dw = d.Dot(w);
+        var den = uu - ud * ud;
+        float s;   // along the segment (0..1)
+        float t;   // along the ray
+        if (den < 1e-6f) { s = 0; t = -dw; }
+        else
+        {
+            s = Mathf.Clamp((uw - ud * dw) / den, 0, 1);
+            t = (a + u * s - o).Dot(d);
+        }
+        if (t < 0) return null;
+        var p = a + u * s;
+        var closest = o + d * t;
+        var dist = closest.DistanceTo(p);
+        if (dist > r) return null;
+        return t - Mathf.Sqrt(r * r - dist * dist);
+    }
+
     BoneAttachment3D? _hand;
     Node3D? _held;
     string _heldId = "";
@@ -88,6 +157,8 @@ public partial class Humanoid : Node3D
     /// <summary>Test hook: force the infected body (Rocketbox avatar name) of the next zombies created.</summary>
     public static string? DebugZombieBody;
 
+    static bool zombieLookEarly(HumanoidStyle s) => s != HumanoidStyle.Survivor;   // the infected show up in scopes far off
+
     bool BuildRig(HumanoidStyle style, string? model)
     {
         var file = RigFiles[style];
@@ -122,7 +193,7 @@ public partial class Humanoid : Node3D
         foreach (var mi in _rig.FindChildren("*", "MeshInstance3D", true, false))
             if (mi is MeshInstance3D m)
             {
-                m.VisibilityRangeEnd = 260; m.VisibilityRangeEndMargin = 20;
+                m.VisibilityRangeEnd = zombieLookEarly(style) ? 1000 : 260; m.VisibilityRangeEndMargin = 20;
                 if (rocket is null) SkinLook.Apply(m, style);
             }
         if (rocket is not null)
@@ -438,7 +509,8 @@ public partial class Humanoid : Node3D
         Play(clip, clip == "death" ? 0.15f : 0.25f);
         // Feet follow the actual movement speed.
         var nominal = clips.TryGetValue(clip, out var c) ? c.Speed : 0;
-        _anim.SpeedScale = nominal > 0 ? Mathf.Clamp(Speed / nominal, 0.5f, 1.8f) : 1f;
+        // The infected shamble: their walk clip is hurried into a lurch instead of a sprint.
+        _anim.SpeedScale = nominal > 0 ? Mathf.Clamp(Speed / nominal, 0.5f, _zombie && clip == "walk" ? 2.4f : 1.8f) : 1f;
         // A limp hurries off the bad leg: that half of the stride plays faster.
         if (_limpW > 0.01f && clip == "walk" && _anim.CurrentAnimationLength > 0)
             _anim.SpeedScale *= 1f + 0.8f * _limpW * Mathf.Max(0, Mathf.Sin((float)(_anim.CurrentAnimationPosition / _anim.CurrentAnimationLength) * Mathf.Tau));
@@ -920,6 +992,7 @@ public partial class Humanoid : Node3D
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("Humanoid.I");
         var d = (float)delta;
         if (_aimTarget >= 0) Aiming = Mathf.MoveToward(Aiming, _aimTarget, d * 6f);
         if (_rig is not null) { UpdateRig(d); return; }

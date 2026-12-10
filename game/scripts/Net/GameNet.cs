@@ -29,6 +29,10 @@ public partial class GameNet : Node
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
     public void Fire(Vector3 origin, Vector3 dir) => Server?.OnFire(Sender(), origin, dir);
 
+    /// <summary>A shot with the client's own judgement of which infected it struck (-1 none), where and on what part.</summary>
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
+    public void FireSeen(Vector3 origin, Vector3 dir, int zombie, Vector3 at, int zone) => Server?.OnFire(Sender(), origin, dir, zombie, at, zone);
+
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
     public void Reload() => Server?.OnReload(Sender());
 
@@ -70,6 +74,15 @@ public partial class GameNet : Node
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
     public void DoorState(int doorId, bool open) => Client?.OnDoorState(doorId, open);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void Shark(int phase, Vector3 at) => Client?.OnShark(phase, at);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void GlassCracked(int windowId, Vector3 at, Vector3 dir) => Client?.OnGlassCracked(windowId, at, dir);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
+    public void GlassBroken(int windowId, Vector3 at, Vector3 dir) => Client?.OnGlassBroken(windowId, at, dir, true);
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true)]
     public void UseStructure(string kind, string id, string arg) => Server?.OnUseStructure(Sender(), kind, id, arg);

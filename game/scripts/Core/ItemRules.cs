@@ -235,7 +235,7 @@ public static class ItemRules
     public const float LimbMultiplier = 0.7f;
 
     /// <summary>Where a bullet landed on a body.</summary>
-    public enum HitZone { Head, Body, Limb }
+    public enum HitZone { Head, Body, Limb, Leg }
 
     /// <summary>
     /// Firearm shots needed to kill an infected from full health with a typical rifle (head, body, arms/legs).
@@ -281,7 +281,8 @@ public static class ItemRules
     /// third in the body; the rest scale with their damage.</summary>
     public static float ZombieShare(WeaponDef w, HitZone zone, int pellets, float distance) => zone == HitZone.Head
         ? 1f
-        : IsSniper(w) ? 0.5f                     // sniper rounds: two anywhere on the body, one in the head
+        : w.Ammo == "ammo_50" ? 1f               // a .50 round kills wherever it lands
+        : IsSniper(w) ? (zone == HitZone.Body ? 0.75f : 0.5f)   // .308 sniper: two anywhere (body: one more weakens it badly)
         : w.Damage * pellets * Falloff(w, distance) / 34f / ShotsToKill(zone, false);
 
     public static bool IsSniper(WeaponDef w) => w.ItemId.StartsWith("sniper");

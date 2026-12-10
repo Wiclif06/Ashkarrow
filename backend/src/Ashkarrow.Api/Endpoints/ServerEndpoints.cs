@@ -173,6 +173,7 @@ public static class ServerEndpoints
         });
         s.MapPost("/items/move", (MoveItemRequest r, InventoryService inv, CancellationToken ct) => inv.MoveAsync(r, ct));
         s.MapPost("/items/{id:guid}/drop", (Guid id, DropItemRequest r, InventoryService inv, CancellationToken ct) => inv.DropAsync(id, r, ct));
+        s.MapPost("/loot/pile", (SpawnPileRequest r, InventoryService inv, CancellationToken ct) => inv.SpawnPileAsync(r, ct));
         s.MapPost("/items/consume", (ConsumeRequest r, InventoryService inv, CancellationToken ct) => inv.ConsumeAsync(r.OperationId, r.ItemId, r.Quantity, r.ActorCharacterId, ct));
         s.MapPost("/items/{id:guid}/attach", (Guid id, AttachRequest r, InventoryService inv, CancellationToken ct) => inv.AttachAsync(r.OperationId, id, r.AccessoryItemId, r.ActorCharacterId, ct));
         s.MapPost("/items/{id:guid}/detach", (Guid id, DetachRequest r, InventoryService inv, CancellationToken ct) => inv.DetachAsync(r.OperationId, id, r.ActorCharacterId, ct, r.Accessory));

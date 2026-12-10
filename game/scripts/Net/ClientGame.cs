@@ -34,7 +34,53 @@ public partial class ClientGame : Node3D
     readonly Dictionary<int, string> _held = new();
     readonly Dictionary<int, string> _looks = new();
     readonly Dictionary<int, (Humanoid Body, Vector3 Target, float Yaw, double NextGroan)> _zombies = new();
-    readonly Dictionary<string, (Node3D Node, Vector3 Pos, string Item, string Name)> _loot = new();
+    /// <summary>Every loot spot / pile on the map; only those near the camera have a model in the scene (<see cref="StreamLoot"/>).</summary>
+    readonly Dictionary<string, (Node3D? Node, Vector3 Pos, string Item, string Name)> _loot = new();
+    double _nextLootStream;
+    readonly List<string> _nearLoot = new();
+    readonly List<DoorDef> _nearDoors = new();
+    public int DebugLootModels => _loot.Values.Count(l => l.Node is not null);
+
+    /// <summary>
+    /// Builds the models of the items lying within 75 m of the camera and frees those beyond 95 m. (All 16 000 spots
+    /// of the map as live models were most of the scene: hundreds of thousands of nodes processed every frame.)
+    /// </summary>
+    void StreamLoot()
+    {
+        var now = Time.GetTicksMsec() / 1000.0;
+        if (now < _nextLootStream) return;
+        _nextLootStream = now + 0.35;
+        var eye = GetViewport().GetCamera3D()?.GlobalPosition ?? _me?.GlobalPosition ?? Vector3.Zero;
+        var built = 0;
+        // Shortlists for the per-frame interaction search (15 000 items and thousands of doors are too many to
+        // scan every frame): what lies within 12 m of the player, refreshed with the streaming.
+        var me = _me?.GlobalPosition ?? eye;
+        _nearLoot.Clear();
+        _nearDoors.Clear();
+        if (_world is not null)
+            foreach (var def in _world.Doors)
+                if (def.Center.DistanceSquaredTo(me) < 12f * 12f) _nearDoors.Add(def);
+        foreach (var id in _loot.Keys.ToList())
+        {
+            var l = _loot[id];
+            var d2 = l.Pos.DistanceSquaredTo(eye);
+            if (l.Item != "" && l.Pos.DistanceSquaredTo(me) < 12f * 12f) _nearLoot.Add(id);
+            if (l.Node is null && l.Item != "" && d2 < 75f * 75f && built < 120)
+            {
+                var anchor = new Node3D { Name = "Loot" };
+                AddChild(anchor);
+                anchor.GlobalPosition = l.Pos;
+                anchor.AddChild(GroundItems.Build(l.Item, id));
+                _loot[id] = l with { Node = anchor };
+                built++;
+            }
+            else if (l.Node is not null && (d2 > 95f * 95f || l.Item == ""))
+            {
+                l.Node.QueueFree();
+                _loot[id] = l with { Node = null };
+            }
+        }
+    }
     readonly Dictionary<string, (Node3D Node, Vector3 Pos)> _corpses = new();
 
     string _weapon = "fists";
@@ -173,6 +219,8 @@ public partial class ClientGame : Node3D
         if (w.TryGetProperty("doors", out var openDoors))
             foreach (var d in openDoors.EnumerateArray())
                 if (_world.DoorNodes.TryGetValue(d.GetInt32(), out var door)) door.SetOpen(true, instant: true);
+        if (w.TryGetProperty("glass", out var broken))
+            foreach (var g in broken.EnumerateArray()) OnGlassBroken(g.GetInt32(), Vector3.Zero, Vector3.Zero, false);
         foreach (var c in w.GetProperty("corpses").EnumerateArray())
             OnCorpseAdded(c.GetProperty("c").GetString()!, Vec(c.GetProperty("p")), c.GetProperty("n").GetString()!, c.GetProperty("m").GetString()!);
         foreach (var p in w.GetProperty("players").EnumerateArray())
@@ -184,6 +232,7 @@ public partial class ClientGame : Node3D
         }
 
         _me = new LocalPlayer { Name = "LocalPlayer", Perspective = w.GetProperty("perspective").GetString()!, Model = w.GetProperty("model").GetString()! };
+        _me.RoadDistance = (x, z) => _world?.RoadDistance(x, z) ?? float.MaxValue;
         _inv.Model = _me.Model;
         _me.SetOutfit(_looks.GetValueOrDefault(Multiplayer.GetUniqueId(), ""));
         _me.SendMove = (pos, yaw, pitch, flags) => ToServer(GameNet.MethodName.Move, pos, yaw, pitch, flags);
@@ -354,6 +403,8 @@ public partial class ClientGame : Node3D
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("ClientGame.I");
+        StreamLoot();
         var t = (float)Math.Min(delta * 12, 1);
         foreach (var (_, o) in _others)
         {
@@ -365,7 +416,8 @@ public partial class ClientGame : Node3D
         foreach (var (_, z) in _zombies)
         {
             // Far infected are hidden and not animated (skinning 240 characters every frame costs more than drawing them).
-            var far = z.Target.DistanceSquaredTo(eye) > 170f * 170f;
+            var reach = _me?.ScopeView == true ? 950f : 170f;   // through a scope the far ones are drawn too
+            var far = z.Target.DistanceSquaredTo(eye) > reach * reach;
             if (far == z.Body.Visible)
             {
                 z.Body.Visible = !far;
@@ -405,9 +457,9 @@ public partial class ClientGame : Node3D
             return dist * (1.75f - 0.75f * facing);
         }
         var bestScore = float.MaxValue;
-        foreach (var (id, l) in _loot)
+        foreach (var id in _nearLoot)
         {
-            if (l.Item == "") continue;   // empty spot: nothing lies there
+            if (!_loot.TryGetValue(id, out var l) || l.Item == "") continue;   // empty spot: nothing lies there
             var d = l.Pos.DistanceTo(_me.GlobalPosition);
             if (d >= 2.6f) continue;
             var sc = Score(l.Pos, d);
@@ -423,7 +475,7 @@ public partial class ClientGame : Node3D
         if (_world is not null)
         {
             var chest = _me.GlobalPosition + Vector3.Up;
-            foreach (var def in _world.Doors)
+            foreach (var def in _nearDoors)
             {
                 var dd = def.Center.DistanceTo(chest);
                 if (dd >= 1.9f) continue;
@@ -446,13 +498,19 @@ public partial class ClientGame : Node3D
         // Firing (automatic weapons fire while held).
         var w = ItemRules.Weapons.GetValueOrDefault(_weapon, ItemRules.Fists);
         var wantsFire = w.Mode == FireMode.Auto ? Input.IsActionPressed("fire") : Input.IsActionJustPressed("fire");
-        if (wantsFire && CanAct() && !_me.Consuming && !_me.Mantling && !IsReloading && Time.GetTicksMsec() / 1000.0 >= _nextShot)
+        if (wantsFire && CanAct() && !_me.Swimming && !_me.Consuming && !_me.Mantling && !IsReloading && Time.GetTicksMsec() / 1000.0 >= _nextShot)
         {
             _nextShot = Time.GetTicksMsec() / 1000.0 + w.SecondsPerShot;
             var origin = _me.ShotOrigin;
             var aim = AimTarget(_me.AimPoint(w.Range));
             var dir = (aim - origin).Normalized();
-            ToServer(GameNet.MethodName.Fire, origin, dir);
+            // Infected are judged here, on the bodies as drawn (what was aimed at); the server checks the claim.
+            if (w.Mode == FireMode.Melee) ToServer(GameNet.MethodName.Fire, origin, dir);
+            else
+            {
+                var seen = SeenZombie(aim, w.Range);
+                ToServer(GameNet.MethodName.FireSeen, origin, dir, seen?.Id ?? -1, seen?.At ?? Vector3.Zero, seen?.Zone ?? 0);
+            }
             DebugShotsSent++;
             if (w.Mode == FireMode.Melee) _me.Swing();
             else if (_mag > 0)
@@ -465,6 +523,9 @@ public partial class ClientGame : Node3D
             }
         }
         if (Input.IsActionJustPressed("light") && CanAct()) _me.ToggleTorch();
+        if (Input.IsActionJustPressed("nvg") && CanAct()) ToggleThermal();
+        if (_thermal) ThermalTick();
+        Underwater();
         var aiming = (Input.IsActionPressed("aim") && CanAct() || DebugForceAim) && w.Mode != FireMode.Melee && _weapon != "";
         _me.Aiming = aiming;
         // Magnified scopes: once the rifle is at the eye, the view goes through the scope (picture + real zoom).
@@ -481,9 +542,77 @@ public partial class ClientGame : Node3D
         }
     }
 
+    // ------------------------------------------------------------------ thermal night vision (rare_nvg, key N)
+
+    bool _thermal;
+    CanvasLayer? _thermalLayer;
+    ShaderMaterial? _thermalPost;
+    static ShaderMaterial? _bodyHeat;
+    double _nextThermalScan;
+    readonly List<GeometryInstance3D> _heated = new();
+    public bool ThermalOn => _thermal;
+    public void DebugThermalPost(bool on) { if (_thermalLayer is not null) _thermalLayer.Visible = on; }
+
+    bool HasNightVision()
+    {
+        if (_lastInventory is not { } inv || !inv.TryGetProperty("items", out var items)) return false;
+        foreach (var it in items.EnumerateArray())
+            if (it.GetProperty("definitionId").GetString() == "rare_nvg") return true;
+        return false;
+    }
+
+    public void ToggleThermal()
+    {
+        if (!_thermal && !HasNightVision()) { _hud.Notice("Você precisa dos óculos de visão noturna térmica.", Ui.Muted); return; }
+        SetThermal(!_thermal);
+        Sfx.Play2D(this, _thermal ? "beep" : "click", -12, _thermal ? 1.3f : 1f);
+        _hud.Notice(_thermal ? "Visão térmica ligada (N)" : "Visão térmica desligada", Ui.Muted);
+    }
+
+    void SetThermal(bool on)
+    {
+        _thermal = on;
+        _atmo.NightVision = on;
+        if (on && _thermalLayer is null)
+        {
+            _thermalPost = new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/thermal_post.gdshader") };
+            _thermalLayer = new CanvasLayer { Name = "Thermal", Layer = -1 };
+            _thermalLayer.AddChild(new ColorRect { Material = _thermalPost, MouseFilter = Control.MouseFilterEnum.Ignore, AnchorRight = 1, AnchorBottom = 1 });
+            AddChild(_thermalLayer);
+        }
+        if (_thermalLayer is not null) _thermalLayer.Visible = on;
+        if (!on)
+        {
+            foreach (var g in _heated) if (IsInstanceValid(g)) g.MaterialOverlay = null;
+            _heated.Clear();
+        }
+        _nextThermalScan = 0;
+    }
+
+    /// <summary>Living bodies glow hot (the dead cool off); the goggles switch off if they leave the backpack.</summary>
+    void ThermalTick()
+    {
+        var now = Time.GetTicksMsec() / 1000.0;
+        _thermalPost?.SetShaderParameter("time_seed", (float)(now % 100));
+        if (now < _nextThermalScan) return;
+        _nextThermalScan = now + 0.3;
+        if (!HasNightVision()) { SetThermal(false); _hud.Notice("Visão térmica desligada", Ui.Muted); return; }
+        _bodyHeat ??= new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/thermal_body.gdshader") };
+        foreach (var g in _heated) if (IsInstanceValid(g)) g.MaterialOverlay = null;
+        _heated.Clear();
+        void Heat(Humanoid body)
+        {
+            if (body.Dead || !body.Visible) return;
+            foreach (var n in body.FindChildren("*", "GeometryInstance3D", true, false))
+                if (n is GeometryInstance3D g && g is MeshInstance3D) { g.MaterialOverlay = _bodyHeat; _heated.Add(g); }
+        }
+        foreach (var (_, z) in _zombies) Heat(z.Body);
+        foreach (var (_, o) in _others) Heat(o.Body);
+    }
+
     float _scopeZoom = 1;
     public float ScopeZoom => _scopeZoom;
-    public void DebugScopeWheel(bool zoomIn) => _scopeZoom = Mathf.Clamp(_scopeZoom * (zoomIn ? 1.15f : 1 / 1.15f), 1f, _weapon.StartsWith("sniper") ? 3f : 1.75f);
+    public void DebugScopeWheel(bool zoomIn) => _scopeZoom = Mathf.Clamp(_scopeZoom * (zoomIn ? 1.15f : 1 / 1.15f), 1f, _weapon == "sniper_longwatch" ? 4f : _weapon.StartsWith("sniper") ? 3f : 1.75f);
 
     /// <summary>Clear line from the eye to the item: no wall, floor or closed door in between.</summary>
     bool CanReach(Vector3 from, Vector3 to)
@@ -500,7 +629,6 @@ public partial class ClientGame : Node3D
     public override void _UnhandledInput(InputEvent e)
     {
         if (_me is null) return;
-        if (e is InputEventKey { Pressed: true, Echo: false, PhysicalKeycode: Key.F3 }) { Graphics.Set(showFps: !Graphics.ShowFps); return; }
         if (e.IsActionPressed("ui_cancel"))
         {
             if (KeypadOpen) CloseKeypad();
@@ -527,7 +655,7 @@ public partial class ClientGame : Node3D
         else if (_me.ScopeView && e is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown } wheel)
         {
             // Variable-power scope: the wheel turns the magnification ring (snipers go much further).
-            var max = _weapon.StartsWith("sniper") ? 3f : 1.75f;
+            var max = _weapon == "sniper_longwatch" ? 4f : _weapon.StartsWith("sniper") ? 3f : 1.75f;
             _scopeZoom = Mathf.Clamp(_scopeZoom * (wheel.ButtonIndex == MouseButton.WheelUp ? 1.15f : 1 / 1.15f), 1f, max);
             Sfx.Play2D(this, "click", -18, 1.8f);
             GetViewport().SetInputAsHandled();
@@ -602,6 +730,82 @@ public partial class ClientGame : Node3D
         }
         if (best is null) { _hud.Notice(slot switch { 1 => "Sem arma longa na mochila.", 2 => "Sem pistola na mochila.", _ => "Sem arma branca na mochila." }, Ui.Muted); return; }
         ToServer(GameNet.MethodName.Equip, best);
+    }
+
+    ColorRect? _underwater;
+
+    /// <summary>Camera below the sea or lake surface: everything goes murky green-blue.</summary>
+    void Underwater()
+    {
+        if (GetViewport().GetCamera3D() is not { } cam || _world is null) return;
+        var c = cam.GlobalPosition;
+        var under = c.Y < WorldGen.WaterLevel + 1.2f && c.Y < Waves.Surface(c) - 0.03f && _world.Height(c.X, c.Z) < WorldGen.WaterLevel;
+        if (under && _underwater is null)
+        {
+            var layer = new CanvasLayer { Name = "Underwater", Layer = -2 };
+            _underwater = new ColorRect { Color = new Color(0.05f, 0.22f, 0.24f, 0.78f), MouseFilter = Control.MouseFilterEnum.Ignore, AnchorRight = 1, AnchorBottom = 1 };
+            layer.AddChild(_underwater);
+            AddChild(layer);
+        }
+        if (_underwater is not null && _underwater.Visible != under) _underwater.Visible = under;
+    }
+
+    Shark? _shark;
+    /// <summary>Test hook: the shark's state as this client sees it ("" when none).</summary>
+    public Vector3? DebugSharkAt => _shark is not null && IsInstanceValid(_shark) ? _shark.GlobalPosition : null;
+    public string DebugShark => _shark is not null && IsInstanceValid(_shark) ? _shark.State.ToString() : "";
+
+    /// <summary>The open sea's shark: 1 = it comes circling, 2 = it strikes, 0 = it gives up and swims off.</summary>
+    public void OnShark(int phase, Vector3 at)
+    {
+        if (_me is null) return;
+        if (phase == 1)
+        {
+            if (_shark is not null && IsInstanceValid(_shark)) _shark.QueueFree();
+            var start = at + new Vector3(18, 0, 0).Rotated(Vector3.Up, (float)GD.RandRange(0, Mathf.Tau));
+            _shark = new Shark { Name = "Shark", Prey = _me, Position = start with { Y = WorldGen.WaterLevel - 0.5f } };
+            AddChild(_shark);
+            Sfx.Play2D(this, "groan_low", -14, 0.45f);
+        }
+        else if (_shark is not null && IsInstanceValid(_shark))
+        {
+            if (phase == 2)
+            {
+                _shark.Attack();
+                _me.Shake(1.2f);
+                Burst(at + Vector3.Up * 1.2f, new Color(0.45f, 0.02f, 0.02f), 40);
+                Sfx.PlayAt(this, "impact_meat", at, 4, 0.7f, 60);
+            }
+            else _shark.Leave();
+        }
+    }
+
+    readonly Dictionary<int, List<Node3D>> _glassCracks = new();
+    /// <summary>Test hooks: cracks drawn and panes seen shattering.</summary>
+    public int DebugGlassCracks, DebugGlassShattered;
+
+    public void OnGlassCracked(int id, Vector3 at, Vector3 dir)
+    {
+        if (_world is null || id < 0 || id >= _world.Windows.Count) return;
+        var crack = GlassFx.Crack(_world.Windows[id], at, dir);
+        AddChild(crack);
+        if (!_glassCracks.TryGetValue(id, out var list)) _glassCracks[id] = list = [];
+        list.Add(crack);
+        DebugGlassCracks++;
+        Sfx.PlayAt(this, "glass_crack", at, -2, (float)GD.RandRange(0.9, 1.15), 70);
+    }
+
+    public void OnGlassBroken(int id, Vector3 at, Vector3 dir, bool fx)
+    {
+        if (_world is null || id < 0 || id >= _world.Windows.Count) return;
+        _world.BreakWindow(id);
+        if (_glassCracks.Remove(id, out var list))
+            foreach (var c in list) if (IsInstanceValid(c)) c.QueueFree();
+        if (!fx) return;
+        var win = _world.Windows[id];
+        AddChild(GlassFx.Shatter(win, at, dir));
+        DebugGlassShattered++;
+        Sfx.PlayAt(this, "glass_break", win.Xf.Origin, 3, (float)GD.RandRange(0.92, 1.08), 110);
     }
 
     public void OnDoorState(int id, bool open)
@@ -845,7 +1049,8 @@ public partial class ClientGame : Node3D
             case "shadows": foreach (var l in _atmo.GetChildren().OfType<DirectionalLight3D>()) l.ShadowEnabled = on && l.LightEnergy > 0.2f; break;
             case "grass": foreach (var g in GetChildren().OfType<GrassField>()) g.Visible = on; break;
             case "vegetation":
-                foreach (var m in GetNode("WorldVisual").GetChildren().OfType<MultiMeshInstance3D>()) m.Visible = on;
+                if (_world?.Streamer is { } streamer) streamer.ForceAll(on);
+                else foreach (var m in GetNode("WorldVisual").GetChildren().OfType<MultiMeshInstance3D>()) m.Visible = on;
                 break;
             case "terrain":
                 foreach (var m in GetNode("WorldVisual").GetChildren().OfType<MeshInstance3D>().Where(n => n.Name.ToString().StartsWith("Terrain"))) m.Visible = on;
@@ -885,15 +1090,13 @@ public partial class ClientGame : Node3D
     public Vector3 DebugFloatingAt;
     void AddLoot(string id, Vector3 pos, string item, string name)
     {
-        var anchor = new Node3D { Name = "Loot" };
-        AddChild(anchor);
         // Rest it on the real floor: a pile reported a little high (or a spot whose shelf is gone) must not float.
         var floor = FloorSnap.Snap(this, pos, 0.25f, 2.5f);
         if (floor.Y < pos.Y - 0.12f) { DebugFloatingLoot++; DebugFloatingAt = pos; }
         if (floor.Y < pos.Y + 0.3f) pos = floor;
-        anchor.GlobalPosition = pos;
-        _loot[id] = (anchor, pos, "", "");
+        _loot[id] = (null, pos, "", "");
         OnLootState(id, item, name);
+        _nextLootStream = 0;
     }
 
     /// <summary>Items lying within reach of the local player, nearest first (inventory "No chão" panel).</summary>
@@ -916,10 +1119,12 @@ public partial class ClientGame : Node3D
     public void OnLootState(string id, string item, string name)
     {
         if (!_loot.TryGetValue(id, out var l)) return;
-        if (l.Item != item)
+        if (l.Item != item && l.Node is not null)
         {
-            foreach (var c in l.Node.GetChildren()) c.QueueFree();
-            if (item != "") l.Node.AddChild(GroundItems.Build(item, id));
+            // The model is rebuilt by the streaming pass (now, if it is close).
+            l.Node.QueueFree();
+            l = l with { Node = null };
+            _nextLootStream = 0;
         }
         _loot[id] = l with { Item = item, Name = name };
     }
@@ -967,9 +1172,12 @@ public partial class ClientGame : Node3D
                 foreach (var o in _others.Values)
                     if (o.Body.GlobalPosition.DistanceTo(a - Vector3.Up * 1.5f) < 1.2f) { o.Body.TriggerSlash(); break; }
                 break;
-            case 2: Burst(a, new Color(0.35f, 0.02f, 0.02f), 14); Sfx.PlayAt(this, "hit", a, -8); break;
-            case 3: Ashkarrow.World.Explosion.Impact(this, a, b); break;
-            case 7: Sfx.PlayAt(this, "reload", a, -6); break;
+            case 2: Burst(a, new Color(0.35f, 0.02f, 0.02f), 14); Sfx.PlayAt(this, "impact_meat", a, -8, (float)GD.RandRange(0.9, 1.1), 35); break;
+            case 3:
+                Ashkarrow.World.Explosion.Impact(this, a, b);
+                Sfx.PlayAt(this, ImpactSound(a), a, -12, (float)GD.RandRange(0.85, 1.2), 45);
+                break;
+            case 7: Sfx.PlayAt(this, ReloadSound((int)b.X), a, -4, 1, 25); break;
             case 12: Sfx.Play2D(this, "reload", -10, 0.7f); break;   // screwing a suppressor on/off
             case 13:
                 // Someone with a fever coughs (the local player: the view jerks with it).
@@ -983,6 +1191,29 @@ public partial class ClientGame : Node3D
             case 11: _hud.HitMarker(true); Sfx.Play2D(this, "hit", -6, 0.8f); break;
         }
     }
+
+    /// <summary>Bullet hitting the world: dull stone on the ground and walls, wood or metal when something of that
+    /// kind is right there (judged by the collider's name).</summary>
+    string ImpactSound(Vector3 at)
+    {
+        var hit = GetWorld3D().DirectSpaceState.IntersectShape(new PhysicsShapeQueryParameters3D
+        {
+            Shape = new SphereShape3D { Radius = 0.08f }, Transform = new Transform3D(Basis.Identity, at), CollisionMask = Ashkarrow.World.WorldGen.LayerWorld,
+        }, 1);
+        if (hit.Count > 0 && hit[0]["collider"].AsGodotObject() is Node n)
+        {
+            var name = (n.Name.ToString() + " " + n.GetParent()?.Name).ToLowerInvariant();
+            if (name.Contains("car") || name.Contains("vehicle") || name.Contains("metal") || name.Contains("pump") || name.Contains("container")) return "impact_metal";
+            if (name.Contains("door") || name.Contains("wood") || name.Contains("crate") || name.Contains("fence")) return "impact_wood";
+        }
+        return "impact_stone";
+    }
+
+    /// <summary>Recorded reload for a weapon class (sent by the server in the reload effect).</summary>
+    static string ReloadSound(int kind) => kind switch
+    {
+        1 => "reload_smg", 2 => "reload_rifle", 3 => "reload_shotgun", 4 => "reload_bolt", _ => "reload_pistol",
+    };
 
     /// <summary>
     /// Shot visuals: the bullet's streak from the muzzle (not the eye — the shooter's own view would hide it), and
@@ -1021,6 +1252,53 @@ public partial class ClientGame : Node3D
         var o = _me!.ShotOrigin;
         return (o, (AimTarget(_me.AimPoint(w.Range)) - o).Normalized());
     }
+
+    /// <summary>The infected the crosshair ray strikes before anything solid: its id, the point and the body part.</summary>
+    (int Id, Vector3 At, int Zone)? SeenZombie(Vector3 aim, float range)
+    {
+        var cam = _me!.Camera.GlobalPosition;
+        return SeenZombie(cam, (aim - cam).Normalized(), cam.DistanceTo(_me.AimPoint(range)));
+    }
+
+    /// <summary>Test hook: fire the equipped gun from the eye straight at a world point, judged like a real shot.</summary>
+    public void DebugFireSeenAt(Vector3 target)
+    {
+        if (_me is null) return;
+        var cam = _me.Camera.GlobalPosition;
+        var fwd = (target - cam).Normalized();
+        var q = PhysicsRayQueryParameters3D.Create(cam, cam + fwd * 300, 1);
+        q.Exclude = [_me.GetRid()];
+        var wall = _me.GetWorld3D().DirectSpaceState.IntersectRay(q);
+        var wallT = wall.Count > 0 ? cam.DistanceTo((Vector3)wall["position"]) : 300;
+        var seen = SeenZombie(cam, fwd, wallT);
+        ToServer(GameNet.MethodName.FireSeen, _me.ShotOrigin, ((cam + fwd * 50) - _me.ShotOrigin).Normalized(), seen?.Id ?? -1, seen?.At ?? Vector3.Zero, seen?.Zone ?? 0);
+    }
+
+    /// <summary>Test hook: world position of a bone of the nearest infected body as drawn here (null: none).</summary>
+    public Vector3? DebugZombieBone(string suffix, bool dead = false)
+    {
+        if (_me is null) return null;
+        var z = _zombies.Values.Where(v => v.Body.Dead == dead).OrderBy(v => v.Body.GlobalPosition.DistanceTo(_me.GlobalPosition)).FirstOrDefault();
+        return z.Body is null ? null : z.Body.DebugBone(suffix);
+    }
+
+    public int DebugDeadBodies => _zombies.Values.Count(z => z.Body.Dead);
+
+    (int Id, Vector3 At, int Zone)? SeenZombie(Vector3 cam, Vector3 fwd, float wallT)
+    {
+        (int Id, Vector3 At, int Zone)? best = null;
+        var bestT = wallT + 0.05f;
+        foreach (var (id, z) in _zombies)
+        {
+            if (z.Body.Dead || !z.Body.Visible) continue;
+            if ((z.Body.GlobalPosition + Vector3.Up - cam).Length() > bestT + 2f) continue;
+            if (z.Body.RayHit(cam, fwd, bestT) is { } h && h.T < bestT) { bestT = h.T; best = (id, cam + fwd * h.T, h.Zone); }
+        }
+        DebugSeenZone = best?.Zone ?? -1;
+        return best;
+    }
+
+    public int DebugSeenZone = -1;
 
     Vector3 AimTarget(Vector3 worldHit)
     {

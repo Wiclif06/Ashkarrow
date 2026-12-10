@@ -331,10 +331,15 @@ public partial class Vehicle : VehicleBody3D
         // Top of the doors (the body is solid up to here): the cabin trim sits on it.
         var belt = Type switch { "Sedan" => 0.96f, "Pickup4x4" => 1.2f, _ => hips.Y + 0.46f };
         var inner = l.Width - 0.34f;
-        var dashMat = new StandardMaterial3D { AlbedoColor = new Color(0.06f, 0.06f, 0.065f), Roughness = 0.9f };
-        var trimMat = new StandardMaterial3D { AlbedoColor = new Color(0.13f, 0.125f, 0.12f), Roughness = 0.8f };
-        var glassMat = new StandardMaterial3D { AlbedoColor = new Color(0.02f, 0.025f, 0.03f), Roughness = 0.1f, Metallic = 0.5f };
-        var gaugeMat = new StandardMaterial3D { AlbedoColor = new Color(0.9f, 0.9f, 0.85f), EmissionEnabled = true, Emission = new Color(0.9f, 0.55f, 0.2f), EmissionEnergyMultiplier = 0.4f };
+        // Grained dark-grey plastics, a lighter cloth on the doors and seats, a leather wheel that catches the light.
+        var grain = new NoiseTexture2D { Width = 256, Height = 256, Seamless = true, Noise = new FastNoiseLite { Frequency = 0.35f } };
+        var dashMat = new StandardMaterial3D { AlbedoColor = new Color(0.16f, 0.16f, 0.165f), Roughness = 0.72f, RoughnessTexture = grain, Uv1Scale = new Vector3(6, 6, 6) };
+        var trimMat = new StandardMaterial3D { AlbedoColor = new Color(0.33f, 0.31f, 0.29f), Roughness = 0.95f, AlbedoTexture = grain, Uv1Scale = new Vector3(3, 3, 3) };
+        var leatherMat = new StandardMaterial3D { AlbedoColor = new Color(0.07f, 0.065f, 0.06f), Roughness = 0.42f, ClearcoatEnabled = true, Clearcoat = 0.25f, ClearcoatRoughness = 0.5f };
+        var glassMat = new StandardMaterial3D { AlbedoColor = new Color(0.05f, 0.055f, 0.06f), Roughness = 0.25f, Metallic = 0.6f };
+        var mirrorMat = new StandardMaterial3D { AlbedoColor = new Color(0.7f, 0.72f, 0.74f), Roughness = 0.04f, Metallic = 1f };
+        var gaugeMat = new StandardMaterial3D { AlbedoColor = new Color(0.03f, 0.03f, 0.035f), EmissionEnabled = true, Emission = new Color(0.08f, 0.07f, 0.05f), Roughness = 0.2f };
+        var ringMat = new StandardMaterial3D { AlbedoColor = new Color(0.9f, 0.9f, 0.88f), EmissionEnabled = true, Emission = new Color(1f, 0.62f, 0.25f), EmissionEnergyMultiplier = 0.9f };
         var root = new Node3D { Name = "Interior" };
         AddChild(root);
         void Box(Material m, Vector3 size, Vector3 at, float pitch = 0) =>
@@ -348,11 +353,42 @@ public partial class Vehicle : VehicleBody3D
         Box(dashMat, new Vector3(inner, 0.1f, z1 - z0), new Vector3(0, belt + 0.05f, (z0 + z1) / 2));
         Box(trimMat, new Vector3(inner, 0.2f, 0.06f), new Vector3(0, belt - 0.02f, z0 - 0.02f), 0.25f);
         // Instrument binnacle in front of the driver with the dials, and the air vents.
-        Box(dashMat, new Vector3(0.42f, 0.09f, 0.22f), new Vector3(hips.X, belt + 0.13f, z0 + 0.07f));
-        foreach (var dx in new[] { -0.09f, 0.09f })
-            root.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.05f, BottomRadius = 0.05f, Height = 0.01f, Material = gaugeMat }, Position = new Vector3(hips.X + dx, belt + 0.09f, z0 - 0.02f), Rotation = new Vector3(Mathf.Pi / 2 - 0.35f, 0, 0) });
-        foreach (var vx in new[] { -0.18f, 0.18f })
-            Box(glassMat, new Vector3(0.12f, 0.05f, 0.02f), new Vector3(vx, belt + 0.0f, z0 - 0.05f), 0.25f);
+        // The binnacle: a low hood over the two dials (dark faces, lit rings and needles).
+        Box(dashMat, new Vector3(0.34f, 0.03f, 0.16f), new Vector3(hips.X, belt + 0.205f, z0 + 0.06f), -0.12f);
+        Box(dashMat, new Vector3(0.34f, 0.12f, 0.03f), new Vector3(hips.X, belt + 0.14f, z0 + 0.13f));
+        foreach (var dx in new[] { -0.08f, 0.08f })
+        {
+            var at = new Vector3(hips.X + dx, belt + 0.15f, z0 + 0.1f);
+            var tilt = new Vector3(Mathf.Pi / 2 - 0.3f, 0, 0);
+            root.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.055f, BottomRadius = 0.055f, Height = 0.006f, Material = gaugeMat }, Position = at, Rotation = tilt });
+            root.AddChild(new MeshInstance3D { Mesh = new TorusMesh { InnerRadius = 0.05f, OuterRadius = 0.056f, Rings = 24, RingSegments = 4, Material = ringMat }, Position = at + new Vector3(0, 0.001f, -0.004f), Rotation = tilt });
+            root.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.004f, 0.045f, 0.003f), Material = ringMat }, Position = at + new Vector3(0, 0.008f, -0.006f), Rotation = new Vector3(-0.3f, 0, dx < 0 ? 0.9f : -0.5f) });
+        }
+        // Centre stack: vents, a radio and the climate knobs; round vents at the dashboard's ends.
+        Box(dashMat, new Vector3(0.24f, 0.26f, 0.08f), new Vector3(0, belt - 0.1f, z0 + 0.02f));
+        foreach (var vx in new[] { -0.06f, 0.06f })
+            Box(glassMat, new Vector3(0.09f, 0.04f, 0.01f), new Vector3(vx, belt + 0.0f, z0 - 0.025f));
+        Box(glassMat, new Vector3(0.18f, 0.05f, 0.01f), new Vector3(0, belt - 0.07f, z0 - 0.025f));
+        foreach (var kx in new[] { -0.07f, 0f, 0.07f })
+            root.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.016f, BottomRadius = 0.018f, Height = 0.02f, Material = glassMat }, Position = new Vector3(kx, belt - 0.16f, z0 - 0.03f), Rotation = new Vector3(Mathf.Pi / 2, 0, 0) });
+        foreach (var vx in new[] { inner / 2 - 0.1f, -inner / 2 + 0.1f })
+        {
+            root.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.045f, BottomRadius = 0.045f, Height = 0.03f, Material = dashMat }, Position = new Vector3(vx, belt + 0.0f, z0 - 0.01f), Rotation = new Vector3(Mathf.Pi / 2, 0, 0) });
+            root.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.034f, BottomRadius = 0.034f, Height = 0.032f, Material = glassMat }, Position = new Vector3(vx, belt + 0.0f, z0 - 0.012f), Rotation = new Vector3(Mathf.Pi / 2, 0, 0) });
+        }
+        // Seen from the seat the solid body is hollow (its faces point outwards): close the cabin below the belt
+        // with the lower dashboard, the footwell floor and the door cards.
+        var floorY = hips.Y - 0.28f;
+        var back = hips.Z - 1.1f;
+        Box(dashMat, new Vector3(inner, belt - floorY, 0.05f), new Vector3(0, (belt + floorY) / 2, z0 + 0.09f));
+        var carpet = new StandardMaterial3D { AlbedoColor = new Color(0.07f, 0.066f, 0.062f), Roughness = 1f };
+        Box(carpet, new Vector3(inner, 0.03f, z0 + 0.1f - back), new Vector3(0, floorY, (z0 + 0.1f + back) / 2));
+        foreach (var px in new[] { hips.X + 0.15f, hips.X + 0.02f, hips.X - 0.12f })   // clutch, brake and accelerator (+X is the left)
+            Box(dashMat, new Vector3(0.07f, 0.1f, 0.02f), new Vector3(px, floorY + 0.12f, z0 + 0.0f), -0.5f);
+        foreach (var sx in new[] { inner / 2, -inner / 2 })
+            Box(trimMat, new Vector3(0.04f, belt - floorY, z0 + 0.1f - back), new Vector3(sx, (belt + floorY) / 2, (z0 + 0.1f + back) / 2));
+        // Glovebox lid on the passenger side.
+        Box(dashMat, new Vector3(0.38f, 0.14f, 0.02f), new Vector3(-hips.X, belt - 0.12f, z0 - 0.03f), 0.1f);
         // Door cards and the floor between the seats in dark trim instead of the paint of the solid body.
         Box(trimMat, new Vector3(inner, 0.015f, z0 - (hips.Z - 1.1f)), new Vector3(0, belt + 0.008f, (z0 + hips.Z - 1.1f) / 2));
         Box(dashMat, new Vector3(0.22f, 0.12f, 0.7f), new Vector3(0, belt + 0.06f, hips.Z + 0.2f));   // console
@@ -362,12 +398,13 @@ public partial class Vehicle : VehicleBody3D
         // Steering column and wheel, leaning back towards the driver.
         _wheelPivot = new Node3D { Name = "SteeringWheel", Position = new Vector3(hips.X, belt + 0.09f, hips.Z + 0.5f) };
         root.AddChild(_wheelPivot);
-        _wheelPivot.AddChild(new MeshInstance3D { Mesh = new TorusMesh { InnerRadius = 0.15f, OuterRadius = 0.172f, Rings = 28, RingSegments = 8, Material = dashMat }, Rotation = new Vector3(Mathf.Pi / 2, 0, 0) });
-        _wheelPivot.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.055f, BottomRadius = 0.065f, Height = 0.06f, Material = trimMat }, Rotation = new Vector3(Mathf.Pi / 2, 0, 0) });
-        foreach (var a in new[] { Mathf.Pi / 2, -Mathf.Pi / 2, Mathf.Pi })
+        // A leather rim, a padded hub and three spokes (left, right, down).
+        _wheelPivot.AddChild(new MeshInstance3D { Mesh = new TorusMesh { InnerRadius = 0.16f, OuterRadius = 0.19f, Rings = 40, RingSegments = 12, Material = leatherMat }, Rotation = new Vector3(Mathf.Pi / 2, 0, 0) });
+        _wheelPivot.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.05f, BottomRadius = 0.06f, Height = 0.05f, Material = dashMat }, Rotation = new Vector3(Mathf.Pi / 2, 0, 0), Position = new Vector3(0, -0.01f, 0.005f) });
+        foreach (var a in new[] { 0f, Mathf.Pi, -Mathf.Pi / 2 })
         {
             var dir = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0);
-            _wheelPivot.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.12f, 0.03f, 0.02f), Material = dashMat }, Position = dir * 0.11f, Rotation = new Vector3(0, 0, a) });
+            _wheelPivot.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.11f, a < 0 ? 0.03f : 0.045f, 0.018f), Material = dashMat }, Position = dir * 0.115f + new Vector3(0, a < 0 ? 0 : -0.012f, 0), Rotation = new Vector3(0, 0, a) });
         }
         _wheelPivot.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.03f, BottomRadius = 0.04f, Height = 0.36f, Material = trimMat }, Rotation = new Vector3(Mathf.Pi / 2, 0, 0), Position = new Vector3(0, 0, -0.2f) });
         // Ignition barrel on the column shroud with the key in it (it turns when the starter cranks).
@@ -381,7 +418,10 @@ public partial class Vehicle : VehicleBody3D
         _key.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(0.045f, 0.022f, 0.004f), Material = chrome }, Position = new Vector3(0.025f, 0, 0) });
         _key.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.017f, BottomRadius = 0.017f, Height = 0.008f, Material = dashMat }, Position = new Vector3(0.055f, 0, 0), Rotation = new Vector3(Mathf.Pi / 2, 0, 0) });
         // Rear-view mirror at the top of the windscreen.
-        Box(glassMat, new Vector3(0.24f, 0.07f, 0.03f), new Vector3(0, belt + 0.42f, z1 - 0.18f));
+        var mirrorAt = new Vector3(0, belt + 0.43f, z1 - 0.2f);
+        Box(dashMat, new Vector3(0.2f, 0.06f, 0.025f), mirrorAt, -0.08f);
+        Box(mirrorMat, new Vector3(0.185f, 0.048f, 0.004f), mirrorAt + new Vector3(0, 0, -0.014f), -0.08f);
+        Box(dashMat, new Vector3(0.015f, 0.08f, 0.015f), mirrorAt + new Vector3(0, 0.06f, 0.02f));
     }
 
     /// <summary>Where the driver's hips sit (vehicle space): left-hand drive cars, astride the bikes.</summary>
@@ -494,6 +534,7 @@ public partial class Vehicle : VehicleBody3D
 
     public override void _PhysicsProcess(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("Vehicle.P");
         var dt = (float)delta;
         if (!_local)
         {
@@ -584,6 +625,7 @@ public partial class Vehicle : VehicleBody3D
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("Vehicle.I");
         var dt = (float)delta;
         var vel = _local ? LinearVelocity : _netVel;
         var speed = vel.Dot(GlobalBasis.Z);

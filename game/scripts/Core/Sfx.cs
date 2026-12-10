@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 
 namespace Ashkarrow.Core;
@@ -63,10 +64,39 @@ public static class Sfx
             "step" => Make(0.12f, (t, r) => Noise(r) * Env(t, 0.002f, 0.03f) * 0.35f, lowpass: 0.2f),
             "eat" => Make(0.35f, (t, r) => Noise(r) * (0.5f + 0.5f * Mathf.Sin(t * 30f)) * 0.25f, lowpass: 0.25f),
             "hurt" => Make(0.3f, (t, r) => Mathf.Sin(t * 180f * Mathf.Tau) * Env(t, 0.005f, 0.12f) * 0.5f, lowpass: 0.5f),
+            "glass_crack" => Glass(0.45f, 9, 1, 7),
+            "glass_break" => Glass(1.8f, 60, 0, 3),
             _ => throw new ArgumentException(name),
         };
         Cache[name] = s;
         return s;
+    }
+
+    /// <summary>Glass: a hard click/burst, then bright decaying partials (shards ringing and tinkling as they land).</summary>
+    static AudioStreamWav Glass(float seconds, int tinkles, int crackOnly, int seed)
+    {
+        var r = new Random(seed);
+        var on = new float[tinkles]; var fq = new float[tinkles]; var dc = new float[tinkles]; var am = new float[tinkles];
+        for (var i = 0; i < tinkles; i++)
+        {
+            var u = (float)r.NextDouble();
+            on[i] = crackOnly == 1 ? (float)r.NextDouble() * 0.02f : 0.02f + u * u * (seconds - 0.35f);
+            fq[i] = 2200f + (float)r.NextDouble() * 6800f;
+            dc[i] = 0.015f + (float)r.NextDouble() * (crackOnly == 1 ? 0.12f : 0.08f);
+            am[i] = 0.12f + (float)r.NextDouble() * 0.33f;
+        }
+        return Make(seconds, (t, rr) =>
+        {
+            var burst = Noise(rr) * Env(t, 0.0005f, crackOnly == 1 ? 0.012f : 0.07f) * (crackOnly == 1 ? 0.8f : 0.95f);
+            float ring = 0;
+            for (var i = 0; i < tinkles; i++)
+            {
+                var dt = t - on[i];
+                if (dt < 0 || dt > dc[i] * 7) continue;
+                ring += Mathf.Sin(dt * fq[i] * Mathf.Tau) * Mathf.Exp(-dt / dc[i]) * am[i] * (0.7f + 0.3f * Noise(rr));
+            }
+            return burst + ring * 0.6f;
+        }, lowpass: 0.97f);
     }
 
     static AudioStreamWav Gun(float crack, float body, float thump, float tail, float seconds)
@@ -242,12 +272,75 @@ public static class Sfx
         p.Play();
     }
 
+    // ------------------------------------------------------------------ recorded one-shots (OpenGameArt, CC0)
+
+    static string[] Numbered(string prefix, int count, string ext, string fmt = "0") =>
+        Enumerable.Range(1, count).Select(i => prefix + i.ToString(fmt) + ext).ToArray();
+
+    /// <summary>Recorded variants of a sound (one picked at random) and the gain that matches them to the mix;
+    /// the synthesized sound in <see cref="Fallback"/> is used when the files are missing.</summary>
+    static readonly Dictionary<string, (string[] Files, float Gain)> Recorded = new()
+    {
+        ["step_dirt"] = (Numbered("steps/dirt_", 6, ".ogg"), 2),
+        ["step_stone"] = (Numbered("steps/stone_", 6, ".ogg"), 0),
+        ["step_concrete"] = (Numbered("steps/concrete_", 6, ".ogg"), 4),
+        ["door_open"] = (Numbered("doors/open", 8, ".ogg", "00"), -2),
+        ["door_close"] = (Numbered("doors/close", 10, ".ogg", "00"), -2),
+        ["impact_meat"] = (["impacts/meat01.ogg", "impacts/meat02.ogg"], 0),
+        ["impact_stone"] = (["impacts/stone.ogg"], -2),
+        ["impact_wood"] = (["impacts/wood.ogg"], -2),
+        ["impact_metal"] = (["impacts/metal.ogg"], -4),
+        ["reload_pistol"] = (["reload/pistol.wav"], 0),
+        ["reload_rifle"] = (["reload/rifle.wav"], 0),
+        ["reload_smg"] = (["reload/smg.wav"], 0),
+        ["reload_shotgun"] = (["reload/shotgun_shell.mp3"], 2),
+        ["reload_bolt"] = (["reload/shotgun_cock.wav"], 0),
+        ["shotgun_rack"] = (["reload/shotgun_rack.mp3"], 0),
+        ["ambient_birds"] = (["ambient/birds.ogg"], 0),
+        ["ambient_crickets"] = (["ambient/crickets.mp3"], 0),
+        ["ambient_wind"] = (["ambient/wind.wav"], 0),
+    };
+
+    static string Fallback(string name) => name switch
+    {
+        _ when name.StartsWith("step_") => "step",
+        _ when name.StartsWith("door_") => "click",
+        _ when name.StartsWith("impact_") => "hit",
+        _ when name.StartsWith("reload_") || name == "shotgun_rack" => "reload",
+        _ => name,
+    };
+
+    static readonly Dictionary<string, AudioStream?> RecCache = new();
+
+    /// <summary>A recorded file under res://assets/audio (cached; null when it is not installed).</summary>
+    public static AudioStream? Recording(string file)
+    {
+        var path = "res://assets/audio/" + file;
+        if (!RecCache.TryGetValue(path, out var s))
+            RecCache[path] = s = ResourceLoader.Exists(path) ? GD.Load<AudioStream>(path) : null;
+        return s;
+    }
+
+    /// <summary>Stream for a sound name: a random recorded variant when there is one, else the synthesized sound.</summary>
+    static AudioStream Stream(string name, ref float volumeDb)
+    {
+        if (Recorded.TryGetValue(name, out var set))
+        {
+            var s = Recording(set.Files[Random.Shared.Next(set.Files.Length)]) ?? Recording(set.Files[0]);
+            if (s is not null) { volumeDb += set.Gain; return s; }
+        }
+        return Get(Fallback(name));
+    }
+
+    public static bool HasRecording(string name) => Recorded.TryGetValue(name, out var set) && Recording(set.Files[0]) is not null;
+
     /// <summary>Plays a positional one-shot that frees itself.</summary>
     public static void PlayAt(Node parent, string name, Vector3 pos, float volumeDb = 0, float pitch = 1, float maxDistance = 120)
     {
+        var stream = Stream(name, ref volumeDb);
         var p = new AudioStreamPlayer3D
         {
-            Stream = Get(name), VolumeDb = volumeDb, PitchScale = pitch, MaxDistance = maxDistance, UnitSize = 6,
+            Stream = stream, VolumeDb = volumeDb, PitchScale = pitch, MaxDistance = maxDistance, UnitSize = 6,
             Bus = WorldBus, AttenuationFilterCutoffHz = 3500, AttenuationFilterDb = -18,   // distant sounds get muffled
         };
         parent.AddChild(p);
@@ -283,6 +376,9 @@ public static class Sfx
     {
         var dist = pos.DistanceTo(listener);
         var heavy = sound is "sniper" or "sniper_heavy" or "shotgun" or "shotgun_pump" or "rifle_762" or "rifle_3006" or "rifle_sks";
+        // Full-power sniper calibres (.308 / .30-06 / .50): a much bigger crack and boom than anything else.
+        var sniper = sound is "sniper" or "sniper_heavy" or "rifle_3006";
+        var boost = sniper ? 6f : 0f;
         var pistol = sound.StartsWith("pistol") || sound.StartsWith("smg");
         var shotgun = sound.StartsWith("shotgun");
         // Far-field take of the same family: pistol, shotgun, 7.62 / full-power rifle, or 5.56.
@@ -305,15 +401,15 @@ public static class Sfx
             return;
         }
         // How far a shot carries (open ground): pistols ~1 km, rifles ~1.4 km, full-power rifles and shotguns ~2 km.
-        var range = heavy ? 2000f : pistol ? 1000f : 1400f;
+        var range = sniper ? 2800f : heavy ? 2000f : pistol ? 1000f : 1400f;
         if (dist > range) return;
-        if (dist < 25) Deafen(parent, Mathf.Lerp(heavy ? 16f : 12f, 4f, dist / 25f));
+        if (dist < 25) Deafen(parent, Mathf.Lerp(sniper ? 22f : heavy ? 16f : 12f, 4f, dist / 25f));
         if (dist < 120)
         {
             var p = new AudioStreamPlayer3D
             {
                 // The .50 uses the .30-06 recording pitched down: a deeper, longer boom.
-                Stream = near, VolumeDb = heavy ? 24 : pistol ? 21 : 23, MaxDb = 34, PitchScale = pitch * (sound == "rifle_3006" ? 0.82f : 1f), MaxDistance = 600, UnitSize = 40,
+                Stream = near, VolumeDb = (heavy ? 24 : pistol ? 21 : 23) + boost, MaxDb = 34 + boost, PitchScale = pitch * (sound == "rifle_3006" ? 0.82f : 1f), MaxDistance = 600, UnitSize = 40,
                 Bus = WorldBus, AttenuationFilterCutoffHz = 9000, AttenuationFilterDb = -8,
             };
             parent.AddChild(p);
@@ -323,7 +419,7 @@ public static class Sfx
             // The pressure wave: the same shot an octave down under it, the chest thump of a rifle or shotgun.
             if (!pistol)
             {
-                var thump = new AudioStreamPlayer3D { Stream = near, VolumeDb = heavy ? 15 : 11, MaxDb = 26, PitchScale = pitch * 0.55f, MaxDistance = 300, UnitSize = 30, Bus = WorldBus };
+                var thump = new AudioStreamPlayer3D { Stream = near, VolumeDb = (heavy ? 15 : 11) + boost, MaxDb = 26 + boost, PitchScale = pitch * 0.55f, MaxDistance = 300, UnitSize = 30, Bus = WorldBus };
                 parent.AddChild(thump);
                 thump.GlobalPosition = pos;
                 thump.Finished += thump.QueueFree;
@@ -332,7 +428,7 @@ public static class Sfx
             // Echo off the surroundings: the far-field take arriving a moment later from the same place.
             if ((GunStream(farName) ?? GunStream(pistol ? "distant_pistol" : "distant_rifle")) is { } echo)
             {
-                var e = new AudioStreamPlayer3D { Stream = echo, VolumeDb = heavy ? 8 : 4, MaxDb = 18, PitchScale = pitch, MaxDistance = 900, UnitSize = 60, Bus = WorldBus };
+                var e = new AudioStreamPlayer3D { Stream = echo, VolumeDb = (heavy ? 8 : 4) + boost, MaxDb = 18 + boost, PitchScale = pitch, MaxDistance = 900, UnitSize = 60, Bus = WorldBus };
                 parent.AddChild(e);
                 e.GlobalPosition = pos;
                 e.Finished += e.QueueFree;
@@ -345,7 +441,7 @@ public static class Sfx
         var fall = Mathf.Clamp((dist - 120) / (range - 120), 0, 1);
         var d = new AudioStreamPlayer3D
         {
-            Stream = far, VolumeDb = (heavy ? 25 : 21) - fall * 14, MaxDb = 31, PitchScale = pitch * (heavy ? 0.9f : 1f) * (sound == "rifle_3006" ? 0.86f : 1f), MaxDistance = range + 100,
+            Stream = far, VolumeDb = (heavy ? 25 : 21) + boost - fall * 14, MaxDb = 31 + boost, PitchScale = pitch * (heavy ? 0.9f : 1f) * (sound == "rifle_3006" ? 0.86f : 1f), MaxDistance = range + 100,
             UnitSize = 160, AttenuationModel = AudioStreamPlayer3D.AttenuationModelEnum.Logarithmic,
             Bus = WorldBus, AttenuationFilterCutoffHz = 3000, AttenuationFilterDb = -18,
         };
@@ -409,7 +505,8 @@ public static class Sfx
 
     public static void Play2D(Node parent, string name, float volumeDb = 0, float pitch = 1)
     {
-        var p = new AudioStreamPlayer { Stream = Get(name), VolumeDb = volumeDb, PitchScale = pitch };
+        var stream = Stream(name, ref volumeDb);
+        var p = new AudioStreamPlayer { Stream = stream, VolumeDb = volumeDb, PitchScale = pitch };
         parent.AddChild(p);
         p.Finished += p.QueueFree;
         p.Play();

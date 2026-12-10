@@ -18,6 +18,7 @@ public record MoveItemResult(Guid MovedItemId, Guid? RemainderItemId, int MovedQ
 public record ConsumeResult(Guid ItemId, int ConsumedQuantity, int RemainingQuantity, string DefinitionId);
 public record SpawnedLoot(Guid SpawnPointId, Guid ItemId, string DefinitionId, int Quantity);
 public record DropItemRequest(string OperationId, Vec3 Position, Guid? ActorCharacterId);
+public record SpawnPileRequest(string OperationId, List<string> DefinitionIds, Vec3 Position, int? Minutes = null);
 public record DropItemResult(Guid ContainerId, Guid ItemId, Vec3 Position, DateTime ExpiresAt);
 
 public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempotency, AuditService audit, Random random)
@@ -140,6 +141,30 @@ public class InventoryService(GameDb db, TimeProvider clock, Idempotency idempot
             await OnContainerMaybeEmptiedAsync(from, item, ct);
             audit.Log(Actor.System, "item.drop", details: new { item = item.Id, item.DefinitionId, pile = pile.Id, actor = r.ActorCharacterId });
             return new DropItemResult(pile.Id, item.Id, r.Position, pile.ExpiresAt.Value);
+        }, ct);
+
+    /// <summary>A new ground pile made of fresh items (what a dead infected carried): despawns like a dropped pile.</summary>
+    public Task<DropItemResult> SpawnPileAsync(SpawnPileRequest r, CancellationToken ct) =>
+        idempotency.RunAsync(r.OperationId, "loot.pile", async () =>
+        {
+            if (r.DefinitionIds.Count is 0 or > 6) throw GameException.Invalid("invalid_items", "1 to 6 items.");
+            var settings = await db.Settings.AsNoTracking().FirstAsync(ct);
+            var pile = new Container
+            {
+                Kind = ContainerKind.GroundPile, MaxWeight = 1_000, MaxSlots = 20,
+                PosX = r.Position.X, PosY = r.Position.Y, PosZ = r.Position.Z,
+                CreatedAt = Now, ExpiresAt = Now.AddMinutes(Math.Clamp(r.Minutes ?? settings.CorpseDespawnMinutes, 1, 240)),
+            };
+            db.Containers.Add(pile);
+            await db.SaveChangesAsync(ct);
+            var first = Guid.Empty;
+            foreach (var def in r.DefinitionIds)
+            {
+                var made = await CreateItemsAsync(def, 1, pile.Id, "infected", ct);
+                if (first == Guid.Empty && made.Count > 0) first = made[0].Id;
+            }
+            audit.Log(Actor.System, "loot.pile", details: new { pile = pile.Id, r.DefinitionIds });
+            return new DropItemResult(pile.Id, first, r.Position, pile.ExpiresAt.Value);
         }, ct);
 
     void Take(ItemInstance item, int qty)

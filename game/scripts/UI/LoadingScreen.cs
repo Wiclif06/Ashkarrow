@@ -169,6 +169,7 @@ public partial class LoadingScreen : Control
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("LoadingScreen.I");
         var dt = (float)delta;
         _t += delta;
         // Slow push-in on the photo (Ken Burns), so the screen feels alive.

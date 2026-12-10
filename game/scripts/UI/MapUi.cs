@@ -115,6 +115,7 @@ public partial class MapUi : Control
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("MapUi.I");
         if (_texture is null && _build is { IsCompleted: true } b)
         {
             if (!b.IsFaulted) _texture = ImageTexture.CreateFromImage(b.Result);

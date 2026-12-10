@@ -150,6 +150,38 @@ public static class Plants
         return Cache[key] = b.Commit();
     }
 
+    /// <summary>
+    /// Far-away fir (beyond ~300 m): trunk and three stacked cones fitted to the real tree's bounds, ~60 triangles
+    /// instead of ~15 000, so a whole forest on the horizon costs almost nothing.
+    /// </summary>
+    public static Mesh FarFir(Aabb box, int variant) => Get($"farfir{variant}", (b, r) =>
+    {
+        var h = box.Size.Y;
+        var rad = Mathf.Max(box.Size.X, box.Size.Z) / 2 * 0.8f;
+        var c = box.GetCenter() with { Y = box.Position.Y };
+        var bark = new Color(0.2f, 0.15f, 0.1f);
+        var low = new Color(0.08f, 0.15f, 0.07f);
+        var high = new Color(0.13f, 0.22f, 0.1f);
+        b.Stem(c, c + Vector3.Up * h * 0.3f, h * 0.018f, h * 0.012f, bark, bark, 6);
+        b.Stem(c + Vector3.Up * h * 0.1f, c + Vector3.Up * h * 0.58f, rad, rad * 0.08f, low, high, 8);
+        b.Stem(c + Vector3.Up * h * 0.36f, c + Vector3.Up * h * 0.82f, rad * 0.74f, rad * 0.06f, low, high, 8);
+        b.Stem(c + Vector3.Up * h * 0.6f, c + Vector3.Up * h, rad * 0.46f, 0.02f, low, high, 7);
+    }, 1);
+
+    /// <summary>Far-away broadleaf tree: trunk and a rounded crown (two cones) fitted to the real tree's bounds.</summary>
+    public static Mesh FarBroad(Aabb box) => Get("farbroad", (b, r) =>
+    {
+        var h = box.Size.Y;
+        var rad = Mathf.Max(box.Size.X, box.Size.Z) / 2 * 0.78f;
+        var c = box.GetCenter() with { Y = box.Position.Y };
+        var bark = new Color(0.22f, 0.17f, 0.12f);
+        var low = new Color(0.1f, 0.17f, 0.07f);
+        var high = new Color(0.17f, 0.26f, 0.1f);
+        b.Stem(c, c + Vector3.Up * h * 0.5f, h * 0.035f, h * 0.025f, bark, bark, 6);
+        b.Stem(c + Vector3.Up * h * 0.32f, c + Vector3.Up * h * 0.62f, rad * 0.35f, rad, low, high, 9);
+        b.Stem(c + Vector3.Up * h * 0.62f, c + Vector3.Up * h, rad, rad * 0.2f, high, high, 9);
+    }, 1);
+
     static Vector3 RandDir(RandomNumberGenerator r) => new Vector3(r.RandfRange(-1, 1), r.RandfRange(-1, 1), r.RandfRange(-1, 1)).Normalized();
 
     // ---- Wildflowers -------------------------------------------------------------------------------------------
@@ -199,6 +231,52 @@ public static class Plants
             b.Card(top - fy * s, fy * 2 * s, fx * s, tilt * Vector3.Back, c, Flower, 1, 1);
         }
     }, (ulong)(1000 + variant));
+
+    // ---- Weeds ------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A weed tuft pushing up through a crack or along a kerb after a year of nobody weeding: thin grass blades,
+    /// a rosette of broad leaves (dandelion / plantain) and, on some, a seed stalk. 0.2–0.6 m.
+    /// </summary>
+    public static Mesh Weed(int variant) => Get($"weed{variant % 4}", (b, r) =>
+    {
+        var v = variant % 4;
+        var grass = new Color(0.33f, 0.42f, 0.16f);
+        var dry = new Color(0.55f, 0.5f, 0.28f);
+        var leafCol = new Color(0.2f, 0.36f, 0.12f);
+        var blades = v == 3 ? 4 : r.RandiRange(10, 18);
+        for (var i = 0; i < blades; i++)
+        {
+            var a = r.Randf() * Mathf.Tau;
+            var root = new Vector3(Mathf.Cos(a), 0, Mathf.Sin(a)) * Mathf.Sqrt(r.Randf()) * 0.09f;
+            var h = r.RandfRange(0.15f, v == 1 ? 0.6f : 0.4f);
+            var lean = new Vector3(Mathf.Cos(a), 0, Mathf.Sin(a)) * r.RandfRange(0.03f, 0.14f);
+            var across = new Vector3(Mathf.Cos(a + 1.5f), 0, Mathf.Sin(a + 1.5f)) * r.RandfRange(0.005f, 0.009f);
+            b.Card(root, Vector3.Up * h + lean, across, Vector3.Up, r.Randf() < 0.3f ? dry : grass * r.RandfRange(0.85f, 1.1f), Leaf, 0, 0.8f);
+        }
+        if (v != 1)
+        {
+            // Rosette of broad leaves lying almost flat.
+            var leaves = r.RandiRange(5, 8);
+            for (var l = 0; l < leaves; l++)
+            {
+                var la = l * Mathf.Tau / leaves + r.RandfRange(-0.3f, 0.3f);
+                var out1 = new Vector3(Mathf.Cos(la), r.RandfRange(0.15f, 0.45f), Mathf.Sin(la)).Normalized() * r.RandfRange(0.1f, 0.18f);
+                var acr = out1.Cross(Vector3.Up).Normalized() * r.RandfRange(0.025f, 0.04f);
+                b.Card(Vector3.Up * 0.01f, out1, acr, Vector3.Up, leafCol * r.RandfRange(0.85f, 1.15f), Leaf, 0, 0.3f);
+            }
+        }
+        if (v == 2 || v == 3)
+        {
+            // Seed stalks with a pale head.
+            for (var s = 0; s < (v == 3 ? 3 : 1); s++)
+            {
+                var top = new Vector3(r.RandfRange(-0.06f, 0.06f), r.RandfRange(0.35f, 0.6f), r.RandfRange(-0.06f, 0.06f));
+                b.Card(Vector3.Zero, top, new Vector3(0.003f, 0, 0.003f), Vector3.Up, dry, Solid, 0, 1);
+                b.Card(top - Vector3.Up * 0.03f, Vector3.Up * 0.06f, new Vector3(0.03f, 0, 0), Vector3.Back, new Color(0.9f, 0.88f, 0.8f), Flower, 1, 1);
+            }
+        }
+    }, (ulong)(3000 + variant % 4));
 
     // ---- Flowering shrubs -------------------------------------------------------------------------------------
 

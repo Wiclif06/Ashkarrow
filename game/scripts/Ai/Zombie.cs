@@ -12,6 +12,8 @@ public enum ZombieState { Idle = 0, Wander = 1, Chase = 2, Attack = 3, Dead = 4,
 public partial class Zombie : CharacterBody3D
 {
     public const uint Layer = 8;
+    /// <summary>Test hook: the infected stand still (no AI).</summary>
+    public static bool DebugFrozen;
     public int Id { get; init; }
     public ZombieKind Kind { get; init; }
     public float Health { get; set; }
@@ -28,16 +30,20 @@ public partial class Zombie : CharacterBody3D
     Vector3? _noise;
     readonly RandomNumberGenerator _rng = new();
 
-    public float WalkSpeed => Kind switch { ZombieKind.Runner => 1.6f, ZombieKind.Brute => 1.0f, _ => 1.2f };
-    // 20 % slower than before (6.6, 4.6, 3.4, 4.0): a sprinting survivor (5.2 m/s) can outrun all but the runners.
-    public float RunSpeed => Kind switch { ZombieKind.Runner => 5.3f, ZombieKind.Military => 3.7f, ZombieKind.Brute => 2.7f, _ => 3.2f };
+    public float WalkSpeed => Kind switch { ZombieKind.Runner => 1.1f, ZombieKind.Brute => 0.6f, _ => 0.75f } * LegFactor;
+    // Dead bodies do not sprint: most infected lurch after a survivor at a fast walk (a jogging survivor outpaces
+    // them, a walking one does not); only the fresh "runners" really run.
+    public float RunSpeed => Kind switch { ZombieKind.Runner => 4.4f, ZombieKind.Military => 2.5f, ZombieKind.Brute => 2.0f, _ => 2.3f } * LegFactor;
+    /// <summary>Shots in the legs: each one slows the infected (it drags the leg), down to about a third.</summary>
+    public int LegHits { get; set; }
+    float LegFactor => LegHits switch { 0 => 1f, 1 => 0.6f, _ => 0.36f };
     public float Damage => Kind switch { ZombieKind.Brute => 24, ZombieKind.Military => 15, ZombieKind.Runner => 9, _ => 11 };
     public static float MaxHealth(ZombieKind k) => k switch { ZombieKind.Brute => 320, ZombieKind.Military => 140, ZombieKind.Runner => 70, _ => 100 };
     public float HeadHeight => Kind == ZombieKind.Brute ? 1.9f : 1.48f;
 
     public static Zombie Create(int id, ZombieKind kind, Vector3 pos)
     {
-        var z = new Zombie { Id = id, Kind = kind, Health = MaxHealth(kind), CollisionLayer = Layer, CollisionMask = 1 };
+        var z = new Zombie { Id = id, Kind = kind, Health = MaxHealth(kind), CollisionLayer = Layer, CollisionMask = 1 | World.WorldGen.LayerBodyOnly };
         var scale = kind == ZombieKind.Brute ? 1.3f : 1f;
         z.AddChild(new CollisionShape3D { Shape = new CapsuleShape3D { Radius = 0.27f * scale, Height = 1.8f * scale }, Position = new Vector3(0, 0.9f * scale, 0) });
         z.Position = pos;
@@ -49,6 +55,7 @@ public partial class Zombie : CharacterBody3D
 
     double _staggerUntil;
     Vector3 _knock;
+    int _throttle;
 
     /// <summary>Hit reaction: short knock-back during which the infected cannot attack.</summary>
     public void Stagger(double now, double seconds, Vector3 away)
@@ -69,7 +76,7 @@ public partial class Zombie : CharacterBody3D
     /// <returns>Damage dealt to a player this tick (peer, amount) or null.</returns>
     public (int Peer, float Damage)? Tick(double delta, double now, IReadOnlyDictionary<int, Net.ServerPlayer> players, bool night)
     {
-        if (State == ZombieState.Dead) return null;
+        if (State == ZombieState.Dead || DebugFrozen) return null;
         var dt = (float)delta;
         // Dormant when no survivor is within 150 m: no AI, no physics (most of the 4 km map is empty at any time).
         var nearest = float.MaxValue;
@@ -81,6 +88,14 @@ public partial class Zombie : CharacterBody3D
             TargetPeer = -1;
             Velocity = Vector3.Zero;
             return null;
+        }
+        // Far from everyone (60-150 m): think and move at a third of the rate, in bigger steps.
+        var step = 1f;
+        if (nearest > 60f * 60f && now >= _staggerUntil)
+        {
+            if (++_throttle % 3 != 0) return null;
+            step = 3f;
+            dt *= 3f;
         }
         var vel = Velocity;
         if (!IsOnFloor()) vel.Y -= 18f * dt;
@@ -117,7 +132,7 @@ public partial class Zombie : CharacterBody3D
             var to = target.Pos - GlobalPosition;
             to.Y = 0;
             var dist = to.Length();
-            if (dist < 1.6f)
+            if (dist < 1.6f && Mathf.Abs(target.Pos.Y - GlobalPosition.Y) < 1.4f && CanReach(target.Pos))
             {
                 State = ZombieState.Attack;
                 if (now >= _nextAttack)
@@ -190,8 +205,15 @@ public partial class Zombie : CharacterBody3D
         }
         vel.X = desired.X * speed;
         vel.Z = desired.Z * speed;
-        Velocity = vel;
+        // Standing still on the floor: nothing to simulate.
+        if (speed <= 0 && IsOnFloor() && _knock == Vector3.Zero)
+        {
+            Velocity = vel with { X = 0, Z = 0 };
+            return hit;
+        }
+        Velocity = vel * new Vector3(step, 1, step);
         MoveAndSlide();
+        Velocity = Velocity * new Vector3(1 / step, 1, 1 / step);
         for (var i = 0; i < GetSlideCollisionCount(); i++)
         {
             var nrm = GetSlideCollision(i).GetNormal();
@@ -295,11 +317,29 @@ public partial class Zombie : CharacterBody3D
 
     public float SpeedNow => new Vector2(Velocity.X, Velocity.Z).Length();
 
+    /// <summary>Nothing solid between this body and the survivor (walls, doors, fences stop the blows).</summary>
+    bool CanReach(Vector3 feet)
+    {
+        var space = GetWorld3D().DirectSpaceState;
+        foreach (var h in new[] { 1.2f, 0.6f })
+        {
+            var q = PhysicsRayQueryParameters3D.Create(GlobalPosition + Vector3.Up * h, feet + Vector3.Up * h, 1);
+            q.Exclude = [GetRid()];
+            if (space.IntersectRay(q).Count == 0) return true;
+        }
+        return false;
+    }
+
     public void Kill(double now)
     {
         State = ZombieState.Dead;
         DiedAt = now;
         Velocity = Vector3.Zero;
         CollisionLayer = 0;
+        // Falls where it stood: onto whatever is really underneath (it may have died mid-hop or on a step).
+        var q = PhysicsRayQueryParameters3D.Create(GlobalPosition + Vector3.Up * 0.6f, GlobalPosition + Vector3.Down * 40f, 1);
+        q.Exclude = [GetRid()];
+        var hit = GetWorld3D().DirectSpaceState.IntersectRay(q);
+        if (hit.Count > 0) GlobalPosition = (Vector3)hit["position"];
     }
 }

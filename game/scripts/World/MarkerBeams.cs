@@ -25,6 +25,7 @@ public partial class MarkerBeams : Node3D
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("MarkerBeams.I");
         if (_map is null || _world is null) return;
         if (_version != _map.Version)
         {

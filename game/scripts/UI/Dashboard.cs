@@ -36,6 +36,7 @@ public partial class Dashboard : Control
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("Dashboard.I");
         if (!Visible) return;
         var target = _s.Kind == "heli" ? _s.Rotor : Mathf.Clamp(_s.Rpm / 7000f, 0, 1.02f);
         _needle = Mathf.Lerp(_needle, target, 1 - Mathf.Exp(-(float)delta * 14));

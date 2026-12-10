@@ -515,6 +515,7 @@ public partial class Hud : Control
 
     public override void _Process(double delta)
     {
+        using var __prof = Ashkarrow.Core.Prof.S("Hud.I");
         var dt = (float)delta;
         _hurtAlpha = Mathf.MoveToward(_hurtAlpha, 0, dt * 0.7f);
         // Low health: a slow heartbeat pulse at the edges.
@@ -540,6 +541,7 @@ public partial class Hud : Control
 
         public override void _Process(double delta)
         {
+            using var __prof = Ashkarrow.Core.Prof.S("Hud.I");
             _shown = Mathf.MoveToward(_shown, _value, (float)delta * 120f);
             var urgent = _value < 20;
             var target = Always || _value < 70 ? 1f : 0.45f;

@@ -27,7 +27,7 @@ public static class VehicleModels
 
     static Material Glass => Mat("glass", () => new StandardMaterial3D
     {
-        AlbedoColor = new Color(0.06f, 0.08f, 0.09f, 0.82f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+        AlbedoColor = new Color(0.08f, 0.1f, 0.11f, 0.62f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
         Metallic = 0.85f, Roughness = 0.04f, CullMode = BaseMaterial3D.CullModeEnum.Disabled,
     });
     static Material Chrome => Mat("chrome", () => new StandardMaterial3D { AlbedoColor = new Color(0.82f, 0.83f, 0.85f), Metallic = 1f, Roughness = 0.12f });

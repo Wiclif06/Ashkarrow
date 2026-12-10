@@ -16,6 +16,7 @@ public record Region(string Name, Vector3 Center, float Radius, int DangerTier);
 /// points on the server and on every client, so the map never travels over the network. Visuals use Poly Haven CC0 assets.
 /// </summary>
 /// <summary>A trader's spot: "legal" merchants sell only the listed categories (at a markup); "black" buys and sells everything.</summary>
+public record WindowDef(int Id, Transform3D Xf, Vector3 Size);
 public record TraderSpot(Vector3 Pos, float Yaw, string Market, string Title, string[] Categories);
 
 public class WorldGen
@@ -24,6 +25,8 @@ public class WorldGen
     public const int Res = Size + 1;       // height samples per side (1 m grid)
     public const float WaterLevel = 1.5f;
     public const uint LayerWorld = 1;
+    /// <summary>Stops people and infected but not bullets (window bars: you can shoot through them).</summary>
+    public const uint LayerBodyOnly = 64;
     const int Chunk = 64;                  // collision blocks and terrain chunks
     const int PropChunk = 128;             // instanced vegetation/props blocks
     const float Half = Size / 2f;
@@ -58,6 +61,12 @@ public class WorldGen
     /// <summary>Every hinged door in the world (index = id), and the door nodes built for this world.</summary>
     public List<DoorDef> Doors { get; } = [];
     public Dictionary<int, Door> DoorNodes { get; } = new();
+    /// <summary>Every glazed window pane (they break after a few shots; see <see cref="BreakWindow"/>).</summary>
+    public List<WindowDef> Windows { get; } = [];
+    public HashSet<int> BrokenWindows { get; } = [];
+    readonly Dictionary<int, CollisionShape3D> _windowShapes = new();
+    readonly Dictionary<int, (MultiMesh Mm, int Index)> _windowPanes = new();
+    readonly Dictionary<(int, int, Material), List<(int Id, Transform3D Xf)>> _glassGroups = new();
 
     readonly FastNoiseLite _hills;
     readonly FastNoiseLite _ridges;
@@ -80,6 +89,7 @@ public class WorldGen
     bool _visuals;
     int _lootIndex;
     StaticBatch _batch = null!;
+    public RangeStreamer? Streamer { get; private set; }
     readonly Dictionary<(int, int), StaticBody3D> _chunkBodies = new();
     readonly Dictionary<(int, int, Mesh, int), (List<Transform3D> T, float Begin, float End, int Shadow, int ChunkSize)> _instances = new();
     // Instanced vegetation/props with their nominal draw ranges, rescaled by the graphics preset (and live when it changes).
@@ -248,9 +258,10 @@ public class WorldGen
     {
         var h = 8f + _hills.GetNoise2D(x, z) * 26f + (_ridges.GetNoise2D(x, z) + 0.3f) * 14f + _detail.GetNoise2D(x, z) * 1.2f;
         // The morro: the favela climbs the flank of a steep hill whose top lies just north-east of it.
-        var mx = x - (FavelaSpec.X + 55);
-        var mz = z - (FavelaSpec.Z - 45);
-        h += 34f * Mathf.Exp(-(mx * mx + mz * mz) / (2 * 95f * 95f));
+        // ~55 m above its foot, the favela houses packed up its south-west face to just short of the top.
+        var mx = x - (FavelaSpec.X + 30);
+        var mz = z - (FavelaSpec.Z - 30);
+        h += 55f * Mathf.Exp(-(mx * mx + mz * mz) / (2 * 82f * 82f));
         // The sea closes the map: the land runs down to a ~90 m sand beach (3 % slope), the seabed shelves gently to
         // ~5 m within 160 m of the waterline, then drops away to ~28 m at the map's edge.
         var e = EdgeNorm(x, z);
@@ -404,9 +415,25 @@ public class WorldGen
                         c = c.Lerp(new Color(0.86f, 0.82f, 0.68f), CoastFactor(wx, z));
                         c = c.Lerp(new Color(0.72f, 0.7f, 0.66f), 0.6f * site);
                         c = c.Lerp(new Color(0.42f, 0.53f, 0.36f), Mathf.SmoothStep(0.12f, 0.4f, cf) * 0.9f);
-                        var cn = new Vector3(Height(wx - s, z) - Height(wx + s, z), 2 * s, Height(wx, z - s) - Height(wx, z + s)).Normalized();
-                        var cs = Mathf.Clamp(0.92f + 0.2f * (cn.Dot(light) - 0.55f) * 2f, 0.84f, 1.05f);
+                        // Relief: hill shading from the north-west (plus a soft overhead term so valleys are not
+                        // black), higher ground a touch lighter and warmer, and contour lines every 10 m (stronger
+                        // every 50 m) so hills and valleys read at a glance.
+                        float hl = Height(wx - s, z), hr = Height(wx + s, z), hu = Height(wx, z - s), hd = Height(wx, z + s);
+                        var cn = new Vector3(hl - hr, 2 * s, hu - hd).Normalized();
+                        var cs = Mathf.Clamp(0.8f + 0.55f * (cn.Dot(light) - 0.55f) * 2f + 0.12f * (cn.Y - 0.9f), 0.62f, 1.14f);
+                        c = c.Lerp(new Color(0.83f, 0.78f, 0.64f), Mathf.Clamp((h - 35f) / 140f, 0, 0.45f));
                         c = new Color(c.R * cs, c.G * cs, c.B * cs);
+                        if (h > WaterLevel + 1)
+                        {
+                            var band = Mathf.FloorToInt(h / 10f);
+                            var bandR = Mathf.FloorToInt(hr / 10f);
+                            var bandD = Mathf.FloorToInt(hd / 10f);
+                            if (band != bandR || band != bandD)
+                            {
+                                var major = Mathf.Max(band, Mathf.Max(bandR, bandD)) % 5 == 0;
+                                c = c.Lerp(new Color(0.42f, 0.33f, 0.22f), major ? 0.42f : 0.2f);
+                            }
+                        }
                         var oc = (y * n + x) * 3;
                         px[oc] = (byte)Mathf.Clamp(c.R * 255, 0, 255); px[oc + 1] = (byte)Mathf.Clamp(c.G * 255, 0, 255); px[oc + 2] = (byte)Mathf.Clamp(c.B * 255, 0, 255);
                         continue;
@@ -583,7 +610,9 @@ public class WorldGen
         {
             BuildWater();
             FlushInstances();
+            FlushGlass();
             _batch.Flush(_root, 1400);
+            Streamer = RangeStreamer.Attach(_root);
         }
         if (visuals || collision)
         {
@@ -627,9 +656,19 @@ public class WorldGen
     Shape3D SharedSphere(float radius) => SharedShape(1, new Vector3(radius, 0, 0));
     Shape3D SharedBox(Vector3 size) => SharedShape(2, size);
 
-    void Collider(Shape3D shape, Transform3D t)
+    /// <summary>Box collider shape shared by every box of the same size to the centimetre (the physics server has a
+    /// hard limit on the number of shapes, and the town has hundreds of thousands of wall pieces).</summary>
+    BoxShape3D ExactBox(Vector3 size)
     {
-        if (!_collision) return;
+        var key = (Mathf.Max(1, Mathf.RoundToInt(size.X * 100)), Mathf.Max(1, Mathf.RoundToInt(size.Y * 100)), Mathf.Max(1, Mathf.RoundToInt(size.Z * 100)));
+        if (_boxCache.TryGetValue(key, out var s)) return s;
+        return _boxCache[key] = new BoxShape3D { Size = new Vector3(key.Item1, key.Item2, key.Item3) / 100f };
+    }
+    readonly Dictionary<(int, int, int), BoxShape3D> _boxCache = new();
+
+    CollisionShape3D? Collider(Shape3D shape, Transform3D t)
+    {
+        if (!_collision) return null;
         var key = ((int)Mathf.Floor((t.Origin.X + Half) / Chunk), (int)Mathf.Floor((t.Origin.Z + Half) / Chunk));
         if (!_chunkBodies.TryGetValue(key, out var body))
         {
@@ -637,7 +676,86 @@ public class WorldGen
             _root.AddChild(body);
             _chunkBodies[key] = body;
         }
+        var cs = new CollisionShape3D { Shape = shape, Transform = t };
+        body.AddChild(cs);
+        return cs;
+    }
+
+    readonly Dictionary<(int, int), StaticBody3D> _bodyOnly = new();
+
+    void BodyBlocker(Shape3D shape, Transform3D t)
+    {
+        var key = ((int)Mathf.Floor((t.Origin.X + Half) / Chunk), (int)Mathf.Floor((t.Origin.Z + Half) / Chunk));
+        if (!_bodyOnly.TryGetValue(key, out var body))
+        {
+            body = new StaticBody3D { Name = $"Bars_{key.Item1}_{key.Item2}", CollisionLayer = LayerBodyOnly, CollisionMask = 0 };
+            _root.AddChild(body);
+            _bodyOnly[key] = body;
+        }
         body.AddChild(new CollisionShape3D { Shape = shape, Transform = t });
+    }
+
+    /// <summary>A window pane: its own collider (so a shot knows it hit glass) and an instanced visual that can be
+    /// hidden on its own when the glass breaks.</summary>
+    void Pane(Transform3D xf, Vector3 size, Material glass)
+    {
+        // A year of storms, looters and stray shots: about one pane in seven is already gone (the same on every
+        // machine, so the server and the clients agree on which windows exist).
+        var o = xf.Origin;
+        if (Mathf.PosMod(o.X * 0.7319f + o.Z * 1.4137f + o.Y * 2.917f + Mathf.Sin(o.X * 0.113f + o.Z * 0.071f) * 37.1f, 1f) < 0.14f) return;
+        var id = Windows.Count;
+        Windows.Add(new WindowDef(id, xf, size));
+        if (_collision)
+        {
+            // A little thicker than the glass so fast rays and players never slip through it.
+            var thick = size.X <= size.Y && size.X <= size.Z ? size with { X = 0.07f } : size.Z <= size.Y ? size with { Z = 0.07f } : size with { Y = 0.07f };
+            if (Collider(ExactBox(thick), xf) is { } cs)
+            {
+                cs.SetMeta("window", id);
+                _windowShapes[id] = cs;
+            }
+        }
+        if (_visuals)
+        {
+            var key = ((int)Mathf.Floor((xf.Origin.X + Half) / PropChunk), (int)Mathf.Floor((xf.Origin.Z + Half) / PropChunk), glass);
+            if (!_glassGroups.TryGetValue(key, out var list)) _glassGroups[key] = list = [];
+            list.Add((id, xf * Transform3D.Identity.Scaled(size)));
+        }
+    }
+
+    void FlushGlass()
+    {
+        foreach (var ((cx, cz, mat), list) in _glassGroups)
+        {
+            var center = new Vector3(cx * PropChunk - Half + PropChunk / 2f, 0, cz * PropChunk - Half + PropChunk / 2f);
+            var mm = new MultiMesh { TransformFormat = MultiMesh.TransformFormatEnum.Transform3D, Mesh = new BoxMesh { Size = Vector3.One, Material = mat }, InstanceCount = list.Count };
+            for (var i = 0; i < list.Count; i++)
+            {
+                mm.SetInstanceTransform(i, list[i].Xf with { Origin = list[i].Xf.Origin - center });
+                _windowPanes[list[i].Id] = (mm, i);
+            }
+            var node = new MultiMeshInstance3D { Name = "Glass", Multimesh = mm, Position = center, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off };
+            _root.AddChild(node);
+            _ranged.Add((node, 0, 700, false));
+        }
+        _glassGroups.Clear();
+    }
+
+    /// <summary>The pane is gone: no glass drawn, nothing to stop a bullet or a body.</summary>
+    public void BreakWindow(int id)
+    {
+        if (!BrokenWindows.Add(id)) return;
+        if (_windowShapes.TryGetValue(id, out var cs) && GodotObject.IsInstanceValid(cs)) cs.SetDeferred(CollisionShape3D.PropertyName.Disabled, true);
+        if (_windowPanes.TryGetValue(id, out var pane))
+            pane.Mm.SetInstanceTransform(pane.Index, new Transform3D(new Basis(Vector3.Zero, Vector3.Zero, Vector3.Zero), Vector3.Zero));
+    }
+
+    /// <summary>Window whose collider a ray hit (from IntersectRay's "collider" and "shape"), or -1.</summary>
+    public static int WindowFromHit(Godot.Collections.Dictionary hit)
+    {
+        if (hit.Count == 0 || hit["collider"].AsGodotObject() is not CollisionObject3D co) return -1;
+        var owner = co.ShapeFindOwner(hit["shape"].AsInt32());
+        return co.ShapeOwnerGetOwner(owner) is Node n && n.HasMeta("window") ? n.GetMeta("window").AsInt32() : -1;
     }
 
     // -----------------------------------------------------------------------
@@ -824,14 +942,25 @@ public class WorldGen
 
     float H(int gx, int gz) => _heights![Math.Clamp(gz, 0, Res - 1) * Res + Math.Clamp(gx, 0, Res - 1)];
 
+    const int ShoreSamples = 1400;
+    readonly float[] _shoreR = new float[ShoreSamples];
+
+    /// <summary>How far out to sea a point is, in metres past the waist-deep line (negative: inland or in the shallows).</summary>
+    public float Offshore(Vector3 p)
+    {
+        var ax = p.X * p.X; var az = p.Z * p.Z;
+        var e = Mathf.Pow(ax * ax + az * az, 0.25f);
+        var i = (int)Mathf.PosMod(Mathf.Round(Mathf.Atan2(p.Z, p.X) / Mathf.Tau * ShoreSamples), ShoreSamples);
+        return e - _shoreR[i];
+    }
+
     /// <summary>
-    /// Invisible barrier in the sea where the water reaches about waist height (it follows the real shoreline): you can
-    /// wade in, but the open ocean beyond is scenery. A ring of tall thin boxes.
+    /// The shoreline (where the sea gets about waist deep), all the way round. The open sea is swimmable: what waits
+    /// out there is the shark (see ServerGame.TickSharks); a far barrier just keeps anyone off the edge of the map.
     /// </summary>
     void BuildSeaWall()
     {
-        if (!_collision) return;
-        const int n = 1400;
+        const int n = ShoreSamples;
         var pts = new Vector2[n];
         for (var i = 0; i < n; i++)
         {
@@ -840,8 +969,10 @@ public class WorldGen
             var dir = new Vector2(c, s) / Mathf.Pow(c * c * c * c + s * s * s * s, 0.25f);   // unit rounded-square norm
             var r = CoastR - 200;
             while (r < CoastR + 260 && Height(dir.X * r, dir.Y * r) > WaterLevel - 1.0f) r += 2;
-            pts[i] = dir * r;
+            _shoreR[i] = r;
+            pts[i] = dir * Mathf.Min(r + 300, Half + 300);
         }
+        if (!_collision) return;
         for (var i = 0; i < n; i++)
         {
             var a = pts[i];
@@ -859,6 +990,14 @@ public class WorldGen
         // and breaking foam at sea, calm water inland, colour by depth.
         var ocean = new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/ocean.gdshader") };
         ocean.SetShaderParameter("coast_r", CoastR);
+        // Dense patch round the camera whose vertices ride the swell (the far plane stays flat, cut away under it).
+        var near = (ShaderMaterial)ocean.Duplicate();
+        near.SetShaderParameter("displaced", true);
+        _root.AddChild(new OceanPatch(ocean, near, WaterLevel)
+        {
+            Name = "OceanNear", Mesh = new PlaneMesh { Size = new Vector2(OceanPatch.Radius * 2, OceanPatch.Radius * 2), SubdivideWidth = 280, SubdivideDepth = 280 },
+            MaterialOverride = near, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off, ExtraCullMargin = 4,
+        });
         _root.AddChild(new MeshInstance3D
         {
             Name = "Ocean", Mesh = new PlaneMesh { Size = new Vector2(Size + 9000, Size + 9000) }, MaterialOverride = ocean,
@@ -887,6 +1026,14 @@ public class WorldGen
     void FlushInstances()
     {
         var made = 0;
+        if (OS.GetCmdlineUserArgs().Contains("--autotest"))
+        {
+            var singles = _instances.Values.Count(v => v.T.Count == 1);
+            var few = _instances.Values.Count(v => v.T.Count is > 1 and <= 4);
+            var meshes = _instances.Keys.Select(k => k.Item3).Distinct().Count();
+            var byChunk = _instances.Values.GroupBy(v => v.ChunkSize).Select(g => $"{g.Key}:{g.Count()}");
+            GD.Print($"[autotest] instancing groups={_instances.Count} singles={singles} few={few} meshes={meshes} chunks={string.Join(",", byChunk)}");
+        }
         foreach (var ((cx, cz, mesh, _), e) in _instances)
         {
             if (++made % 300 == 0) AssetLib.GpuSync();
@@ -934,7 +1081,7 @@ public class WorldGen
     void Box(Vector3 center, Vector3 size, float yaw, Material? mat, bool collide = true)
     {
         var basis = new Basis(Vector3.Up, yaw);
-        if (collide && _collision) Collider(new BoxShape3D { Size = size }, new Transform3D(basis, center));
+        if (collide && _collision) Collider(ExactBox(size), new Transform3D(basis, center));
         if (_visuals && mat is not null) _batch.Box(mat, new Transform3D(basis, center), size);
     }
 
@@ -957,9 +1104,9 @@ public class WorldGen
             {
                 var v = y / (hpx - 1f);
                 var edge = Mathf.SmoothStep(0, 0.12f, x / (wpx - 1f)) * Mathf.SmoothStep(0, 0.12f, 1 - x / (wpx - 1f));
-                var a = grime ? 0.5f * Mathf.Pow(v, 2.6f) * drip[x]
-                              : 0.42f * Mathf.Pow(1 - Mathf.Clamp(v / (0.25f + 0.75f * drip[x]), 0, 1), 1.4f) * (0.35f + 0.65f * drip[x]);
-                img.SetPixel(x, y, new Color(0.12f, 0.11f, 0.09f, a * edge));
+                var a = grime ? 0.85f * Mathf.Pow(v, 2.0f) * drip[x]
+                              : 0.78f * Mathf.Pow(1 - Mathf.Clamp(v / (0.25f + 0.75f * drip[x]), 0, 1), 1.4f) * (0.35f + 0.65f * drip[x]);
+                img.SetPixel(x, y, grime ? new Color(0.08f, 0.09f, 0.05f, a * edge) : new Color(0.07f, 0.065f, 0.05f, a * edge));
             }
         img.GenerateMipmaps();
         return cached = new StandardMaterial3D
@@ -990,7 +1137,7 @@ public class WorldGen
             Stain(basis, pos, lx, y0 + 0.9f, 0, yaw, len, 0.9f, grime: true);
         foreach (var hole in front) if (!hole.Pass) Stain(basis, pos, hole.C + vr.RandfRange(-0.1f, 0.1f), hole.B - 0.06f, d / 2 + o, 0, hole.W * vr.RandfRange(0.7f, 1.1f), vr.RandfRange(0.6f, 1.2f));
         foreach (var hole in back) if (!hole.Pass) Stain(basis, pos, hole.C, hole.B - 0.06f, -d / 2 - o, Mathf.Pi, hole.W * vr.RandfRange(0.7f, 1.1f), vr.RandfRange(0.6f, 1.2f));
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < 3 + (int)(w / 4); i++)
         {
             Stain(basis, pos, vr.RandfRange(-w / 2 + 0.6f, w / 2 - 0.6f), wallTop, d / 2 + o, 0, vr.RandfRange(0.5f, 1.4f), vr.RandfRange(0.7f, 1.6f));
             Stain(basis, pos, vr.RandfRange(-w / 2 + 0.6f, w / 2 - 0.6f), wallTop, -d / 2 - o, Mathf.Pi, vr.RandfRange(0.5f, 1.4f), vr.RandfRange(0.7f, 1.6f));
@@ -999,7 +1146,7 @@ public class WorldGen
 
     void BoxT(Transform3D xf, Vector3 size, Material? mat, bool collide = true)
     {
-        if (collide && _collision) Collider(new BoxShape3D { Size = size }, xf);
+        if (collide && _collision) Collider(ExactBox(size), xf);
         if (_visuals && mat is not null) _batch.Box(mat, xf, size);
     }
 
@@ -1053,7 +1200,8 @@ public class WorldGen
             Piece(cursor, to, y0, y0 + h, m, c);
         }
         if (_visuals) Panels(new List<Hole>(holes), mat, false);
-        if (collide && _collision) Panels(holes.FindAll(o => o.Pass), null, true);
+        // Window openings are open in the wall's collision too: their glass pane has its own collider (it can break).
+        if (collide && _collision) Panels(new List<Hole>(holes), null, true);
     }
 
     /// <summary>Glazed window filling an opening: thin glass in the middle of the wall, a frame lining the reveal with a
@@ -1064,7 +1212,7 @@ public class WorldGen
         Vector3 Size(float len, float hh, float depth) => alongX ? new Vector3(len, hh, depth) : new Vector3(depth, hh, len);
         var mid = (bottom + top) / 2;
         var hh = top - bottom;
-        BoxT(At(c, mid, 0), Size(width, hh, 0.02f), glass, collide: false);
+        Pane(At(c, mid, 0), Size(width, hh, 0.02f), glass);
         const float bar = 0.06f;
         BoxT(At(c, top - bar / 2, 0), Size(width, bar, t + 0.03f), Trim, collide: false);
         BoxT(At(c, bottom + bar / 2, 0), Size(width, bar, t + 0.03f), Trim, collide: false);
@@ -1588,7 +1736,7 @@ public class WorldGen
                     var sb = stove.GetAabb();
                     var so = W(k0 + 0.3f, floor + 0.05f - sb.Position.Y, kz);
                     Instance(stove, new Transform3D(basis, so), 130, chunkSize: PropChunk);
-                    if (_collision) Collider(new BoxShape3D { Size = new Vector3(0.55f, 0.86f, 0.6f) }, new Transform3D(basis, so + basis * new Vector3(0, 0.43f, 0)));
+                    if (_collision) Collider(ExactBox(new Vector3(0.55f, 0.86f, 0.6f)), new Transform3D(basis, so + basis * new Vector3(0, 0.43f, 0)));
                 }
                 k0 += 0.62f;
             }
@@ -1604,6 +1752,8 @@ public class WorldGen
                         BoxT(X(dx, floor + 0.05f + 0.72f, kz + 0.305f), new Vector3(0.12f, 0.02f, 0.02f), Metal, collide: false);
                     // Wall cupboards above.
                     BoxT(X((k0 + c1) / 2, floor + 0.05f + 1.75f, zp + 0.06f + 0.18f), new Vector3(c1 - k0, 0.6f, 0.34f), CabinetMat, collide: false);
+                    if (c1 - k0 > 1.1f && !ruined)
+                        Instance(Fixtures.WorktopClutter(vr.RandiRange(0, 3)), new Transform3D(basis, W((k0 + c1) / 2 + 0.15f, floor + 0.05f + 0.905f, kz + 0.05f)), 40, shadows: false, chunkSize: Chunk);
                 }
                 if (fridge)
                 {
@@ -1631,7 +1781,7 @@ public class WorldGen
             var origin = W(lx, floor + 0.05f + ly - box.Position.Y, lz) - b * new Vector3(boxMid.X, 0, boxMid.Z);
             // The procedural home pieces go in the coarse prop blocks: far fewer instance groups for the renderer.
             Instance(m, new Transform3D(b, origin), big ? 130 : 60, chunkSize: big ? PropChunk : Chunk);
-            if (collide && _collision) Collider(new BoxShape3D { Size = box.Size * 0.92f }, new Transform3D(b, origin + b * boxMid));
+            if (collide && _collision) Collider(ExactBox(box.Size * 0.92f), new Transform3D(b, origin + b * boxMid));
         }
 
         var xl = -w / 2 + t;          // inside faces of the walls
@@ -1706,6 +1856,47 @@ public class WorldGen
         Mesh? cabinet = rng.Randf() < 0.55f ? Fixtures.Wardrobe(rng.RandiRange(0, 2)) : Pick(_cabinets);
         if (Keep()) Furn(cabinet, (bath ? bx0 - 0.04f : xr) - Ext(cabinet, 0).X / 2 - 0.05f, zb + Ext(cabinet, 0).Y / 2 + 0.05f, 0, big: true);
 
+        // Years of nobody living here (visual only, the same on every client): dust and grime on the floor, damp stains
+        // running down the walls under the windows, and whatever was dropped on the way out.
+        if (_visuals)
+        {
+            var faceUp = new Basis(Vector3.Right, -Mathf.Pi / 2);
+            var faceRight = new Basis(Vector3.Up, Mathf.Pi / 2);
+            var faceLeft = new Basis(Vector3.Up, -Mathf.Pi / 2);
+            for (var i = 0; i < 5; i++)
+                _batch.Panel(FloorDirt, X(vr.RandfRange(xl + 0.4f, xr - 0.4f), floor + 0.058f + i * 0.0006f, vr.RandfRange(zb + 0.4f, zf - 0.4f), new Basis(Vector3.Up, vr.RandfRange(0, 3)) * faceUp),
+                    new Vector2(vr.RandfRange(0.9f, 2.2f), vr.RandfRange(0.7f, 1.6f)));
+            void Stain(float a, float c, int wall)
+            {
+                // wall 0: back (faces +Z), 1: left (faces +X), 2: right (faces -X); a = along the wall, c = window centre
+                var hgt = vr.RandfRange(0.7f, 1.5f);
+                var size = new Vector2(vr.RandfRange(0.5f, 1.0f), hgt);
+                var y = floor + 1.0f - hgt * 0.3f;
+                _batch.Panel(WallStain, wall switch
+                {
+                    0 => X(a, y, zb + 0.026f),
+                    1 => X(xl + 0.026f, y, a, faceRight),
+                    _ => X(xr - 0.026f, y, a, faceLeft),
+                }, size);
+            }
+            foreach (var hole in backHoles) if (vr.Randf() < 0.6f) Stain(hole.C + vr.RandfRange(-0.3f, 0.3f), 0, 0);
+            foreach (var hole in leftHoles) if (vr.Randf() < 0.5f) Stain(hole.C + vr.RandfRange(-0.3f, 0.3f), 0, 1);
+            foreach (var hole in rightHoles) if (vr.Randf() < 0.5f) Stain(hole.C + vr.RandfRange(-0.3f, 0.3f), 0, 2);
+            // A band of grime along the bottom of the walls (feet, damp and mop water), darkest at the floor.
+            _batch.Panel(GrimeBand, X(0, floor + 0.35f, zb + 0.026f), new Vector2(w - 2 * t, 0.6f));
+            _batch.Panel(GrimeBand, X(xl + 0.026f, floor + 0.35f, (zb + zf) / 2, faceRight), new Vector2(zf - zb, 0.6f));
+            _batch.Panel(GrimeBand, X(xr - 0.026f, floor + 0.35f, (zb + zf) / 2, faceLeft), new Vector2(zf - zb, 0.6f));
+            var piles = ruined ? 4 : 2 + vr.RandiRange(0, 1);
+            for (var i = 0; i < piles; i++)
+            {
+                var cx = vr.RandfRange(xl + 0.7f, xr - 0.7f);
+                var cz = i % 2 == 0 ? vr.RandfRange(zp + 0.7f, zf - 0.7f) : vr.RandfRange(zb + 0.7f, zp - 0.7f);
+                Instance(Fixtures.FloorClutter(vr.RandiRange(0, 5)), new Transform3D(basis * new Basis(Vector3.Up, vr.RandfRange(0, Mathf.Tau)), W(cx, floor + 0.06f, cz)), 35, shadows: false, chunkSize: Chunk);
+            }
+            if (!ruined && vr.Randf() < 0.35f && AssetLib.Model(P("cardboard_box_01")) is { } box)
+                Furn(box, vr.RandfRange(xl + 0.8f, xr - 0.8f), vr.RandfRange(zp + 0.8f, zf - 0.8f), vr.RandfRange(0, Mathf.Tau), collide: false);
+        }
+
         // Loot lies on the floor: one spot in the living room by the door, one in the bedroom in front of the doorway.
         var spots = new[] { new Vector2(-0.9f, zf - 1.1f), new Vector2(bath ? Mathf.Min(gx, bx0 - 0.6f) : gx, bath ? Mathf.Max((zb + zp) / 2, bz1 + 0.5f) : (zb + zp) / 2), new Vector2(w / 4, zf - 1.4f), new Vector2(bedX + 0.9f, zb + 2.3f) };
         for (var i = 0; i < loot && i < spots.Length; i++)
@@ -1713,6 +1904,48 @@ public class WorldGen
     }
 
     // Furniture sets (Poly Haven CC0), loaded once per world.
+    static StandardMaterial3D? _wallStain, _grimeBand, _floorDirt;
+
+    /// <summary>A soft, irregular blotch: strongest in the middle, fading to nothing at the edge (no hard rectangle).
+    /// Radial for stains and dirt; for a band, darkest along the bottom edge and fading upwards.</summary>
+    static StandardMaterial3D Blotch(Color c, float alpha, bool radial)
+    {
+        const int n = 96;
+        var img = Image.CreateEmpty(n, n, true, Image.Format.Rgba8);
+        var noise = new FastNoiseLite { Seed = radial ? 41 : 17, Frequency = 0.06f, FractalOctaves = 3 };
+        for (var y = 0; y < n; y++)
+            for (var x = 0; x < n; x++)
+            {
+                float u = x / (n - 1f), v = y / (n - 1f);
+                var grain = 0.65f + 0.35f * noise.GetNoise2D(x, y);
+                float a;
+                if (radial)
+                {
+                    var d = new Vector2(u - 0.5f, v - 0.5f).Length() * 2f + noise.GetNoise2D(x * 0.6f + 300, y * 0.6f) * 0.25f;
+                    a = alpha * (1f - Mathf.SmoothStep(0.25f, 1f, d)) * grain;
+                }
+                else
+                {
+                    var edge = Mathf.SmoothStep(0, 0.04f, u) * Mathf.SmoothStep(0, 0.04f, 1 - u);
+                    a = alpha * Mathf.Pow(v, 1.8f) * grain * edge;
+                }
+                img.SetPixel(x, y, c with { A = Mathf.Clamp(a, 0, 1) });
+            }
+        img.GenerateMipmaps();
+        return new StandardMaterial3D
+        {
+            AlbedoTexture = ImageTexture.CreateFromImage(img), Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = 1,
+            TextureRepeat = false, ShadingMode = BaseMaterial3D.ShadingModeEnum.PerPixel,
+        };
+    }
+
+    /// <summary>Damp running down a wall under a window: a soft brown stain.</summary>
+    static StandardMaterial3D WallStain => _wallStain ??= Blotch(new Color(0.27f, 0.2f, 0.12f), 0.5f, true);
+    /// <summary>Grime along the bottom of the walls, darkest at the floor and fading upwards.</summary>
+    static StandardMaterial3D GrimeBand => _grimeBand ??= Blotch(new Color(0.2f, 0.16f, 0.11f), 0.5f, false);
+    /// <summary>Dust and dried mud on a floor: soft dark patches.</summary>
+    static StandardMaterial3D FloorDirt => _floorDirt ??= Blotch(new Color(0.2f, 0.16f, 0.11f), 0.65f, true);
+
     Mesh?[] _sofas = [], _coffeeTables = [], _shelves = [], _diningTables = [], _chairs = [], _armchairs = [], _beds = [], _nightstands = [], _cabinets = [];
     Mesh? _plant, _picture, _desk, _steelShelf;
 
@@ -1780,14 +2013,16 @@ public class WorldGen
         for (var lx = -w / 2 + 1.6f; lx < w / 2 - 1.2f; lx += windowEvery, col++)
             if (balconies && col % 2 == 1 && Mathf.Abs(lx) > door) balconyColumns.Add(col);
         var floorIndex = 0;
+        // Apartment blocks: the lobby stairs go up to a real first floor (windows through the wall, a flat to search).
+        var upstairs = theme == "LOBBY" && h > 4.2f;
         for (var y = f + 1.6f; y < f + h - 0.9f; y += storey, floorIndex++)
         {
-            var ground = floorIndex == 0;
+            var ground = floorIndex == 0 || upstairs && floorIndex == 1;
             col = 0;
             for (var lx = -w / 2 + 1.6f; lx < w / 2 - 1.2f; lx += windowEvery, col++)
             {
                 // (The sign hangs between the ground-floor windows and the first-floor sills, clear of both.)
-                var frontWindow = !ground || Mathf.Abs(lx) > door / 2 + winW / 2 + 0.3f && !shutters && !storefront;
+                var frontWindow = !ground || floorIndex > 0 || Mathf.Abs(lx) > door / 2 + winW / 2 + 0.3f && !shutters && !storefront;
                 if (frontWindow)
                 {
                     if (ground)
@@ -1858,16 +2093,23 @@ public class WorldGen
         OpenWall(basis, pos, false, -w / 2 + t / 2, -d / 2 + t, d / 2 - t, f, h, t, leftHoles, wall);
         OpenWall(basis, pos, false, w / 2 - t / 2, -d / 2 + t, d / 2 - t, f, h, t, rightHoles, wall);
         BoxT(X(0, f + h + 0.15f, 0), new Vector3(w, 0.3f, d), roof);
+        // A year of rain and nobody cleaning: grime up the base, streaks under the sills and from the parapet.
+        Weather(basis, pos, w, d, f, f + h + 0.6f, frontHoles, backHoles, VisualRng(pos + new Vector3(2.1f, 0, 0.4f)));
         if (sign is not null)
         {
             // Below the first-floor window sills and standing proud of them, board sized to the lettering.
             if (theme is "POLÍCIA") Sign(X(0, f + h + 0.35f, d / 2 + 0.67f), sign, signColor ?? new Color(0.2f, 0.2f, 0.2f), 10.4f);   // on the portal's head beam
-            else Sign(X(0, f + doorH + (theme is "MERCADO" or "HOSPITAL" or "PREFEITURA" ? 1.05f : 0.62f), d / 2 + 0.34f), sign, signColor ?? new Color(0.2f, 0.2f, 0.2f), Mathf.Min(w - 1, sign.Length * 0.62f + 1.6f));
+            // The hospital's name goes above its glass entrance canopy (3.6 m), not through it.
+            else if (theme is "HOSPITAL") Sign(X(0, f + 4.75f, d / 2 + 0.3f), sign, signColor ?? new Color(0.2f, 0.2f, 0.2f), Mathf.Min(w - 1, sign.Length * 0.62f + 1.6f));
+            else Sign(X(0, f + doorH + (theme is "MERCADO" or "PREFEITURA" ? 1.05f : 0.62f), d / 2 + 0.34f), sign, signColor ?? new Color(0.2f, 0.2f, 0.2f), Mathf.Min(w - 1, sign.Length * 0.62f + 1.6f));
             if (sign == "HOSPITAL")
             {
+                // Red cross on a white board fixed to the corner of the facade (in front of the wall, not a window).
                 var red = new StandardMaterial3D { AlbedoColor = new Color(0.8f, 0.06f, 0.06f), Roughness = 0.5f };
-                BoxT(X(w / 2 - 3.5f, f + h - 1.8f, d / 2 + 0.1f), new Vector3(2.4f, 0.75f, 0.1f), red, collide: false);
-                BoxT(X(w / 2 - 3.5f, f + h - 1.8f, d / 2 + 0.1f), new Vector3(0.75f, 2.4f, 0.1f), red, collide: false);
+                var cxs = w / 2 - 1.9f; var cys = f + h - 1.9f;
+                BoxT(X(cxs, cys, d / 2 + 0.16f), new Vector3(2.9f, 2.9f, 0.1f), Flat(new Color(0.95f, 0.95f, 0.93f), 0.6f), collide: false);
+                BoxT(X(cxs, cys, d / 2 + 0.24f), new Vector3(2.3f, 0.72f, 0.08f), red, collide: false);
+                BoxT(X(cxs, cys, d / 2 + 0.24f), new Vector3(0.72f, 2.3f, 0.08f), red, collide: false);
             }
         }
         // Facade articulation, so buildings read as architecture and not boxes: corner pilasters, a band at every
@@ -1919,7 +2161,8 @@ public class WorldGen
         // Double entrance doors (both swing outwards, as in public buildings) and a ground-floor ceiling.
         AddDoor(new Transform3D(basis, W(-door / 2, f, d / 2 - t / 2)), door / 2, doorH, -1);
         AddDoor(new Transform3D(basis * new Basis(Vector3.Up, Mathf.Pi), W(door / 2, f, d / 2 - t / 2)), door / 2, doorH, 1);
-        if (h > 4.2f) BoxT(X(0, f + 3.05f, 0), new Vector3(w - 2 * t, 0.12f, d - 2 * t), Tex("plastered_wall", 2.4f, new Color(0.88f, 0.86f, 0.82f)));
+        if (h > 4.2f && !upstairs) BoxT(X(0, f + 3.05f, 0), new Vector3(w - 2 * t, 0.12f, d - 2 * t), Tex("plastered_wall", 2.4f, new Color(0.88f, 0.86f, 0.82f)));
+        if (upstairs) FirstFloor(basis, pos, f, w, d, t, h, storey, tier, categories, region);
 
         var kind = theme switch { "HOSPITAL" => 1, _ => 0 };
         _liningHoles = (backHoles, leftHoles, rightHoles);
@@ -1931,6 +2174,67 @@ public class WorldGen
             if (lz > d / 2 - 1.5f) lz = 0;
             AddLoot(W(lx, f + 0.05f, lz), tier, categories, region);
         }
+    }
+
+    /// <summary>Apartment lobby stairs: the spot just before the first step, the way up, and the first floor's level.</summary>
+    public readonly List<(Vector3 Foot, Vector3 Up, float FloorY)> Stairwells = new();
+
+    /// <summary>Lobby stairwell opening in the first-floor slab (local x0, x1, z0, z1), matching the stairs in the lobby fit-out.</summary>
+    static (float X0, float X1, float Z0, float Z1) StairHole(float w, float d, float t) => (-w / 2 + t + 0.3f, -w / 2 + t + 1.7f, -d / 2 + t, -d / 2 + t + 3.5f);
+
+    /// <summary>
+    /// First floor of an apartment block, reached by the lobby stairs: the slab with the stairwell opening and a
+    /// guard rail round it, a wooden floor, a ceiling (the floors above stay closed), a flat's worth of furniture
+    /// and a couple of loot spots.
+    /// </summary>
+    void FirstFloor(Basis basis, Vector3 pos, float f, float w, float d, float t, float h, float storey, int tier, string categories, string region)
+    {
+        Transform3D X(float lx, float ly, float lz) => new(basis, pos + basis * new Vector3(lx, ly, lz));
+        var (hx0, hx1, hz0, hz1) = StairHole(w, d, t);
+        float xl = -w / 2 + t, xr = w / 2 - t, zb = -d / 2 + t, zf = d / 2 - t;
+        Stairwells.Add((pos + basis * new Vector3(xl + 1.0f, f + 0.1f, zb + 5.2f), -basis.Z, pos.Y + f + 3.11f));
+        var plaster = Tex("plastered_wall", 2.4f, new Color(0.88f, 0.86f, 0.82f));
+        var y = f + 3.05f;
+        void Slab(float x0, float x1, float z0, float z1, float yy, Material m)
+        {
+            if (x1 - x0 < 0.02f || z1 - z0 < 0.02f) return;
+            BoxT(X((x0 + x1) / 2, yy, (z0 + z1) / 2), new Vector3(x1 - x0, 0.12f, z1 - z0), m);
+        }
+        Slab(hx1, xr, zb, zf, y, plaster);
+        Slab(xl, hx0, zb, zf, y, plaster);
+        Slab(hx0, hx1, hz1, zf, y, plaster);
+        var up = y + 0.06f;
+        if (_visuals)
+        {
+            var wood = Tex("brown_planks_05", 1.6f, new Color(0.7f, 0.58f, 0.46f));
+            foreach (var (x0, x1, z0, z1) in new[] { (hx1, xr, zb, zf), (xl, hx0, zb, zf), (hx0, hx1, hz1, zf) })
+                BoxT(X((x0 + x1) / 2, up + 0.006f, (z0 + z1) / 2), new Vector3(x1 - x0, 0.012f, z1 - z0), wood, collide: false);
+            // Guard rail round the stairwell (open on the stairs' arrival side, at the back wall).
+            var rail = Flat(new Color(0.2f, 0.2f, 0.22f), 0.4f, 0.6f);
+            BoxT(X(hx1 + 0.03f, up + 0.95f, (hz0 + hz1) / 2 + 0.4f), new Vector3(0.05f, 0.05f, hz1 - hz0 - 0.8f), rail, collide: false);
+            BoxT(X((hx0 + hx1) / 2, up + 0.95f, hz1 + 0.03f), new Vector3(hx1 - hx0, 0.05f, 0.05f), rail, collide: false);
+            for (var rz = hz0 + 0.8f; rz <= hz1; rz += 0.45f) BoxT(X(hx1 + 0.03f, up + 0.47f, rz), new Vector3(0.03f, 0.95f, 0.03f), rail, collide: false);
+            for (var rx = hx0; rx <= hx1; rx += 0.45f) BoxT(X(rx, up + 0.47f, hz1 + 0.03f), new Vector3(0.03f, 0.95f, 0.03f), rail, collide: false);
+        }
+        // Solid rail (so nobody walks into the stairwell from the side) and the closed ceiling over the flat.
+        BoxT(X(hx1 + 0.03f, up + 0.5f, (hz0 + hz1) / 2 + 0.4f), new Vector3(0.06f, 1.0f, hz1 - hz0 - 0.8f), null);
+        BoxT(X((hx0 + hx1) / 2, up + 0.5f, hz1 + 0.03f), new Vector3(hx1 - hx0, 1.0f, 0.06f), null);
+        var top = Mathf.Min(f + h - 0.05f, y + storey);
+        if (top < f + h - 0.3f) BoxT(X(0, top, 0), new Vector3(w - 2 * t, 0.12f, d - 2 * t), plaster);
+        // A flat: living room at the front, bedroom at the back right.
+        var vr = VisualRng(pos + new Vector3(1.7f, 0, 0.3f));
+        Mesh? Pick(Mesh?[] set) => set.Length == 0 ? null : set[vr.RandiRange(0, set.Length - 1)];
+        void Fx(Mesh? m, float lx, float lz, float yaw = 0) => Furnish(m, basis, pos, up, lx, lz, yaw);
+        Fx(Pick(_sofas) ?? Fixtures.Sofa(new Color(0.35f, 0.3f, 0.25f)), 0, zf - 1.0f, Mathf.Pi);
+        Fx(Pick(_coffeeTables), 0, zf - 2.3f);
+        Fx(Pick(_diningTables), xr - 2.2f, zf - 2.2f);
+        Fx(Pick(_beds), xr - 1.4f, zb + 1.3f, 0);
+        Fx(Pick(_nightstands), xr - 0.35f, zb + 2.6f, -Mathf.Pi / 2);
+        Fx(Pick(_cabinets), 0.5f, zb + 0.4f);
+        Fx(Pick(_shelves), xl + 0.35f, zf - 2.0f, Mathf.Pi / 2);
+        if (_visuals) Instance(Fixtures.FloorClutter(vr.RandiRange(0, 5)), X(-1.2f, up + 0.01f, 0.4f), 40, shadows: false, chunkSize: Chunk);
+        AddLoot(pos + basis * new Vector3(xr - 2.6f, up + 0.05f, zb + 1.4f), tier, categories, region);
+        AddLoot(pos + basis * new Vector3(-1.0f, up + 0.05f, zf - 1.8f), tier, categories, region);
     }
 
     /// <summary>
@@ -1990,9 +2294,7 @@ public class WorldGen
             var cx = tw / 2 - 2.2f; var cy = baseY + th - 1.6f;
             BoxT(P(cx, cy, tz + td / 2 + 0.12f), new Vector3(2.4f, 0.8f, 0.12f), red, collide: false);
             BoxT(P(cx, cy, tz + td / 2 + 0.12f), new Vector3(0.8f, 2.4f, 0.12f), red, collide: false);
-            // Podium: white with long ribbon windows in dark frames on the upper floors.
-            for (var y = 3.1f + 1.75f; y < h - 0.8f; y += 3.1f)
-                BoxT(P(0, y, d / 2 + 0.06f), new Vector3(w - 1.2f, 0.12f, 0.1f), dark, collide: false);
+            // (No dark strip across the podium front: it ran through the windows and the name board.)
         }
         // Glazed entrance canopy: a glass roof on a steel frame and four round columns, drop-off kerb in front.
         const float cw = 12f, cd = 6f;
@@ -2074,7 +2376,9 @@ public class WorldGen
         for (var i = 0; i <= 3; i++)
             BoxT(P(-w / 2 + 2f + i * 3.0f, -0.285f, d / 2 + 5.2f), new Vector3(0.1f, 0.012f, 4.6f), lines, collide: false);
         // Dark granite skirting along the front.
-        BoxT(P(0, -0.05f, d / 2 + 0.035f), new Vector3(w, 0.3f, 0.05f), granite, collide: false);
+        var skirt = (w - door) / 2 - 0.1f;
+        foreach (var sx in new[] { -1f, 1f })
+            BoxT(P(sx * (door / 2 + 0.1f + skirt / 2), -0.05f, d / 2 + 0.035f), new Vector3(skirt, 0.3f, 0.05f), granite, collide: false);
         // Windows outside the portal: deep dark frames (no bars, no AC boxes on a modern front).
         const float winW = 1.3f;
         for (var y = 1.6f; y < h - 0.9f; y += 3.1f)
@@ -2370,7 +2674,10 @@ public class WorldGen
                 {
                     // Blue band along the facade, a blue lamp by the door and two flag poles out front.
                     var blue = Flat(new Color(0.08f, 0.18f, 0.45f), 0.4f);
-                    BoxT(new Transform3D(basis, pos + basis * new Vector3(0, f + 0.25f, d / 2 + 0.03f)), new Vector3(w, 0.5f, 0.04f), blue, collide: false);
+                    // The low band stops at the doorway (it used to run across it like a barrier the doors swung through).
+                    var seg = (w - door) / 2 - 0.15f;
+                    foreach (var sx in new[] { -1f, 1f })
+                        BoxT(new Transform3D(basis, pos + basis * new Vector3(sx * (door / 2 + 0.15f + seg / 2), f + 0.25f, d / 2 + 0.03f)), new Vector3(seg, 0.5f, 0.04f), blue, collide: false);
                     BoxT(new Transform3D(basis, pos + basis * new Vector3(0, f + h - 0.35f, d / 2 + 0.03f)), new Vector3(w, 0.3f, 0.04f), blue, collide: false);
                     Front(Fixtures.PoliceLamp, door / 2 + 0.6f, 2.3f, 0.0f);
                     Front(Fixtures.PoliceLamp, -door / 2 - 0.6f, 2.3f, 0.0f);
@@ -2450,7 +2757,21 @@ public class WorldGen
             {
                 // Apartment entrance hall: stairs up at the back, mailboxes, a plant and a bench.
                 Floor(GreyTiles);
-                Fx(Fixtures.Stairs, xl + 1.0f, zb + 4.3f);
+                Fx(Fixtures.Stairs, xl + 1.0f, zb + 2.45f, 0, false);   // placed by its bounds: the top step against the back wall, under the stairwell
+                if (_collision)
+                {
+                    // Walkable: a smooth ramp under the treads (37°) and the top tread as a landing, instead of one box
+                    // round the whole flight.
+                    const float rise = 3.11f;
+                    float zFront = zb + 4.58f, zTop = zb + 0.58f;
+                    var run = zFront - zTop;
+                    var ang = Mathf.Atan2(rise, run);
+                    var len = Mathf.Sqrt(run * run + rise * rise);
+                    var rb = basis * new Basis(Vector3.Right, ang);
+                    var mid = new Vector3(xl + 1.0f, f + rise / 2, (zFront + zTop) / 2);
+                    Collider(ExactBox(new Vector3(1.2f, 0.1f, len)), new Transform3D(rb, pos + basis * mid - rb * new Vector3(0, 0.05f, 0)));
+                    Collider(ExactBox(new Vector3(1.2f, 0.1f, 0.3f)), new Transform3D(basis, pos + basis * new Vector3(xl + 1.0f, f + rise - 0.05f, zb + 0.45f)));
+                }
                 Fx(Fixtures.Mailboxes, xr - 0.2f, 0, -(Mathf.Pi / 2), false);
                 Fx(Fixtures.Bench(new Color(0.3f, 0.3f, 0.32f)), xr - 0.4f, zf - 2.2f, -(Mathf.Pi / 2));
                 Fx(Fixtures.PottedPlant, xl + 0.4f, zf - 0.4f, 0, false);
@@ -2499,7 +2820,7 @@ public class WorldGen
         var rot = basis * new Basis(Vector3.Up, yawLocal);
         var origin = pos + basis * new Vector3(lx, floorY + ly - box.Position.Y, lz) - rot * new Vector3(boxMid.X, 0, boxMid.Z);
         Instance(m, new Transform3D(b, origin), 60, chunkSize: Chunk);
-        if (collide && _collision) Collider(new BoxShape3D { Size = box.Size * 0.92f }, new Transform3D(rot, origin + rot * boxMid));
+        if (collide && _collision) Collider(ExactBox(box.Size * 0.92f), new Transform3D(rot, origin + rot * boxMid));
     }
 
     Mesh? _rollerShop;
@@ -2619,7 +2940,11 @@ public class WorldGen
             // Raised sidewalk around the block.
             foreach (var (ox, oz, w, d) in new[] { (0f, inner / 2 - Walk / 2, inner, Walk), (0f, -inner / 2 + Walk / 2, inner, Walk),
                                                    (inner / 2 - Walk / 2, 0f, Walk, inner - 2 * Walk), (-inner / 2 + Walk / 2, 0f, Walk, inner - 2 * Walk) })
+            {
                 Box(center + new Vector3(ox, -0.4f, oz), new Vector3(w, 1.08f, d), 0, walk);
+                _walks.Add((center.X + ox - w / 2, center.X + ox + w / 2, center.Z + oz - d / 2, center.Z + oz + d / 2, center.Y - 0.4f + 0.54f));
+                Neglect(center + new Vector3(ox, 0, oz), w, d, center.Y - 0.4f + 0.54f, center.Y);
+            }
 
             if (i == 0)
             {
@@ -3083,8 +3408,8 @@ public class WorldGen
     /// </summary>
     void Church(Vector3 center, Godot.RandomNumberGenerator rng, Material wall, Material roofFlat, string region)
     {
-        var white = Tex("plastered_wall", 3f, new Color(0.95f, 0.94f, 0.9f));
-        var ochre = Tex("plastered_wall", 2f, new Color(0.86f, 0.66f, 0.28f));
+        var white = Tex("plastered_wall", 3f, new Color(0.82f, 0.8f, 0.74f));   // a year since the last coat: greyed and dusty
+        var ochre = Tex("plastered_wall", 2f, new Color(0.74f, 0.6f, 0.34f));
         var tiles = Tex("clay_roof_tiles", 2.2f);
         var dark = Flat(new Color(0.08f, 0.08f, 0.09f), 0.9f);
         var wood = Tex("brown_planks_05", 1.2f, new Color(0.55f, 0.36f, 0.22f));
@@ -3113,6 +3438,10 @@ public class WorldGen
         // Choir window over the door.
         front.Add(new Hole(0, 1.4f, f + 5.6f, f + 7.6f));
         WindowFill(basis, pos, true, d / 2 - t / 2, 0, 1.4f, f + 5.6f, f + 7.6f, t, 1, Glass);
+        // A year unpainted: damp rising at the foot of the walls, rain streaks from the cornice and the sills.
+        Weather(basis, pos, w + 0.02f, d + 0.02f, f, f + h, front, [], VisualRng(pos + new Vector3(0.7f, 0, 1.9f)));
+        foreach (var hole in left) Stain(basis, pos, -w / 2 - 0.016f, hole.B - 0.06f, hole.C, -Mathf.Pi / 2, 1.2f, 1.4f);
+        foreach (var hole in right) Stain(basis, pos, w / 2 + 0.016f, hole.B - 0.06f, hole.C, Mathf.Pi / 2, 1.2f, 1.4f);
         OpenWall(basis, pos, true, d / 2 - t / 2, -w / 2, w / 2, f, h, t, front, white);
         OpenWall(basis, pos, true, -d / 2 + t / 2, -w / 2, w / 2, f, h, t, [], white);
         OpenWall(basis, pos, false, -w / 2 + t / 2, -d / 2 + t, d / 2 - t, f, h, t, left, white);
@@ -3152,6 +3481,13 @@ public class WorldGen
             foreach (var sz in new[] { -1f, 1f })
                 foreach (var sx in new[] { -1f, 1f })
                     BoxT(X(sx * (w / 2 + 0.05f), f + h / 2, sz * (d / 2 - 0.3f)), new Vector3(0.2f, h, 0.6f), ochre, collide: false);
+            // Rain has run off the cornice and the pediment for a year: long dark streaks down the facade.
+            var sr = VisualRng(pos + new Vector3(3.1f, 0, 0.2f));
+            for (var i = 0; i < 9; i++)
+                Stain(basis, pos, sr.RandfRange(-w / 2 + 0.8f, w / 2 - 0.8f), top - 0.08f, fz + 0.012f, 0, sr.RandfRange(0.5f, 1.3f), sr.RandfRange(1.6f, 4.2f));
+            for (var i = 0; i < 4; i++)
+                Stain(basis, pos, sr.RandfRange(-w / 2 + 1.6f, w / 2 - 1.6f), top + 3.15f, fz + 0.012f, 0, sr.RandfRange(0.6f, 1.4f), sr.RandfRange(1.2f, 2.6f));
+            Stain(basis, pos, 0, f + 1.6f, fz + 0.13f, 0, w, 1.2f, grime: true);
             // Cross on the pediment.
             BoxT(X(0, top + 6.3f, fz - 0.25f), new Vector3(0.18f, 1.8f, 0.18f), ochre, collide: false);
             BoxT(X(0, top + 6.6f, fz - 0.25f), new Vector3(1.0f, 0.18f, 0.18f), ochre, collide: false);
@@ -3960,7 +4296,11 @@ public class WorldGen
             var alley = Alley(gx, gz);
             if (alley < 3.6f || rng.Randf() < 0.012f)
             {
-                if (alley < 3.6f) FavelaAlleys.Add(Ground(x, z));
+                if (alley < 3.6f)
+                {
+                    FavelaAlleys.Add(Ground(x, z));
+                    Block(new Vector3(x, 0, z), lot - 1.2f, lot - 1.2f, 0);   // bare concrete: no grass or bushes in the beco
+                }
                 // Alley ground: a concrete path laid on the slope (no grass), stepping down the hill.
                 if (_visuals && alley < 3.6f)
                 {
@@ -4082,6 +4422,9 @@ public class WorldGen
                                 var lp = G(0, y);
                                 BoxT(X(lp.X, lp.Y, lp.Z), GS(ww, 0.035f), grille, collide: false);
                             }
+                            // The bars still stop a body once the glass behind is shot out.
+                            var gc = G(0, b + wh / 2);
+                            if (_collision) BodyBlocker(ExactBox(GS(ww, wh)), X(gc.X, gc.Y, gc.Z));
                         }
                         // Concrete lintel over the opening.
                         var lt = alongX ? new Vector3(along, b + wh + 0.06f, fixedCoord) : new Vector3(fixedCoord, b + wh + 0.06f, along);
@@ -4295,9 +4638,9 @@ public class WorldGen
             var p = c + new Vector3(-12.5f, 0, -20 + i * 15);
             Transform3D X(float x, float y, float z) => new(basis, p + basis * new Vector3(x, y, z));
             if (_visuals) Instance(Fixtures.Stall(sw, ca, cb), new Transform3D(basis, p), 200);
-            Collider(new BoxShape3D { Size = new Vector3(sw - 0.4f, 1.1f, 0.6f) }, X(0, 0.55f, 0.9f));
-            Collider(new BoxShape3D { Size = new Vector3(sw, 2.5f, 0.2f) }, X(0, 1.25f, -1.6f));
-            foreach (var side in new[] { -1f, 1f }) Collider(new BoxShape3D { Size = new Vector3(0.12f, 2f, 2.8f) }, X(side * (sw / 2 - 0.08f), 1f, -0.2f));
+            Collider(ExactBox(new Vector3(sw - 0.4f, 1.1f, 0.6f)), X(0, 0.55f, 0.9f));
+            Collider(ExactBox(new Vector3(sw, 2.5f, 0.2f)), X(0, 1.25f, -1.6f));
+            foreach (var side in new[] { -1f, 1f }) Collider(ExactBox(new Vector3(0.12f, 2f, 2.8f)), X(side * (sw / 2 - 0.08f), 1f, -0.2f));
             Sign(X(0, 3.26f, 1.25f), title, signColor, sw - 0.8f);   // resting on the front posts and the roof edge
             Traders.Add(new TraderSpot(X(0, 0, -0.5f).Origin, yaw + Mathf.Pi, "legal", title, cats));
             _footprints.Add((p, sw / 2, 1.6f, yaw));
@@ -4348,7 +4691,7 @@ public class WorldGen
             var p = c + new Vector3(13 + row * 13, 0, -28 + (i / 2) * 14);
             var basis = new Basis(Vector3.Up, -Mathf.Pi / 2);   // door towards the street (-X)
             if (_visuals) Instance(Fixtures.Tent(6, canvasCol.Darkened(i % 3 * 0.06f), false), new Transform3D(basis, p), 220);
-            Collider(new BoxShape3D { Size = new Vector3(4f, 2.2f, 6f) }, new Transform3D(basis, p + Vector3.Up * 1.1f));
+            Collider(ExactBox(new Vector3(4f, 2.2f, 6f)), new Transform3D(basis, p + Vector3.Up * 1.1f));
             _footprints.Add((p, 2f, 3f, -Mathf.Pi / 2));
             if (_visuals && AssetLib.Model(P(i % 2 == 0 ? "metal_jerrycan" : "wooden_crate_01")) is { } extra)
                 Instance(extra, new Transform3D(basis, p + basis * new Vector3(1.6f, 0, 3.6f)), 70);
@@ -4357,7 +4700,7 @@ public class WorldGen
             var p = c + new Vector3(20, 0, 18);
             var basis = new Basis(Vector3.Up, -Mathf.Pi / 2);
             if (_visuals) Instance(Fixtures.Tent(10, new Color(0.82f, 0.82f, 0.78f), true), new Transform3D(basis, p), 240);
-            Collider(new BoxShape3D { Size = new Vector3(4f, 2.2f, 10f) }, new Transform3D(basis, p + Vector3.Up * 1.1f));
+            Collider(ExactBox(new Vector3(4f, 2.2f, 10f)), new Transform3D(basis, p + Vector3.Up * 1.1f));
             _footprints.Add((p, 2f, 5f, -Mathf.Pi / 2));
             if (_visuals)
             {
@@ -4428,6 +4771,56 @@ public class WorldGen
     /// <summary>Every utility pole, for the audit (none may stand on a road).</summary>
     public readonly List<Vector3> PoleSpots = [];
 
+    /// <summary>
+    /// A year without anyone sweeping or weeding: tufts pushing up along the kerb and the foot of the walls and out
+    /// of cracks in the paving, some in the gutter at the street's edge, and rubbish blown against them. Visual only.
+    /// </summary>
+    void Neglect(Vector3 mid, float w, float d, float top, float street)
+    {
+        if (!_visuals) return;
+        var vr = VisualRng(mid + new Vector3(0.9f, 0, 2.1f));
+        var alongX = w > d;
+        var len = alongX ? w : d;
+        var half = (alongX ? d : w) / 2;
+        Vector3 At(float s, float across, float y) => alongX ? new Vector3(mid.X + s, y, mid.Z + across) : new Vector3(mid.X + across, y, mid.Z + s);
+        for (var s = -len / 2 + 0.4f; s < len / 2 - 0.4f; s += vr.RandfRange(0.8f, 3.0f))
+        {
+            // Edges of the sidewalk (either side), now and then the middle, and the gutter just off the kerb.
+            var pick = vr.Randf();
+            var across = pick < 0.4f ? -half + 0.12f : pick < 0.8f ? half - 0.12f : vr.RandfRange(-half + 0.3f, half - 0.3f);
+            var scale = vr.RandfRange(0.7f, 1.35f);
+            Instance(Plants.Weed(vr.RandiRange(0, 3)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau).Scaled(Vector3.One * scale), At(s, across, top)), 70, shadows: false, chunkSize: Chunk);
+            if (vr.Randf() < 0.35f)
+                Instance(Plants.Weed(vr.RandiRange(0, 3)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau), At(s + vr.RandfRange(-0.6f, 0.6f), (across < 0 ? -half - 0.18f : half + 0.18f), street + 0.02f)), 70, shadows: false, chunkSize: Chunk);
+            if (vr.Randf() < 0.12f)
+                Instance(Fixtures.FloorClutter(vr.RandiRange(0, 5)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau), At(s, vr.RandfRange(-half + 0.4f, half - 0.4f), top + 0.005f)), 45, shadows: false, chunkSize: Chunk);
+        }
+    }
+
+    /// <summary>Raised town sidewalks (x0, x1, z0, z1, top) — street furniture stands on them, not in the air.</summary>
+    readonly List<(float X0, float X1, float Z0, float Z1, float Top)> _walks = new();
+
+    float? WalkTop(Vector2 p, float margin = 0.35f)
+    {
+        foreach (var w in _walks)
+            if (p.X > w.X0 + margin && p.X < w.X1 - margin && p.Y > w.Z0 + margin && p.Y < w.Z1 - margin) return w.Top;
+        return null;
+    }
+
+    /// <summary>A prop standing on a sidewalk (its exact top) or, where the street has no sidewalk on that side, on the ground.</summary>
+    void WalkProp(Mesh? mesh, Vector2 p, float yaw, Vector3? collider, float range, float scale = 1)
+    {
+        if (WalkTop(p) is { } top)
+        {
+            var basis = new Basis(Vector3.Up, yaw);
+            var at = new Vector3(p.X, top, p.Y);
+            if (collider is { } c) Collider(ExactBox(c * scale), new Transform3D(basis, at + Vector3.Up * c.Y * scale / 2));
+            if (mesh is not null) Instance(mesh, new Transform3D(basis.Scaled(Vector3.One * scale), at), range);
+            GroundProps.Add((at, Vector2.One * 0.3f * scale, yaw));
+        }
+        else Prop(mesh, p.X, p.Y, yaw, collider, range, scale);
+    }
+
     void Prop(Mesh? mesh, float x, float z, float yaw, Vector3? collider = null, float range = 220, float scale = 1, float lift = 0)
     {
         var basis = new Basis(Vector3.Up, yaw);
@@ -4444,8 +4837,10 @@ public class WorldGen
         y = Mathf.Max(y, Height(x, z) - 0.5f);
         var p = new Vector3(x, y, z) + Vector3.Up * lift;
         if (lift == 0) GroundProps.Add((p, half, yaw));
-        if (collider is { } c) Collider(new BoxShape3D { Size = c * scale }, new Transform3D(basis, p + Vector3.Up * c.Y * scale / 2));
-        if (mesh is not null) Instance(mesh, new Transform3D(basis.Scaled(Vector3.One * scale), p), range);
+        // Models whose origin is not at their base (a tyre lying flat has it at its middle) rest on the ground too.
+        var meshAt = mesh is not null && mesh.GetAabb().Position.Y < -0.01f ? p + Vector3.Up * -mesh.GetAabb().Position.Y * scale : p;
+        if (collider is { } c) Collider(ExactBox(c * scale), new Transform3D(basis, p + Vector3.Up * c.Y * scale / 2));
+        if (mesh is not null) Instance(mesh, new Transform3D(basis.Scaled(Vector3.One * scale), meshAt), range);
     }
 
     void BuildDressing()
@@ -4479,7 +4874,7 @@ public class WorldGen
                 if (NearSite(p.X, p.Y, 10) && rng.Randf() < 0.5f) continue;
                 var yaw = Mathf.Atan2(-dir.X, -dir.Y) + rng.RandfRange(-0.4f, 0.4f) + (rng.Randf() < 0.5f ? Mathf.Pi : 0);
                 Prop(car, p.X, p.Y, yaw, carBox, 450);
-                if (rng.Randf() < 0.3f) Prop(tyre, p.X + rng.RandfRange(-3, 3), p.Y + rng.RandfRange(-3, 3), rng.Randf() * 3, null, 120, 1, 0.3f);
+                if (rng.Randf() < 0.3f) Prop(tyre, p.X + rng.RandfRange(-3, 3), p.Y + rng.RandfRange(-3, 3), rng.Randf() * 3, null, 120, 1);
             }
         }
 
@@ -4529,7 +4924,7 @@ public class WorldGen
                 var aside = new Vector2(Mathf.Cos(yaw), -Mathf.Sin(yaw)) * (w / 2 + 3.5f);
                 Prop(barrel, p.X + back.X + aside.X, p.Y + back.Y + aside.Y, yaw, new Vector3(0.56f, 0.9f, 0.56f), 160);
                 Prop(barrels, p.X + back.X - aside.X * 0.6f, p.Y + back.Y - aside.Y * 0.6f, yaw + 1.2f, new Vector3(1.4f, 1f, 0.8f), 160);
-                Prop(tyre, p.X + aside.X * 1.2f, p.Y + aside.Y * 1.2f, yaw * 2, null, 110, 1, 0.3f);
+                Prop(tyre, p.X + aside.X * 1.2f, p.Y + aside.Y * 1.2f, yaw * 2, null, 110, 1);
                 if (_visuals)
                 {
                     // Banana plants behind the house, flowering shrubs by the front corners.
@@ -4581,10 +4976,10 @@ public class WorldGen
                         var walkP = At(s + rng.RandfRange(-3, 3), side * (Street / 2 + 1.4f));
                         switch (rng.RandiRange(0, 5))
                         {
-                            case 0: Prop(trash, walkP.X, walkP.Y, rng.Randf() * Mathf.Tau, new Vector3(0.6f, 0.9f, 0.6f), 160, 1, 0.14f); break;
-                            case 1: Prop(hydrant, walkP.X, walkP.Y, streetYaw, new Vector3(0.3f, 0.8f, 0.3f), 140, 1, 0.14f); break;
-                            case 2: Prop(bag, walkP.X, walkP.Y, rng.Randf() * Mathf.Tau, null, 100, rng.RandfRange(0.8f, 1.2f), 0.14f); break;
-                            case 3: Prop(box, walkP.X, walkP.Y, rng.Randf() * Mathf.Tau, null, 100, rng.RandfRange(0.9f, 1.2f), 0.14f); break;
+                            case 0: WalkProp(trash, walkP, rng.Randf() * Mathf.Tau, new Vector3(0.6f, 0.9f, 0.6f), 160); break;
+                            case 1: WalkProp(hydrant, walkP, streetYaw, new Vector3(0.3f, 0.8f, 0.3f), 140); break;
+                            case 2: WalkProp(bag, walkP, rng.Randf() * Mathf.Tau, null, 100, rng.RandfRange(0.8f, 1.2f)); break;
+                            case 3: WalkProp(box, walkP, rng.Randf() * Mathf.Tau, null, 100, rng.RandfRange(0.9f, 1.2f)); break;
                         }
                     }
                 }
@@ -4619,7 +5014,7 @@ public class WorldGen
                     case 0: Prop(barrel, x, z, rng.Randf() * 3, new Vector3(0.56f, 0.9f, 0.56f), 200); break;
                     case 1: Prop(milCrate, x, z, rng.Randf() * 3, new Vector3(1.24f, 0.45f, 0.52f), 160); break;
                     case 2: Prop(barrier, x, z, rng.Randf() * 3, new Vector3(1.57f, 1.11f, 0.44f), 280); break;
-                    default: Prop(tyre, x, z, rng.Randf() * 3, null, 120, 1, 0.3f); break;
+                    default: Prop(tyre, x, z, rng.Randf() * 3, null, 120, 1); break;
                 }
             }
         }
@@ -4630,7 +5025,7 @@ public class WorldGen
             var f = R(name).Center;
             Prop(barrels, f.X - 2, f.Z - 10, 0.3f, new Vector3(1.6f, 0.95f, 1.6f), 200);
             Prop(barrel, f.X - 1, f.Z + 8, 0.5f, new Vector3(0.56f, 0.9f, 0.56f), 180);
-            for (var i = 0; i < 3; i++) Prop(tyre, f.X + 5 + i * 0.7f, f.Z - 6, Mathf.Pi / 2, null, 120, 1, 0.3f);
+            for (var i = 0; i < 3; i++) Prop(tyre, f.X + 5 + i * 0.7f, f.Z - 6, Mathf.Pi / 2, null, 120, 1);
         }
 
         // Military base: chain-link fence, gate chicane, generators, floodlights, crates.
@@ -4698,7 +5093,9 @@ public class WorldGen
             var node = new MeshInstance3D { Mesh = _broad0[0], Transform = t, CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
                 VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self };
             _root.AddChild(node);
-            _ranged.Add((node, 0, 650, false));
+            _ranged.Add((node, 0, 230, false));
+            // Beyond ~230 m a ~50-triangle crown stands in (hundreds of full trees on the horizon cost millions of triangles).
+            Instance(Plants.FarBroad(_broad0[0].GetAabb()), t, 800, shadows: false, rangeBegin: 222, chunkSize: 256);
         }
         if (collide && _collision) Collider(SharedCylinder(0.22f * scale, 2.4f * scale), new Transform3D(Basis.Identity, at + Vector3.Up * 1.2f * scale));
     }
@@ -4745,10 +5142,18 @@ public class WorldGen
             if (_collision) Collider(SharedCylinder(0.4f * s, 8), new Transform3D(Basis.Identity, new Vector3(x, y + 4, z)));
             // The visible LODs do not cast shadows themselves: the light LOD2 (~15k triangles) stands in for them in the
             // shadow maps, which are re-rendered for each cascade (the full tree is ~167k triangles).
-            if (variant < firLod0.Count) Instance(firLod0[variant], t, 32, shadows: false, chunkSize: Chunk);
-            if (variant < firLod1.Count) Instance(firLod1[variant], t, 130, shadows: false, rangeBegin: 27, chunkSize: Chunk);
-            if (variant < firLod2.Count) Instance(firLod2[variant], t, 700, shadows: false, rangeBegin: 125, chunkSize: 256);
-            if (variant < firLod2.Count) Instance(firLod2[variant], t, 200, chunkSize: Chunk, shadowProxy: true);
+            if (variant < firLod0.Count) Instance(firLod0[variant], t, 24, shadows: false, chunkSize: Chunk);
+            if (variant < firLod1.Count) Instance(firLod1[variant], t, 95, shadows: false, rangeBegin: 20, chunkSize: Chunk);
+            // LOD2 (~15k triangles) to 300 m, then a ~60-triangle silhouette to the horizon; the shadow maps get the
+            // LOD2 close by and the silhouette further out.
+            if (variant < firLod2.Count)
+            {
+                var far = Plants.FarFir(firLod2[variant].GetAabb(), variant);
+                Instance(firLod2[variant], t, 210, shadows: false, rangeBegin: 90, chunkSize: PropChunk);
+                Instance(far, t, 900, shadows: false, rangeBegin: 202, chunkSize: 256);
+                Instance(firLod2[variant], t, 70, chunkSize: Chunk, shadowProxy: true);
+                Instance(far, t, 200, chunkSize: PropChunk, shadowProxy: true, rangeBegin: 62);
+            }
             placed++;
         }
 
