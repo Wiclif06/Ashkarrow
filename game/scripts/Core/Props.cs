@@ -70,7 +70,15 @@ public static class Props
 
     static Material Mat(string key, Func<Material> make)
     {
-        if (!Mats.TryGetValue(key, out var m)) Mats[key] = m = make();
+        if (!Mats.TryGetValue(key, out var m))
+        {
+            Mats[key] = m = make();
+            if (m is StandardMaterial3D sm)
+            {
+                sm.AlbedoColor = Decay.Fade(sm.AlbedoColor, 0.25f);   // a year in a ransacked house: dusty, faded
+                Decay.Apply(sm);
+            }
+        }
         return m;
     }
 

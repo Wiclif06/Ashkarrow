@@ -1863,9 +1863,26 @@ public class WorldGen
             var faceUp = new Basis(Vector3.Right, -Mathf.Pi / 2);
             var faceRight = new Basis(Vector3.Up, Mathf.Pi / 2);
             var faceLeft = new Basis(Vector3.Up, -Mathf.Pi / 2);
-            for (var i = 0; i < 5; i++)
+            for (var i = 0; i < 10; i++)
                 _batch.Panel(FloorDirt, X(vr.RandfRange(xl + 0.4f, xr - 0.4f), floor + 0.058f + i * 0.0006f, vr.RandfRange(zb + 0.4f, zf - 0.4f), new Basis(Vector3.Up, vr.RandfRange(0, 3)) * faceUp),
-                    new Vector2(vr.RandfRange(0.9f, 2.2f), vr.RandfRange(0.7f, 1.6f)));
+                    new Vector2(vr.RandfRange(1.2f, 3.0f), vr.RandfRange(0.9f, 2.2f)));
+            // Something bad happened in about half the houses: dried blood on the floor, a smear along a wall.
+            if (vr.Randf() < 0.5f)
+            {
+                for (var i = 0; i < vr.RandiRange(1, 3); i++)
+                    _batch.Panel(BloodStain, X(vr.RandfRange(xl + 0.6f, xr - 0.6f), floor + 0.066f + i * 0.0006f, vr.RandfRange(zb + 0.6f, zf - 0.6f), new Basis(Vector3.Up, vr.RandfRange(0, 3)) * faceUp),
+                        new Vector2(vr.RandfRange(0.5f, 1.3f), vr.RandfRange(0.4f, 1.0f)));
+                if (vr.Randf() < 0.5f)
+                    _batch.Panel(BloodStain, X(vr.RandfRange(xl + 1f, xr - 1f), floor + vr.RandfRange(0.6f, 1.1f), zb + 0.028f), new Vector2(vr.RandfRange(0.4f, 0.9f), vr.RandfRange(0.5f, 1.0f)));
+            }
+            // Ransacked: a chair knocked over on its side.
+            if (!ruined && vr.Randf() < 0.55f && _chairs.Length > 0 && _chairs[vr.RandiRange(0, _chairs.Length - 1)] is { } knocked)
+            {
+                var cb = knocked.GetAabb();
+                var lay = basis * new Basis(Vector3.Up, vr.RandfRange(0, Mathf.Tau)) * new Basis(Vector3.Forward, Mathf.Pi / 2);
+                var at = W(vr.RandfRange(xl + 0.9f, xr - 0.9f), floor + 0.05f, vr.RandfRange(zp + 0.9f, zf - 0.9f));
+                Instance(knocked, new Transform3D(lay, at + lay * new Vector3(-cb.End.X, -cb.GetCenter().Y, -cb.GetCenter().Z)), 60, chunkSize: Chunk);
+            }
             void Stain(float a, float c, int wall)
             {
                 // wall 0: back (faces +Z), 1: left (faces +X), 2: right (faces -X); a = along the wall, c = window centre
@@ -1886,7 +1903,7 @@ public class WorldGen
             _batch.Panel(GrimeBand, X(0, floor + 0.35f, zb + 0.026f), new Vector2(w - 2 * t, 0.6f));
             _batch.Panel(GrimeBand, X(xl + 0.026f, floor + 0.35f, (zb + zf) / 2, faceRight), new Vector2(zf - zb, 0.6f));
             _batch.Panel(GrimeBand, X(xr - 0.026f, floor + 0.35f, (zb + zf) / 2, faceLeft), new Vector2(zf - zb, 0.6f));
-            var piles = ruined ? 4 : 2 + vr.RandiRange(0, 1);
+            var piles = ruined ? 7 : 4 + vr.RandiRange(0, 2);
             for (var i = 0; i < piles; i++)
             {
                 var cx = vr.RandfRange(xl + 0.7f, xr - 0.7f);
@@ -1940,11 +1957,13 @@ public class WorldGen
     }
 
     /// <summary>Damp running down a wall under a window: a soft brown stain.</summary>
-    static StandardMaterial3D WallStain => _wallStain ??= Blotch(new Color(0.27f, 0.2f, 0.12f), 0.5f, true);
+    static StandardMaterial3D WallStain => _wallStain ??= Blotch(new Color(0.25f, 0.19f, 0.11f), 0.7f, true);
     /// <summary>Grime along the bottom of the walls, darkest at the floor and fading upwards.</summary>
-    static StandardMaterial3D GrimeBand => _grimeBand ??= Blotch(new Color(0.2f, 0.16f, 0.11f), 0.5f, false);
+    static StandardMaterial3D GrimeBand => _grimeBand ??= Blotch(new Color(0.18f, 0.15f, 0.1f), 0.7f, false);
     /// <summary>Dust and dried mud on a floor: soft dark patches.</summary>
-    static StandardMaterial3D FloorDirt => _floorDirt ??= Blotch(new Color(0.2f, 0.16f, 0.11f), 0.65f, true);
+    static StandardMaterial3D FloorDirt => _floorDirt ??= Blotch(new Color(0.18f, 0.14f, 0.1f), 0.8f, true);
+    static StandardMaterial3D? _blood;
+    static StandardMaterial3D BloodStain => _blood ??= Blotch(new Color(0.2f, 0.025f, 0.02f), 0.85f, true);
 
     Mesh?[] _sofas = [], _coffeeTables = [], _shelves = [], _diningTables = [], _chairs = [], _armchairs = [], _beds = [], _nightstands = [], _cabinets = [];
     Mesh? _plant, _picture, _desk, _steelShelf;
@@ -2455,11 +2474,13 @@ public class WorldGen
                 img.SetPixel(x, y, c);
             }
         img.GenerateMipmaps();
-        return new StandardMaterial3D
+        var tiles = new StandardMaterial3D
         {
             AlbedoTexture = ImageTexture.CreateFromImage(img), Roughness = 0.25f, Uv1Triplanar = true, Uv1WorldTriplanar = true,
             Uv1Scale = new Vector3(scale, scale, scale), TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
         };
+        Ashkarrow.Core.Decay.Apply(tiles);   // grimy grout and dull, dusty glaze
+        return tiles;
     }
 
     /// <summary>
@@ -3145,6 +3166,9 @@ public class WorldGen
                 var a = x / (float)n * Mathf.Tau; var b = y / (float)n * Mathf.Tau;
                 var patch = noise.GetNoise3D(Mathf.Cos(a) * 40, Mathf.Sin(a) * 40, Mathf.Cos(b) * 40 + Mathf.Sin(b) * 13);
                 var c = new Color(0.2f, 0.32f, 0.1f).Lerp(new Color(0.32f, 0.4f, 0.14f), 0.5f + patch * 0.6f);
+                // A year without watering or mowing: patches burnt to straw and bare earth.
+                var dry = Mathf.Clamp(0.3f + patch * 1.6f, 0, 1);
+                c = c.Lerp(new Color(0.45f, 0.4f, 0.22f), dry * 0.75f).Lerp(new Color(0.32f, 0.26f, 0.18f), Mathf.Clamp(patch * 2.2f - 0.9f, 0, 1));
                 c = c.Darkened(rng.RandfRange(0, 0.25f)).Lightened(rng.Randf() < 0.08f ? 0.15f : 0);
                 img.SetPixel(x, y, c);
             }
@@ -4792,6 +4816,16 @@ public class WorldGen
             Instance(Plants.Weed(vr.RandiRange(0, 3)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau).Scaled(Vector3.One * scale), At(s, across, top)), 70, shadows: false, chunkSize: Chunk);
             if (vr.Randf() < 0.35f)
                 Instance(Plants.Weed(vr.RandiRange(0, 3)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau), At(s + vr.RandfRange(-0.6f, 0.6f), (across < 0 ? -half - 0.18f : half + 0.18f), street + 0.02f)), 70, shadows: false, chunkSize: Chunk);
+            // Grime, spilt oil and the odd dried blood pool on the paving; rubbish bags split open where they fell.
+            var flat = new Basis(Vector3.Right, -Mathf.Pi / 2);
+            if (vr.Randf() < 0.3f)
+                _batch.Panel(FloorDirt, new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau) * flat, At(s, vr.RandfRange(-half + 0.5f, half - 0.5f), top + 0.012f)),
+                    new Vector2(vr.RandfRange(1.0f, 2.6f), vr.RandfRange(0.8f, 1.8f)));
+            if (vr.Randf() < 0.05f)
+                _batch.Panel(BloodStain, new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau) * flat, At(s, vr.RandfRange(-half + 0.5f, half - 0.5f), top + 0.016f)),
+                    new Vector2(vr.RandfRange(0.6f, 1.4f), vr.RandfRange(0.5f, 1.2f)));
+            if (vr.Randf() < 0.07f && AssetLib.Model(P("trashbag")) is { } bag)
+                Instance(bag, new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau), At(s, (across < 0 ? -half + 0.35f : half - 0.35f), top + 0.01f)), 60, shadows: false, chunkSize: Chunk);
             if (vr.Randf() < 0.12f)
                 Instance(Fixtures.FloorClutter(vr.RandiRange(0, 5)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau), At(s, vr.RandfRange(-half + 0.4f, half - 0.4f), top + 0.005f)), 45, shadows: false, chunkSize: Chunk);
         }

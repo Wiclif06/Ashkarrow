@@ -38,6 +38,15 @@ public static class AssetLib
             for (var s = 0; s < copy.GetSurfaceCount(); s++)
             {
                 if (copy.SurfaceGetMaterial(s) is not StandardMaterial3D m) continue;
+                if (m.Transparency == BaseMaterial3D.TransparencyEnum.Disabled)
+                {
+                    // Furniture and props from the scans: a year of dust and grime over them too.
+                    var dusty = (StandardMaterial3D)m.Duplicate();
+                    dusty.AlbedoColor = Decay.Fade(dusty.AlbedoColor, 0.2f);
+                    Decay.Apply(dusty);
+                    copy.SurfaceSetMaterial(s, dusty);
+                    continue;
+                }
                 if (m.Transparency is BaseMaterial3D.TransparencyEnum.Alpha or BaseMaterial3D.TransparencyEnum.AlphaScissor)
                 {
                     var fixedMat = (StandardMaterial3D)m.Duplicate();
@@ -241,13 +250,14 @@ public static class AssetLib
         var dir = $"res://assets/ph/textures/{textureId}/{textureId}";
         m = new StandardMaterial3D
         {
-            AlbedoColor = tint ?? Colors.White, Metallic = metallic, Roughness = 1,
+            AlbedoColor = tint is { } t ? Decay.Fade(t, 0.18f) : Colors.White, Metallic = metallic, Roughness = 1,
             Uv1Triplanar = true, Uv1WorldTriplanar = true, Uv1Scale = Vector3.One / metresPerTile, Uv1TriplanarSharpness = 4,
             TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
         };
         if (ResourceLoader.Exists($"{dir}_diff.jpg")) m.AlbedoTexture = GD.Load<Texture2D>($"{dir}_diff.jpg");
         if (ResourceLoader.Exists($"{dir}_nor.jpg")) { m.NormalEnabled = true; m.NormalTexture = GD.Load<Texture2D>($"{dir}_nor.jpg"); }
         if (ResourceLoader.Exists($"{dir}_rough.jpg")) m.RoughnessTexture = GD.Load<Texture2D>($"{dir}_rough.jpg");
+        Decay.Apply(m, 0.5f);
         MatCache[key] = m;
         return m;
     }

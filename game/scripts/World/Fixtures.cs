@@ -50,6 +50,7 @@ public static class Fixtures
             if (ResourceLoader.Exists($"{dir}_nor.jpg")) { sm.NormalEnabled = true; sm.NormalTexture = GD.Load<Texture2D>($"{dir}_nor.jpg"); sm.NormalScale = kind == M.Gloss ? 0.12f : 0.35f; }
             if (kind == M.Metal) sm.Roughness = 0.75f;   // multiplied by the scanned roughness
         }
+        Ashkarrow.Core.Decay.Apply(sm);
         return Materials[kind.ToString()] = sm;
     }
 
@@ -107,6 +108,7 @@ public static class Fixtures
                 Arrays[key] = a = (v, n, idx);
             }
             var st = St(m);
+            if (m is not (M.Lit or M.Glass)) c = Ashkarrow.Core.Decay.Fade(c);   // faded, grimy paint and plastic
             var nb = xf.Basis.Inverse().Transposed();
             foreach (var i in a.I)
             {
@@ -185,6 +187,15 @@ public static class Fixtures
             var wdt = bottles ? 0.07f : 0.08f + (i * 37 % 9) * 0.012f;
             var h = maxH * (0.55f + (i * 53 % 7) * 0.065f);
             var c = Product(i);
+            // Looted: about half the shelf is bare, and some of what is left has been knocked over.
+            if ((i / 4) * 7919 % 100 < 55 || i * 7919 % 100 < 15) { x += wdt; continue; }   // whole stretches cleared out
+            var tipped = i * 31 % 9 == 0;
+            if (tipped && !bottles)
+            {
+                k.Box(new Vector3(x + h / 2, y + wdt * 0.46f, z), new Vector3(h, wdt * 0.92f, depth), c, M.Gloss);
+                x += Mathf.Max(wdt, h);
+                continue;
+            }
             if (bottles)
             {
                 k.Cyl(new Vector3(x + wdt / 2, y + h * 0.4f, z), 0.032f, h * 0.8f, c with { A = 0.85f }, M.Glass, seg: 8);
@@ -1536,12 +1547,16 @@ public static class Fixtures
         k.Box(new Vector3(0, 0.62f, -1.0f), new Vector3(1.5f, 1.0f, 0.06f), wood, M.Wood);                      // headboard
         k.Box(new Vector3(0, 1.1f, -1.0f), new Vector3(1.56f, 0.06f, 0.09f), wood.Darkened(0.12f), M.Wood);
         k.Box(new Vector3(0, 0.38f, 0.98f), new Vector3(1.5f, 0.34f, 0.05f), wood, M.Wood);                     // footboard
-        k.Round(new Vector3(0, 0.39f, 0.01f), new Vector3(1.38f, 0.22f, 1.93f), 0.06f, new Color(0.88f, 0.88f, 0.85f), M.Fabric);   // mattress + sheet
-        k.Round(new Vector3(0, 0.5f, 0.3f), new Vector3(1.44f, 0.05f, 1.36f), 0.025f, blanket, M.Fabric);                         // blanket
-        k.Round(new Vector3(0, 0.53f, -0.33f), new Vector3(1.44f, 0.07f, 0.22f), 0.03f, blanket.Lightened(0.15f), M.Fabric);      // folded back
-        k.Box(new Vector3(0, 0.36f, 0.3f), new Vector3(1.5f, 0.24f, 1.36f), blanket.Darkened(0.05f), M.Fabric, null);             // overhang on the sides
-        foreach (var sx in new[] { -0.36f, 0.36f })
-            k.Round(new Vector3(sx, 0.57f, -0.72f), new Vector3(0.6f, 0.14f, 0.36f), 0.06f, new Color(0.93f, 0.93f, 0.9f), M.Fabric, new Basis(Vector3.Right, -0.25f));
+        // A year unslept in after someone left in a hurry: a yellowed sheet with stains, the blanket dragged half off
+        // the side, one pillow on the floor.
+        k.Round(new Vector3(0, 0.39f, 0.01f), new Vector3(1.38f, 0.22f, 1.93f), 0.06f, new Color(0.7f, 0.67f, 0.58f), M.Fabric);   // mattress + sheet
+        k.Round(new Vector3(0.25f, 0.503f, -0.1f), new Vector3(0.5f, 0.006f, 0.42f), 0.003f, new Color(0.45f, 0.36f, 0.22f), M.Fabric);   // old stain
+        k.Round(new Vector3(-0.3f, 0.503f, 0.45f), new Vector3(0.3f, 0.006f, 0.26f), 0.003f, new Color(0.36f, 0.12f, 0.08f), M.Fabric);   // dried blood
+        var drag = new Basis(Vector3.Up, 0.35f) * new Basis(Vector3.Forward, -0.32f);
+        k.Round(new Vector3(0.38f, 0.44f, 0.4f), new Vector3(1.3f, 0.05f, 1.1f), 0.025f, blanket, M.Fabric, drag);                  // blanket, sliding off
+        k.Round(new Vector3(0.98f, 0.12f, 0.55f), new Vector3(0.24f, 0.16f, 0.9f), 0.05f, blanket.Darkened(0.08f), M.Fabric);       // its heap on the floor
+        k.Round(new Vector3(-0.36f, 0.57f, -0.72f), new Vector3(0.6f, 0.14f, 0.36f), 0.06f, new Color(0.74f, 0.71f, 0.62f), M.Fabric, new Basis(Vector3.Right, -0.25f));
+        k.Round(new Vector3(-1.05f, 0.08f, -0.2f), new Vector3(0.6f, 0.14f, 0.36f), 0.06f, new Color(0.7f, 0.67f, 0.58f), M.Fabric, new Basis(Vector3.Up, 0.7f));   // pillow on the floor
     });
 
     /// <summary>Plain wooden dining chair (seat at 46 cm, slatted back); faces +Z.</summary>
@@ -1624,11 +1639,14 @@ public static class Fixtures
                 img.SetPixel(0, i, new Color(0.62f, 0.63f, 0.62f)); img.SetPixel(1, i, new Color(0.7f, 0.71f, 0.7f));
             }
             img.GenerateMipmaps();
-            return _tiles = new StandardMaterial3D
+            _tiles = new StandardMaterial3D
             {
                 AlbedoTexture = ImageTexture.CreateFromImage(img), Roughness = 0.18f, Uv1Triplanar = true, Uv1Scale = new Vector3(6.6f, 6.6f, 6.6f),
                 TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
+                AlbedoColor = new Color(0.84f, 0.82f, 0.74f),   // yellowed, with grime in the grout
             };
+            Ashkarrow.Core.Decay.Apply((StandardMaterial3D)_tiles);
+            return _tiles;
         }
     }
 

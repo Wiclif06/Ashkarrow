@@ -112,7 +112,7 @@ public partial class Atmosphere : Node3D
             FogEnabled = true, FogLightColor = new Color(0.55f, 0.56f, 0.55f), FogDensity = 0.0035f, FogAerialPerspective = 0.4f,
             VolumetricFogEnabled = true, VolumetricFogDensity = 0.012f, VolumetricFogAlbedo = new Color(0.8f, 0.8f, 0.78f),
             VolumetricFogLength = 120,
-            AdjustmentEnabled = true, AdjustmentSaturation = 0.9f, AdjustmentContrast = 1.1f,
+            AdjustmentEnabled = true, AdjustmentSaturation = 0.74f, AdjustmentContrast = 1.12f,   // bleak, washed-out colours
         };
         AddChild(new WorldEnvironment { Environment = _env });
 
@@ -353,6 +353,7 @@ public partial class Atmosphere : Node3D
             _env.GlowEnabled = !NightVision && Core.Graphics.Glow;
             _env.VolumetricFogEnabled = !NightVision && Core.Graphics.Volumetric;
             _env.FogEnabled = !NightVision;
+            _env.AdjustmentSaturation = NightVision ? 1f : 0.74f;   // the goggles need the bodies' full colour
         }
         if (_skyShader is not null)
         {
