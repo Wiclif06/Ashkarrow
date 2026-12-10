@@ -164,7 +164,7 @@ public partial class GrassField : Node3D
             if (Mathf.Abs(x) > WorldGen.Size / 2f - 2 || Mathf.Abs(z) > WorldGen.Size / 2f - 2) continue;
             // Thinner under dense forest canopy.
             if (rng.Randf() < _world.ForestDensity(x, z) * 0.75f) continue;
-            if (!_world.GroundFree(x, z)) continue;
+            if (!_world.GroundFree(x, z, weeds: true)) continue;
             var s = rng.RandfRange(1.3f, 2.3f);
             transforms.Add(new Transform3D(new Basis(Vector3.Up, rng.Randf() * Mathf.Tau).Scaled(new Vector3(s, s * rng.RandfRange(0.8f, 1.3f), s)),
                 new Vector3(x, _world.Height(x, z) - 0.03f, z) - origin));
@@ -179,7 +179,7 @@ public partial class GrassField : Node3D
                 var z = origin.Z + rng.Randf() * Cell;
                 if (Mathf.Abs(x) > WorldGen.Size / 2f - 2 || Mathf.Abs(z) > WorldGen.Size / 2f - 2) continue;
                 if (rng.Randf() < _world.ForestDensity(x, z) * 0.6f) continue;
-                if (!_world.GroundFree(x, z)) continue;
+                if (!_world.GroundFree(x, z, weeds: true)) continue;
                 var s = rng.RandfRange(0.8f, 1.3f);
                 blades.Add(new Transform3D(new Basis(Vector3.Up, rng.Randf() * Mathf.Tau).Scaled(new Vector3(s, s * rng.RandfRange(0.8f, 1.25f), s)),
                     new Vector3(x, _world.Height(x, z) - 0.02f, z) - origin));

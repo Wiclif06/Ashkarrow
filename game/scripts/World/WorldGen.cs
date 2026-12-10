@@ -560,11 +560,19 @@ public class WorldGen
 
     public float ForestDensity(float x, float z) => Mathf.Clamp(_forest.GetNoise2D(x, z) * 3f, 0f, 1f) * (1 - CoastFactor(x, z));
 
-    public bool GroundFree(float x, float z)
+    /// <param name="weeds">Grass: it pushes up through the cracked asphalt here and there (more at the edges).</param>
+    public bool GroundFree(float x, float z, bool weeds = false)
     {
         if (Height(x, z) < WaterLevel + 0.3f) return false;
         if (EdgeNorm(x, z) > CoastR - 260 && CoastFactor(x, z) > 0.5f) return false;   // bare sand on the beach
-        if (RoadDistance(x, z) < 6) return false;
+        var road = RoadDistance(x, z);
+        if (road < 6)
+        {
+            if (!weeds) return false;
+            // Tufts along the cracks: patchy (a slow noise), denser near the verge, sparse down the middle.
+            var patchy = Mathf.PosMod(Mathf.Sin(x * 0.37f) * 43.7f + Mathf.Sin(z * 0.41f + x * 0.05f) * 31.3f, 1f);
+            if (patchy > 0.08f + road / 6f * 0.3f) return false;
+        }
         var p = new Vector2(x, z);
         if (_blockerGrid.TryGetValue(((int)Mathf.Floor(x / BlockerCell), (int)Mathf.Floor(z / BlockerCell)), out var near))
         foreach (var bi in near)
@@ -702,7 +710,10 @@ public class WorldGen
         // A year of storms, looters and stray shots: about one pane in seven is already gone (the same on every
         // machine, so the server and the clients agree on which windows exist).
         var o = xf.Origin;
-        if (Mathf.PosMod(o.X * 0.7319f + o.Z * 1.4137f + o.Y * 2.917f + Mathf.Sin(o.X * 0.113f + o.Z * 0.071f) * 37.1f, 1f) < 0.14f) return;
+        var fate = Mathf.PosMod(o.X * 0.7319f + o.Z * 1.4137f + o.Y * 2.917f + Mathf.Sin(o.X * 0.113f + o.Z * 0.071f) * 37.1f, 1f);
+        // Boarded up by someone who tried to hold out (planks nailed across, visual only), glass or no glass.
+        if (_visuals && fate is >= 0.2f and < 0.36f && size.Y > Mathf.Min(size.X, size.Z)) BoardUp(xf, size, fate);
+        if (fate < 0.3f) return;   // about a third of the panes are gone
         var id = Windows.Count;
         Windows.Add(new WindowDef(id, xf, size));
         if (_collision)
@@ -720,6 +731,28 @@ public class WorldGen
             var key = ((int)Mathf.Floor((xf.Origin.X + Half) / PropChunk), (int)Mathf.Floor((xf.Origin.Z + Half) / PropChunk), glass);
             if (!_glassGroups.TryGetValue(key, out var list)) _glassGroups[key] = list = [];
             list.Add((id, xf * Transform3D.Identity.Scaled(size)));
+        }
+    }
+
+    static Material? _boards;
+
+    /// <summary>Three or four rough planks nailed across a window, on its outer or inner face.</summary>
+    void BoardUp(Transform3D xf, Vector3 size, float fate)
+    {
+        _boards ??= Tex("brown_planks_05", 1.1f, new Color(0.5f, 0.43f, 0.34f));
+        var alongX = size.X > size.Z;
+        var width = alongX ? size.X : size.Z;
+        var side = fate < 0.28f ? 1f : -1f;
+        var n = (alongX ? new Vector3(0, 0, 1) : new Vector3(1, 0, 0)) * side * 0.06f;
+        var count = fate < 0.26f ? 3 : 4;
+        for (var i = 0; i < count; i++)
+        {
+            var y = (i + 0.5f) / count * size.Y - size.Y / 2;
+            var tilt = Mathf.Sin(fate * 97f + i * 2.3f) * 0.12f;
+            var len = width * 1.18f;
+            var plank = alongX ? new Vector3(len, 0.13f, 0.025f) : new Vector3(0.025f, 0.13f, len);
+            var rot = alongX ? new Basis(Vector3.Back, tilt) : new Basis(Vector3.Right, tilt);
+            _batch.Box(_boards, xf * new Transform3D(rot, n + new Vector3(0, y, 0)), plank);
         }
     }
 
@@ -1142,6 +1175,105 @@ public class WorldGen
             Stain(basis, pos, vr.RandfRange(-w / 2 + 0.6f, w / 2 - 0.6f), wallTop, d / 2 + o, 0, vr.RandfRange(0.5f, 1.4f), vr.RandfRange(0.7f, 1.6f));
             Stain(basis, pos, vr.RandfRange(-w / 2 + 0.6f, w / 2 - 0.6f), wallTop, -d / 2 - o, Mathf.Pi, vr.RandfRange(0.5f, 1.4f), vr.RandfRange(0.7f, 1.6f));
         }
+        // Nobody has touched it for a year: green damp and moss creeping up from the ground, ivy climbing a wall or
+        // two, and paint and render flaking off in patches.
+        const float out2 = 0.045f;   // proud of the render coat and the painted barrado band
+        var faces = new[] { (0f, d / 2 + out2, 0f, w), (0f, -d / 2 - out2, Mathf.Pi, w), (w / 2 + out2, 0f, Mathf.Pi / 2, d), (-w / 2 - out2, 0f, -Mathf.Pi / 2, d) };
+        foreach (var (fx, fz, yaw, len) in faces)
+        {
+            Patch(MossBand, basis, pos, fx, fz, yaw, 0, y0 + 0.55f, len, 1.1f);
+            for (var i = 0; i < 1 + (int)(len / 3); i++)
+            {
+                var at = vr.RandfRange(-len / 2 + 0.5f, len / 2 - 0.5f);
+                if (vr.Randf() < 0.55f) Patch(Peel, basis, pos, fx, fz, yaw, at, vr.RandfRange(y0 + 0.8f, wallTop - 0.6f), vr.RandfRange(0.5f, 1.4f), vr.RandfRange(0.4f, 1.1f));
+            }
+            if (vr.Randf() < 0.6f)
+            {
+                var hgt = Mathf.Min(wallTop - y0 + 0.3f, vr.RandfRange(2.4f, 5.5f));
+                var at = vr.RandfRange(-len / 2 + 0.8f, len / 2 - 0.8f);
+                if (fz > 0 && Mathf.Abs(at) < 1.6f) at = (at < 0 ? -1 : 1) * Mathf.Min(len / 2 - 0.8f, Mathf.Abs(at) + 1.6f);   // keep the front door clear
+                Patch(Ivy, basis, pos, fx, fz, yaw, at, y0 + hgt / 2, vr.RandfRange(1.6f, 3.2f), hgt);
+                Patch(Ivy, basis, pos, fx, fz, yaw, at + vr.RandfRange(-0.4f, 0.4f), y0 + hgt * 0.3f, vr.RandfRange(1.4f, 2.8f), hgt * 0.6f);
+            }
+        }
+        // Messages sprayed by survivors and looters on about one building in five.
+        if (vr.Randf() < 0.38f)
+        {
+            var (fx, fz, yaw, len) = faces[vr.Randf() < 0.6f ? 0 : vr.RandiRange(1, 3)];   // mostly where people pass
+            var msg = Sprayed[vr.RandiRange(0, Sprayed.Length - 1)];
+            var pick = vr.Randf();
+            var paint = pick < 0.5f ? new Color(0.78f, 0.1f, 0.07f) : pick < 0.8f ? new Color(0.92f, 0.92f, 0.88f) : new Color(0.05f, 0.05f, 0.05f);
+            var along = vr.RandfRange(-len / 2 + 1.8f, len / 2 - 1.8f);
+            if (len < 4f || fz > 0 && Mathf.Abs(along) < 1.4f) along = len < 4f ? 0 : (along < 0 ? -1 : 1) * Mathf.Min(len / 2 - 1.8f, Mathf.Abs(along) + 1.4f);
+            var b = basis * new Basis(Vector3.Up, yaw) * new Basis(Vector3.Back, vr.RandfRange(-0.08f, 0.08f));
+            var local = new Vector3(fx, y0 + vr.RandfRange(1.3f, 2.0f), fz) + new Basis(Vector3.Up, yaw) * new Vector3(along, 0, 0.012f);
+            _root.AddChild(new Label3D
+            {
+                Text = msg, FontSize = 96, PixelSize = Mathf.Min(0.0085f, (len - 0.6f) / (msg.Length * 60f)), Modulate = paint, OutlineSize = 0,
+                Shaded = true, DoubleSided = false, VisibilityRangeEnd = 90, AlphaCut = Label3D.AlphaCutMode.Discard,
+                Transform = new Transform3D(b, pos + basis * local),
+            });
+        }
+    }
+
+    static readonly string[] Sprayed =
+    [
+        "SOCORRO", "AJUDA", "NÃO ENTRE", "INFECTADOS DENTRO", "SAQUEADO", "FUJAM", "3 VIVOS AQUI", "LIMPO", "NÃO TEM COMIDA",
+        "FOMOS PRO NORTE", "DEUS NOS PERDOE", "MORTOS LÁ DENTRO", "MÃE TE AMO", "PERIGO", "EVITE A CIDADE", "ÁGUA NA IGREJA",
+    ];
+
+    static StandardMaterial3D? _moss, _ivy, _peel;
+    static StandardMaterial3D MossBand => _moss ??= Blotch(new Color(0.17f, 0.24f, 0.08f), 0.9f, false);
+
+    /// <summary>A sheet of ivy: hundreds of small leaves in mixed greens, thick at the foot and thinning into ragged
+    /// tendrils towards the top, with bare gaps where the wall shows through.</summary>
+    static StandardMaterial3D MakeIvy()
+    {
+        const int w = 128, h = 256;
+        var img = Image.CreateEmpty(w, h, true, Image.Format.Rgba8);
+        img.Fill(new Color(0.12f, 0.17f, 0.07f, 0f));
+        var r = new Godot.RandomNumberGenerator { Seed = 913 };
+        var reach = new FastNoiseLite { Seed = 5, Frequency = 0.035f, FractalOctaves = 3 };
+        for (var k = 0; k < 4200; k++)
+        {
+            var x = r.RandfRange(0, w);
+            var v = Mathf.Pow(r.Randf(), 0.7f);   // more leaves low down
+            var y = (1 - v) * h;
+            // Ragged top: each column reaches a different height; the edges thin out too.
+            var top = 0.35f + 0.6f * (0.5f + 0.5f * reach.GetNoise1D(x * 2));
+            var edge = Mathf.SmoothStep(0, 0.18f, x / w) * Mathf.SmoothStep(0, 0.18f, 1 - x / w);
+            if (v > top || r.Randf() > edge) continue;
+            var shade = r.RandfRange(0, 1);
+            var c = new Color(0.1f, 0.16f, 0.05f).Lerp(new Color(0.3f, 0.42f, 0.14f), shade);
+            if (r.Randf() < 0.08f) c = c.Lerp(new Color(0.42f, 0.33f, 0.12f), 0.6f);   // a few dry, yellowed leaves
+            var rad = r.RandfRange(1.6f, 3.4f);
+            for (var dy = -4; dy <= 4; dy++)
+                for (var dx = -4; dx <= 4; dx++)
+                {
+                    var px = (int)x + dx; var py = (int)y + dy;
+                    if (px < 0 || py < 0 || px >= w || py >= h) continue;
+                    var d = Mathf.Sqrt(dx * dx * 1.3f + dy * dy) / rad;
+                    if (d > 1) continue;
+                    img.SetPixel(px, py, (c * (0.8f + 0.2f * (1 - d))) with { A = 1 });
+                }
+        }
+        img.GenerateMipmaps();
+        return new StandardMaterial3D
+        {
+            AlbedoTexture = ImageTexture.CreateFromImage(img), Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor, AlphaScissorThreshold = 0.5f,
+            Roughness = 0.8f, TextureRepeat = false, CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+        };
+    }
+    static StandardMaterial3D Ivy => _ivy ??= MakeIvy();
+    static StandardMaterial3D Peel => _peel ??= Blotch(new Color(0.6f, 0.57f, 0.5f), 0.7f, true);
+
+    /// <summary>A decal on one wall face of a box building: face centre (fx, fz) facing yaw, centred at
+    /// <paramref name="along"/> metres along the wall and height <paramref name="cy"/>.</summary>
+    void Patch(Material m, Basis basis, Vector3 pos, float fx, float fz, float yaw, float along, float cy, float pw, float ph)
+    {
+        var b = new Basis(Vector3.Up, yaw);
+        var local = new Vector3(fx, cy, fz) + b * new Vector3(along, 0, 0);
+        _batch.Panel(m, new Transform3D(basis * b, pos + basis * local), new Vector2(pw, ph));
     }
 
     void BoxT(Transform3D xf, Vector3 size, Material? mat, bool collide = true)
@@ -2112,6 +2244,18 @@ public class WorldGen
         OpenWall(basis, pos, false, -w / 2 + t / 2, -d / 2 + t, d / 2 - t, f, h, t, leftHoles, wall);
         OpenWall(basis, pos, false, w / 2 - t / 2, -d / 2 + t, d / 2 - t, f, h, t, rightHoles, wall);
         BoxT(X(0, f + h + 0.15f, 0), new Vector3(w, 0.3f, d), roof);
+        if (_visuals)
+        {
+            // Flat roof: puddle marks, dirt washed into the low spots, moss creeping in from the edges.
+            var rr = VisualRng(pos + new Vector3(0.3f, 0, 2.7f));
+            var faceUp = basis * new Basis(Vector3.Right, -Mathf.Pi / 2);
+            for (var i = 0; i < 4 + (int)(w * d / 60); i++)
+            {
+                Material mat = rr.Randf() < 0.4f ? MossBand : FloorDirt;
+                var at = new Vector3(rr.RandfRange(-w / 2 + 1, w / 2 - 1), f + h + 0.31f + i * 0.002f, rr.RandfRange(-d / 2 + 1, d / 2 - 1));
+                _batch.Panel(mat, new Transform3D(faceUp * new Basis(Vector3.Back, rr.Randf() * Mathf.Tau), pos + basis * at), new Vector2(rr.RandfRange(1.5f, 4f), rr.RandfRange(1.5f, 4f)));
+            }
+        }
         // A year of rain and nobody cleaning: grime up the base, streaks under the sills and from the parapet.
         Weather(basis, pos, w, d, f, f + h + 0.6f, frontHoles, backHoles, VisualRng(pos + new Vector3(2.1f, 0, 0.4f)));
         if (sign is not null)
@@ -3167,8 +3311,8 @@ public class WorldGen
                 var patch = noise.GetNoise3D(Mathf.Cos(a) * 40, Mathf.Sin(a) * 40, Mathf.Cos(b) * 40 + Mathf.Sin(b) * 13);
                 var c = new Color(0.2f, 0.32f, 0.1f).Lerp(new Color(0.32f, 0.4f, 0.14f), 0.5f + patch * 0.6f);
                 // A year without watering or mowing: patches burnt to straw and bare earth.
-                var dry = Mathf.Clamp(0.3f + patch * 1.6f, 0, 1);
-                c = c.Lerp(new Color(0.45f, 0.4f, 0.22f), dry * 0.75f).Lerp(new Color(0.32f, 0.26f, 0.18f), Mathf.Clamp(patch * 2.2f - 0.9f, 0, 1));
+                var green = Mathf.Clamp(0.25f + patch * 1.8f, 0, 1);
+                c = new Color(0.47f, 0.42f, 0.25f).Lerp(c, green * 0.7f).Lerp(new Color(0.3f, 0.25f, 0.17f), Mathf.Clamp(-patch * 2.5f - 0.5f, 0, 1));
                 c = c.Darkened(rng.RandfRange(0, 0.25f)).Lightened(rng.Randf() < 0.08f ? 0.15f : 0);
                 img.SetPixel(x, y, c);
             }
@@ -3287,9 +3431,15 @@ public class WorldGen
                         var p = bc + new Vector3(ex, 0.42f, ez);
                         if ((p - center).Length() < 8.5f) continue;
                         var rot = new Basis(Vector3.Up, vr.Randf() * Mathf.Tau);
-                        if (nth++ % 2 == 0) Instance(Plants.Shrub(bloom, 1.2f), new Transform3D(rot.Scaled(Vector3.One * vr.RandfRange(0.85f, 1.1f)), p), 140);
-                        else Instance(shrubs[0], new Transform3D(rot.Scaled(Vector3.One * vr.RandfRange(0.55f, 0.75f)), p), 160);
+                        // Unclipped for a year: shrubs grown out of shape, some dead and gone.
+                        if (vr.Randf() < 0.25f) { nth++; continue; }
+                        if (nth++ % 2 == 0) Instance(Plants.Shrub(bloom, 1.2f), new Transform3D(rot.Scaled(Vector3.One * vr.RandfRange(1.1f, 1.6f)), p), 140);
+                        else Instance(shrubs[0], new Transform3D(rot.Scaled(new Vector3(vr.RandfRange(0.8f, 1.2f), vr.RandfRange(0.9f, 1.5f), vr.RandfRange(0.8f, 1.2f))), p), 160);
                     }
+            // Tall weeds have taken the lawn.
+            for (var f = 0; f < 40; f++)
+                Instance(Plants.Weed(vr.RandiRange(0, 3)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau).Scaled(Vector3.One * vr.RandfRange(1.3f, 2.4f)),
+                    bc + new Vector3(vr.RandfRange(-bed / 2 + 0.5f, bed / 2 - 0.5f), 0.42f, vr.RandfRange(-bed / 2 + 0.5f, bed / 2 - 0.5f))), 70, shadows: false);
             // A patch of wildflowers in the lawn.
             for (var f = 0; f < 6; f++)
                 Instance(Plants.Wildflowers(vr.RandiRange(0, Plants.WildKinds - 1)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau), bc + new Vector3(vr.RandfRange(-bed / 3, bed / 3), 0.42f, vr.RandfRange(-bed / 3, bed / 3))), 60, shadows: false);
@@ -4814,7 +4964,7 @@ public class WorldGen
             var across = pick < 0.4f ? -half + 0.12f : pick < 0.8f ? half - 0.12f : vr.RandfRange(-half + 0.3f, half - 0.3f);
             var scale = vr.RandfRange(0.7f, 1.35f);
             Instance(Plants.Weed(vr.RandiRange(0, 3)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau).Scaled(Vector3.One * scale), At(s, across, top)), 70, shadows: false, chunkSize: Chunk);
-            if (vr.Randf() < 0.35f)
+            if (vr.Randf() < 0.6f)
                 Instance(Plants.Weed(vr.RandiRange(0, 3)), new Transform3D(new Basis(Vector3.Up, vr.Randf() * Mathf.Tau), At(s + vr.RandfRange(-0.6f, 0.6f), (across < 0 ? -half - 0.18f : half + 0.18f), street + 0.02f)), 70, shadows: false, chunkSize: Chunk);
             // Grime, spilt oil and the odd dried blood pool on the paving; rubbish bags split open where they fell.
             var flat = new Basis(Vector3.Right, -Mathf.Pi / 2);

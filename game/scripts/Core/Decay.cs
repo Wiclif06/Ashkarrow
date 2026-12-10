@@ -51,11 +51,11 @@ public static class Decay
     }
 
     /// <summary>Sun-bleached, grimy version of a colour: less saturated, a little darker and browner.</summary>
-    public static Color Fade(Color c, float k = 0.32f)
+    public static Color Fade(Color c, float k = 0.45f)
     {
         var l = c.R * 0.3f + c.G * 0.59f + c.B * 0.11f;
         var grey = new Color(l * 1.02f, l * 0.98f, l * 0.9f, c.A);
         var f = c.Lerp(grey, k);
-        return new Color(f.R * 0.9f, f.G * 0.88f, f.B * 0.84f, c.A);
+        return new Color(f.R * 0.85f, f.G * 0.82f, f.B * 0.76f, c.A);
     }
 }
