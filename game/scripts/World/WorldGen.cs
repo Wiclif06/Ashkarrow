@@ -1182,6 +1182,13 @@ public class WorldGen
         foreach (var (fx, fz, yaw, len) in faces)
         {
             Patch(MossBand, basis, pos, fx, fz, yaw, 0, y0 + 0.55f, len, 1.1f);
+            // Cracks in the render from settling and a year of sun and rain.
+            for (var i = 0; i < (len > 5 ? 2 : 1); i++)
+                if (vr.Randf() < 0.65f)
+                {
+                    var cs = vr.RandfRange(0.9f, 2.0f);
+                    Patch(Crack, basis, pos, fx * 1.002f, fz * 1.002f, yaw, vr.RandfRange(-len / 2 + 0.6f, len / 2 - 0.6f), vr.RandfRange(y0 + 0.6f, Mathf.Max(y0 + 0.7f, wallTop - 0.8f)), cs, cs * vr.RandfRange(0.8f, 1.3f));
+                }
             for (var i = 0; i < 1 + (int)(len / 3); i++)
             {
                 var at = vr.RandfRange(-len / 2 + 0.5f, len / 2 - 0.5f);
@@ -1265,6 +1272,49 @@ public class WorldGen
         };
     }
     static StandardMaterial3D Ivy => _ivy ??= MakeIvy();
+    static StandardMaterial3D? _roofDust;
+    /// <summary>Pale dried silt and bird mess that a year of rain leaves on a flat roof (shows on dark roofing).</summary>
+    static StandardMaterial3D RoofDust => _roofDust ??= Blotch(new Color(0.6f, 0.56f, 0.47f), 0.75f, true);
+    static StandardMaterial3D? _crack;
+    static StandardMaterial3D Crack => _crack ??= MakeCrack();
+
+    /// <summary>A branching crack in plaster: thin dark jagged lines from a centre, forking as they go.</summary>
+    static StandardMaterial3D MakeCrack()
+    {
+        const int n = 192;
+        var img = Image.CreateEmpty(n, n, true, Image.Format.Rgba8);
+        img.Fill(new Color(0.1f, 0.09f, 0.08f, 0f));
+        var r = new Godot.RandomNumberGenerator { Seed = 77 };
+        void Branch(Vector2 p, float ang, float life, float width)
+        {
+            while (life > 0)
+            {
+                ang += r.RandfRange(-0.5f, 0.5f);
+                var step = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)) * 1.5f;
+                p += step;
+                if (p.X < 2 || p.Y < 2 || p.X > n - 3 || p.Y > n - 3) return;
+                var wpx = Mathf.Max(0.6f, width * life / 60f);
+                for (var dy = -2; dy <= 2; dy++)
+                    for (var dx = -2; dx <= 2; dx++)
+                    {
+                        var d = Mathf.Sqrt(dx * dx + dy * dy);
+                        if (d > wpx + 0.5f) continue;
+                        var a = Mathf.Clamp(wpx + 0.5f - d, 0, 1) * 0.9f;
+                        var x = (int)p.X + dx; var y = (int)p.Y + dy;
+                        if (img.GetPixel(x, y).A < a) img.SetPixel(x, y, new Color(0.08f, 0.07f, 0.06f, a));
+                    }
+                life -= 1;
+                if (r.Randf() < 0.035f) Branch(p, ang + r.RandfRange(0.5f, 1.1f) * (r.Randf() < 0.5f ? -1 : 1), life * 0.6f, width * 0.7f);
+            }
+        }
+        var c = new Vector2(n / 2f, n / 2f);
+        for (var i = 0; i < 4; i++) Branch(c, i * Mathf.Tau / 4 + r.RandfRange(-0.4f, 0.4f), r.RandfRange(40, 65), 1.8f);
+        img.GenerateMipmaps();
+        return new StandardMaterial3D
+        {
+            AlbedoTexture = ImageTexture.CreateFromImage(img), Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = 1, TextureRepeat = false,
+        };
+    }
     static StandardMaterial3D Peel => _peel ??= Blotch(new Color(0.6f, 0.57f, 0.5f), 0.7f, true);
 
     /// <summary>A decal on one wall face of a box building: face centre (fx, fz) facing yaw, centred at
@@ -2249,11 +2299,12 @@ public class WorldGen
             // Flat roof: puddle marks, dirt washed into the low spots, moss creeping in from the edges.
             var rr = VisualRng(pos + new Vector3(0.3f, 0, 2.7f));
             var faceUp = basis * new Basis(Vector3.Right, -Mathf.Pi / 2);
-            for (var i = 0; i < 4 + (int)(w * d / 60); i++)
+            for (var i = 0; i < 6 + (int)(w * d / 25); i++)
             {
-                Material mat = rr.Randf() < 0.4f ? MossBand : FloorDirt;
-                var at = new Vector3(rr.RandfRange(-w / 2 + 1, w / 2 - 1), f + h + 0.31f + i * 0.002f, rr.RandfRange(-d / 2 + 1, d / 2 - 1));
-                _batch.Panel(mat, new Transform3D(faceUp * new Basis(Vector3.Back, rr.Randf() * Mathf.Tau), pos + basis * at), new Vector2(rr.RandfRange(1.5f, 4f), rr.RandfRange(1.5f, 4f)));
+                var pick = rr.Randf();
+                Material mat = pick < 0.3f ? MossBand : pick < 0.65f ? RoofDust : FloorDirt;
+                var at = new Vector3(rr.RandfRange(-w / 2 + 2.5f, w / 2 - 2.5f), (modern ? f + h + 1.03f : f + h + 1.11f) + i * 0.004f, rr.RandfRange(-d / 2 + 2.5f, d / 2 - 2.5f));
+                _batch.Panel(mat, new Transform3D(faceUp * new Basis(Vector3.Back, rr.Randf() * Mathf.Tau), pos + basis * at), new Vector2(rr.RandfRange(2f, 6f), rr.RandfRange(2f, 6f)));
             }
         }
         // A year of rain and nobody cleaning: grime up the base, streaks under the sills and from the parapet.
@@ -2638,7 +2689,20 @@ public class WorldGen
         var vr = VisualRng(pos + new Vector3(0.37f, 0, 0.11f));
         var xl = -w / 2 + t; var xr = w / 2 - t; var zb = -d / 2 + t; var zf = d / 2 - t;
         if (theme is not null) Sights.Add(("loja_" + theme.ToLowerInvariant(), pos + basis * new Vector3(0, f, zf - 0.7f), -basis.Z));
-        void Fx(Mesh? m, float lx, float lz, float yaw = 0, bool collide = true) => Furnish(m, basis, pos, f, lx, lz, yaw, collide);
+        void Fx(Mesh? m, float lx, float lz, float yaw = 0, bool collide = true)
+        {
+            Furnish(m, basis, pos, f, lx, lz, yaw, collide);
+            // Looters' mess on the floor in front of shelving (both faces of a gondola).
+            if (!_visuals || m is null || !Fixtures.Shelving.Contains(m)) return;
+            var sr = VisualRng(pos + new Vector3(lx, 0.5f, lz));
+            var gondola = m.GetAabb().Size.Z > 0.7f;
+            foreach (var side in gondola ? new[] { -1f, 1f } : new[] { 1f })
+            {
+                if (sr.Randf() > 0.7f) continue;
+                var off = new Basis(Vector3.Up, yaw) * new Vector3(sr.RandfRange(-0.3f, 0.3f), 0, side * (m.GetAabb().Size.Z / 2 + 0.35f));
+                Furnish(Fixtures.ShelfSpill(sr.RandiRange(0, 7)), basis, pos, f, lx + off.X, lz + off.Z, yaw + (side < 0 ? Mathf.Pi : 0), collide: false, ly: 0.01f);
+            }
+        }
         void Floor(Material m) { if (_visuals) BoxT(new Transform3D(basis, pos + basis * new Vector3(0, f + 0.006f, 0)), new Vector3(w - 2 * t, 0.012f, d - 2 * t), m, collide: false); }
         void Front(Mesh m, float lx, float ly, float lz = 0.02f) { if (_visuals) Instance(m, new Transform3D(basis, pos + basis * new Vector3(lx, f + ly, d / 2 + lz)), 160); }
         void Awn(Color a, Color b)

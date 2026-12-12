@@ -158,12 +158,13 @@ public static class Fixtures
         }
     }
 
-    public static Mesh Get(string key, Action<Kit> build)
+    public static Mesh Get(string key, Action<Kit> build, Func<Mesh, Mesh>? tag = null)
     {
         if (Cache.TryGetValue(key, out var m)) return m;
         var kit = new Kit();
         build(kit);
-        return Cache[key] = kit.Commit();
+        var mesh = kit.Commit();
+        return Cache[key] = tag is null ? mesh : tag(mesh);
     }
 
     // ------------------------------------------------------------------ palette
@@ -213,6 +214,42 @@ public static class Fixtures
     // ------------------------------------------------------------------ fittings
 
     /// <summary>Wall shelving unit full of products (pharmacy, grocery, stationery). Width 2 m, depth 0.45 m.</summary>
+    /// <summary>Shop shelving (wall units, gondolas): looters leave a mess on the floor in front of them.</summary>
+    public static readonly HashSet<Mesh> Shelving = [];
+    static Mesh Shelf(Mesh m) { Shelving.Add(m); return m; }
+
+    /// <summary>What looters knocked off a shelf, about 2 m along its front: tipped boxes, rolled cans, torn packets,
+    /// a smashed bottle with its dried puddle. Centred on the strip, lying on the floor.</summary>
+    public static Mesh ShelfSpill(int seed) => Get($"spill{Math.Abs(seed) % 8}", k =>
+    {
+        var r = new Random(Math.Abs(seed) % 8 * 6007 + 31);
+        float F(float a, float b) => a + (float)r.NextDouble() * (b - a);
+        Basis Yaw() => new(Vector3.Up, F(0, Mathf.Tau));
+        for (var i = 0; i < 3 + r.Next(5); i++)
+        {
+            // A box on its side or face down.
+            var c = Decay.Fade(Product(r.Next(100)));
+            var s = new Vector3(F(0.08f, 0.2f), F(0.2f, 0.32f), F(0.06f, 0.14f));
+            var lie = r.Next(2) == 0 ? new Basis(Vector3.Forward, Mathf.Pi / 2) : new Basis(Vector3.Right, Mathf.Pi / 2);
+            var size = lie * s;
+            k.Box(new Vector3(F(-0.9f, 0.9f), Mathf.Abs(size.Y) / 2, F(-0.25f, 0.25f)), s, c, M.Gloss, Yaw() * lie);
+        }
+        for (var i = 0; i < 2 + r.Next(4); i++)
+            k.Cyl(new Vector3(F(-1f, 1f), 0.033f, F(-0.35f, 0.35f)), 0.033f, 0.11f, Decay.Fade(Product(r.Next(100))), M.Metal, Yaw() * new Basis(Vector3.Right, Mathf.Pi / 2), 10);
+        for (var i = 0; i < 2 + r.Next(3); i++)   // torn, flattened packets
+            k.Box(new Vector3(F(-0.9f, 0.9f), 0.004f + i * 0.002f, F(-0.3f, 0.3f)), new Vector3(F(0.1f, 0.22f), 0.006f, F(0.12f, 0.25f)), Decay.Fade(Product(r.Next(100))), M.Matte, Yaw());
+        if (r.Next(3) > 0)
+        {
+            // Smashed bottle: neck, curved shards, and the dried sticky puddle under it.
+            var glass = new[] { new Color(0.16f, 0.32f, 0.12f), new Color(0.38f, 0.22f, 0.08f), new Color(0.7f, 0.75f, 0.72f) }[r.Next(3)];
+            var at = new Vector3(F(-0.6f, 0.6f), 0, F(-0.2f, 0.25f));
+            k.Cyl(at + new Vector3(0, 0.001f, 0), F(0.18f, 0.32f), 0.002f, new Color(0.24f, 0.17f, 0.1f), M.Gloss, null, 14);
+            k.Cyl(at + new Vector3(0.05f, 0.016f, 0.02f), 0.016f, 0.09f, glass with { A = 0.85f }, M.Glass, Yaw() * new Basis(Vector3.Right, Mathf.Pi / 2), 8);
+            for (var j = 0; j < 7; j++)
+                k.Box(at + new Vector3(F(-0.22f, 0.22f), 0.005f, F(-0.22f, 0.22f)), new Vector3(F(0.02f, 0.06f), 0.004f, F(0.015f, 0.045f)), glass with { A = 0.85f }, M.Glass, Yaw() * new Basis(Vector3.Right, F(-0.4f, 0.4f)));
+        }
+    });
+
     public static Mesh WallShelf(Color frame, bool bottles = false, int seed = 0) => Get($"wallshelf{frame.ToHtml()}{bottles}{seed}", k =>
     {
         const float w = 2f, d = 0.45f, h = 2.1f;
@@ -226,7 +263,7 @@ public static class Fixtures
             Goods(k, -w / 2 + 0.04f, w / 2 - 0.04f, y + 0.0125f, 0, d * 0.6f, 0.3f, seed + (int)(y * 10), bottles);
         }
         k.Box(new Vector3(0, h - 0.02f, 0), new Vector3(w, 0.04f, d), frame);
-    });
+    }, Shelf);
 
     /// <summary>Supermarket gondola: double-sided, 1.5 m tall, products on both faces. 2.4 x 0.9 m.</summary>
     public static Mesh Gondola(int seed) => Get($"gondola{seed}", k =>
@@ -243,7 +280,7 @@ public static class Fixtures
                 Goods(k, -w / 2 + 0.03f, w / 2 - 0.03f, y + 0.01f, side * d / 4, d / 2 - 0.12f, 0.32f, seed * 13 + (int)(y * 20) + (side > 0 ? 5 : 0));
             }
         k.Box(new Vector3(0, h + 0.15f, 0), new Vector3(0.9f, 0.25f, 0.02f), ProductColors[Math.Abs(seed) % ProductColors.Length]);   // aisle sign
-    });
+    }, Shelf);
 
     /// <summary>Upright drinks / dairy fridge with glass doors, lit inside. 2.0 x 0.8 m.</summary>
     public static Mesh Fridge(int seed) => Get($"fridge{seed}", k =>
@@ -1581,6 +1618,20 @@ public static class Fixtures
         k.Box(new Vector3(0, 2.02f, 0), new Vector3(1.24f, 0.04f, 0.62f), wood.Darkened(0.12f), M.Wood);
         foreach (var sx in new[] { -0.3f, 0.3f })
         {
+            if (sx > 0)
+            {
+                // Rifled through: the right-hand door swung wide open on its hinge, the inside dark and half empty,
+                // clothes pulled out onto the floor.
+                var hinge = new Vector3(0.59f, 1.2f, 0.29f);
+                var open = new Basis(Vector3.Up, -1.9f);
+                k.Box(hinge + open * new Vector3(-0.29f, 0, 0.005f), new Vector3(0.58f, 1.5f, 0.02f), wood.Lightened(0.04f), M.Wood, open);
+                k.Box(new Vector3(0.3f, 1.2f, 0.27f), new Vector3(0.56f, 1.46f, 0.01f), new Color(0.07f, 0.06f, 0.05f));   // the dark inside
+                k.Cyl(new Vector3(0.3f, 1.8f, 0.05f), 0.012f, 0.54f, Chrome, M.Metal, new Basis(Vector3.Forward, Mathf.Pi / 2), 8);   // rail
+                k.Round(new Vector3(0.18f, 1.45f, 0.08f), new Vector3(0.06f, 0.65f, 0.4f), 0.03f, new Color(0.32f, 0.36f, 0.45f), M.Fabric);   // one coat left
+                foreach (var (cx, cz, c) in new[] { (0.45f, 0.55f, new Color(0.55f, 0.18f, 0.15f)), (0.15f, 0.7f, new Color(0.62f, 0.6f, 0.55f)), (0.6f, 0.85f, new Color(0.2f, 0.22f, 0.2f)) })
+                    k.Round(new Vector3(cx, 0.03f, cz), new Vector3(0.42f, 0.05f, 0.32f), 0.02f, Decay.Fade(c), M.Fabric, new Basis(Vector3.Up, cx * 4));
+                continue;
+            }
             k.Box(new Vector3(sx, 1.2f, 0.292f), new Vector3(0.58f, 1.5f, 0.01f), wood.Lightened(0.04f), M.Wood);
             k.Box(new Vector3(sx * 0.12f, 1.25f, 0.305f), new Vector3(0.02f, 0.18f, 0.025f), Chrome, M.Metal);
             k.Box(new Vector3(sx, 0.25f, 0.292f), new Vector3(0.58f, 0.36f, 0.01f), wood.Lightened(0.02f), M.Wood);
@@ -1601,8 +1652,24 @@ public static class Fixtures
         k.Box(new Vector3(0, 0.6f, -0.04f), new Vector3(0.05f, 0.14f, 0.04f), Black, M.Gloss);
         k.Box(new Vector3(0, 0.95f, -0.05f), new Vector3(1.02f, 0.6f, 0.05f), Black, M.Gloss);
         k.Box(new Vector3(0, 0.95f, -0.024f), new Vector3(0.98f, 0.56f, 0.002f), new Color(0.03f, 0.035f, 0.04f), M.Glass);
+        // Smashed screen: cracks radiating from where something hit it.
+        var hit = new Vector3(-0.18f + seed % 3 * 0.15f, 1.0f, -0.021f);
+        for (var j = 0; j < 9; j++)
+        {
+            var a = j * 0.7f + seed;
+            var len = 0.12f + (j * 37 % 5) * 0.05f;
+            var dir = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0);
+            var mid = hit + dir * len / 2;
+            mid = new Vector3(Mathf.Clamp(mid.X, -0.47f, 0.47f), Mathf.Clamp(mid.Y, 0.69f, 1.21f), mid.Z);
+            k.Box(mid, new Vector3(len, 0.004f, 0.002f), new Color(0.55f, 0.57f, 0.6f), M.Gloss, new Basis(Vector3.Back, a));
+        }
         k.Box(new Vector3(0.5f, 0.54f, 0.08f), new Vector3(0.3f, 0.06f, 0.2f), new Color(0.1f, 0.1f, 0.11f), M.Gloss);   // receiver
-        for (var i = 0; i < 5; i++) k.Box(new Vector3(-0.55f + i * 0.04f, 0.6f, 0.05f), new Vector3(0.035f, 0.2f + (i % 3) * 0.02f, 0.15f), Product(i + seed), M.Matte);
+        // Books: two still standing, the rest knocked flat or onto the floor.
+        for (var i = 0; i < 2; i++) k.Box(new Vector3(-0.6f + i * 0.04f, 0.6f, 0.05f), new Vector3(0.035f, 0.2f + (i % 3) * 0.02f, 0.15f), Decay.Fade(Product(i + seed)), M.Matte);
+        k.Box(new Vector3(-0.48f, 0.6f, 0.05f), new Vector3(0.035f, 0.21f, 0.15f), Decay.Fade(Product(2 + seed)), M.Matte, new Basis(Vector3.Back, -0.5f));
+        for (var i = 0; i < 2; i++) k.Box(new Vector3(-0.3f, 0.517f + i * 0.036f, 0.06f), new Vector3(0.2f, 0.034f, 0.15f), Decay.Fade(Product(3 + i + seed)), M.Matte, new Basis(Vector3.Up, i * 0.4f));
+        k.Box(new Vector3(-0.35f, 0.02f, 0.45f), new Vector3(0.15f, 0.03f, 0.21f), Decay.Fade(Product(6 + seed)), M.Matte, new Basis(Vector3.Up, 0.9f));   // on the floor
+        k.Box(new Vector3(-0.15f, 0.012f, 0.55f), new Vector3(0.28f, 0.012f, 0.2f), new Color(0.78f, 0.75f, 0.66f), M.Matte, new Basis(Vector3.Up, -0.4f));   // lying open
         k.Box(new Vector3(-0.2f, 0.51f, 0.14f), new Vector3(0.05f, 0.02f, 0.17f), Black);
     });
 
@@ -1751,6 +1818,23 @@ public static class Fixtures
         }
         if (r.Next(3) == 0)
             k.Round(new Vector3(F(-0.35f, 0.35f), 0.07f, F(-0.35f, 0.35f)), new Vector3(0.26f, 0.14f, 0.22f), 0.06f, new Color(0.88f, 0.88f, 0.86f), M.Gloss, Yaw());   // plastic bag
+        if (r.Next(2) == 0)
+        {
+            // A book face down, splayed open, and another shut beside it.
+            var at = new Vector3(F(-0.3f, 0.3f), 0, F(-0.3f, 0.3f));
+            var yaw = Yaw();
+            var cover = Decay.Fade(Product(r.Next(100)));
+            foreach (var side in new[] { -1f, 1f })
+                k.Box(at + yaw * new Vector3(side * 0.075f, 0.022f, 0), new Vector3(0.15f, 0.012f, 0.22f), cover, M.Matte, yaw * new Basis(Vector3.Back, side * 0.35f));
+            k.Box(at + yaw * new Vector3(0.25f, 0.016f, 0.1f), new Vector3(0.15f, 0.03f, 0.22f), Decay.Fade(Product(r.Next(100))), M.Matte, yaw * new Basis(Vector3.Up, 0.6f));
+        }
+        if (r.Next(3) == 0)
+        {
+            // A dropped plate in pieces.
+            var at = new Vector3(F(-0.35f, 0.35f), 0.005f, F(-0.35f, 0.35f));
+            for (var j = 0; j < 5; j++)
+                k.Box(at + new Vector3(F(-0.12f, 0.12f), 0, F(-0.12f, 0.12f)), new Vector3(F(0.04f, 0.09f), 0.008f, F(0.03f, 0.07f)), new Color(0.86f, 0.84f, 0.8f), M.Gloss, Yaw());
+        }
     });
 
     /// <summary>Things on a kitchen worktop: a pot with its lid, a stack of plates, bottles and a jar (about 1 m long).</summary>
