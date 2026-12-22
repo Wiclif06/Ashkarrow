@@ -7,7 +7,7 @@ namespace Ashkarrow.Core;
 public static class AssetLib
 {
     static readonly Dictionary<string, List<Mesh>> MeshCache = new();
-    static readonly Dictionary<string, StandardMaterial3D> MatCache = new();
+    static readonly Dictionary<string, ShaderMaterial> MatCache = new();
 
     /// <summary>Every mesh inside a model file (Poly Haven packs several variants per file). Transparent
     /// foliage is converted to alpha-scissor so it sorts correctly and casts shadows.</summary>
@@ -243,22 +243,49 @@ public static class AssetLib
     }
 
     /// <summary>World-space triplanar PBR material from a Poly Haven texture set (no UVs needed on boxes).</summary>
-    public static StandardMaterial3D Surface(string textureId, float metresPerTile, Color? tint = null, float metallic = 0)
+    public static Material Surface(string textureId, float metresPerTile, Color? tint = null, float metallic = 0)
     {
         var key = $"{textureId}:{metresPerTile}:{tint}";
         if (MatCache.TryGetValue(key, out var m)) return m;
+        _aged ??= GD.Load<Shader>("res://shaders/aged.gdshader");
         var dir = $"res://assets/ph/textures/{textureId}/{textureId}";
-        m = new StandardMaterial3D
+        m = new ShaderMaterial { Shader = _aged };
+        m.SetShaderParameter("tint", tint is { } t ? Decay.Fade(t, 0.3f) : new Color(0.92f, 0.9f, 0.85f));
+        m.SetShaderParameter("metres", metresPerTile);
+        m.SetShaderParameter("metallic", metallic);
+        if (Texture($"{dir}_diff.jpg") is { } d) m.SetShaderParameter("albedo_tex", d);
+        if (Texture($"{dir}_nor.jpg") is { } n) m.SetShaderParameter("normal_tex", n);
+        if (Texture($"{dir}_rough.jpg") is { } r) m.SetShaderParameter("rough_tex", r);
+        m.SetShaderParameter("noise_tex", Decay.Noise);
+        // Walls lose their plaster; small trims (tight tiling) only fade.
+        var plaster = metresPerTile > 1.6f && (textureId.Contains("plaster") || textureId.Contains("beige_wall"));
+        m.SetShaderParameter("peel", plaster ? 1f : 0f);
+        m.SetShaderParameter("road", textureId.StartsWith("asphalt") ? 1f : 0f);
+        m.SetShaderParameter("streaks", textureId.Contains("wood") || textureId.Contains("plank") ? 0.4f : 1f);
+        if (plaster)
+        {
+            m.SetShaderParameter("under_tex", Texture("res://assets/ph/textures/brick_4/brick_4_diff.jpg") ?? default(Variant));
+            m.SetShaderParameter("under_nor", Texture("res://assets/ph/textures/brick_4/brick_4_nor.jpg") ?? default(Variant));
+        }
+        MatCache[key] = m;
+        return m;
+    }
+    static Shader? _aged;
+
+    /// <summary>The same texture sets as an ordinary material, for things that move or are small (chests).</summary>
+    public static StandardMaterial3D PlainSurface(string textureId, float metresPerTile, Color? tint = null, float metallic = 0)
+    {
+        var dir = $"res://assets/ph/textures/{textureId}/{textureId}";
+        var m = new StandardMaterial3D
         {
             AlbedoColor = tint is { } t ? Decay.Fade(t, 0.3f) : new Color(0.92f, 0.9f, 0.85f), Metallic = metallic, Roughness = 1,
             Uv1Triplanar = true, Uv1WorldTriplanar = true, Uv1Scale = Vector3.One / metresPerTile, Uv1TriplanarSharpness = 4,
             TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
         };
-        if (ResourceLoader.Exists($"{dir}_diff.jpg")) m.AlbedoTexture = GD.Load<Texture2D>($"{dir}_diff.jpg");
-        if (ResourceLoader.Exists($"{dir}_nor.jpg")) { m.NormalEnabled = true; m.NormalTexture = GD.Load<Texture2D>($"{dir}_nor.jpg"); }
-        if (ResourceLoader.Exists($"{dir}_rough.jpg")) m.RoughnessTexture = GD.Load<Texture2D>($"{dir}_rough.jpg");
+        if (Texture($"{dir}_diff.jpg") is { } d) m.AlbedoTexture = d;
+        if (Texture($"{dir}_nor.jpg") is { } n) { m.NormalEnabled = true; m.NormalTexture = n; }
+        if (Texture($"{dir}_rough.jpg") is { } r) m.RoughnessTexture = r;
         Decay.Apply(m, 0.72f);
-        MatCache[key] = m;
         return m;
     }
 

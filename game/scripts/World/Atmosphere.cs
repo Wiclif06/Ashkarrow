@@ -36,17 +36,85 @@ public partial class Atmosphere : Node3D
             }
         return (bu - 0.5f) * Mathf.Tau;
     }
-    readonly System.Collections.Generic.List<OmniLight3D> _lamps = new();
+    sealed class Lamp { public SpotLight3D Light = null!; public MeshInstance3D Bulb = null!; public StandardMaterial3D Glass = null!; public Vector3 At; public Color Tint; public int Fault; public float Phase, Level = -1; }
+    readonly System.Collections.Generic.List<Lamp> _lamps = new();
+    readonly System.Collections.Generic.List<Lamp> _nearLamps = new();
+    float _lampCheck;
 
     /// <summary>Street lamps that switch on at dusk.</summary>
     public void AddLamps(System.Collections.Generic.IEnumerable<Vector3> positions)
     {
         foreach (var p in positions)
         {
-            var l = new OmniLight3D { LightColor = new Color(1f, 0.78f, 0.5f), LightEnergy = 0, OmniRange = 19, ShadowEnabled = false, DistanceFadeEnabled = true, DistanceFadeBegin = 120, DistanceFadeLength = 30 };
+            // After so long without maintenance half of them are dead, and some of the others buzz and flicker.
+            // Decided by the position, so every player sees the same street.
+            var h = Mathf.PosMod(Mathf.Sin(p.X * 12.9898f + p.Z * 78.233f) * 43758.5453f, 1f);
+            if (h < 0.42f) continue;
+            var tint = h < 0.86f ? new Color(1f, 0.56f, 0.2f) : new Color(0.8f, 0.9f, 1f);   // old sodium, a few newer white ones
+            var l = new SpotLight3D
+            {
+                LightColor = tint, LightEnergy = 0, SpotRange = 17, SpotAngle = 66, SpotAngleAttenuation = 0.7f, SpotAttenuation = 1.1f, LightSize = 0.12f, LightVolumetricFogEnergy = 2.2f,
+                ShadowEnabled = false, ShadowBlur = 1.5f, DistanceFadeEnabled = true, DistanceFadeBegin = 130, DistanceFadeLength = 40, Visible = false,
+                RotationDegrees = new Vector3(-90, 0, 0),
+            };
             AddChild(l);
-            l.GlobalPosition = p;
-            _lamps.Add(l);
+            l.GlobalPosition = p - Vector3.Up * 0.22f;
+            var glass = new StandardMaterial3D { ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, AlbedoColor = tint };
+            var bulb = new MeshInstance3D { Mesh = new SphereMesh { Radius = 0.1f, Height = 0.12f, RadialSegments = 10, Rings = 5 }, MaterialOverride = glass, Visible = false, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off, VisibilityRangeEnd = 420 };
+            AddChild(bulb);
+            bulb.GlobalPosition = p - Vector3.Up * 0.03f;
+            _lamps.Add(new Lamp { Light = l, Bulb = bulb, Glass = glass, At = p, Tint = tint, Fault = h is > 0.42f and < 0.54f ? 1 : 0, Phase = h * 97f });
+        }
+    }
+
+    /// <summary>Position of the working lamp nearest to a point (tests).</summary>
+    public Vector3 DebugLitLamp(Vector3 near)
+    {
+        Lamp? best = null;
+        foreach (var l in _lamps) if (l.Fault == 0 && (best is null || l.At.DistanceSquaredTo(near) < best.At.DistanceSquaredTo(near))) best = l;
+        return best?.At ?? near;
+    }
+
+    float _clock;
+    /// <summary>Lamps light at dusk one after another; the faulty ones stutter. The three nearest cast shadows.</summary>
+    void LampTick(float day, float dt)
+    {
+        _clock += dt;
+        _lampCheck -= dt;
+        if (_lampCheck <= 0)
+        {
+            _lampCheck = 0.4f;
+            foreach (var l in _nearLamps) l.Light.ShadowEnabled = false;
+            _nearLamps.Clear();
+            if (day < 0.35f && Follow is not null && Core.Graphics.Preset >= Core.Quality.Medium)
+            {
+                var eye = Follow.GlobalPosition;
+                foreach (var l in _lamps)
+                {
+                    var d = l.At.DistanceSquaredTo(eye);
+                    if (d > 45 * 45) continue;
+                    var i = 0;
+                    while (i < _nearLamps.Count && _nearLamps[i].At.DistanceSquaredTo(eye) < d) i++;
+                    _nearLamps.Insert(i, l);
+                    if (_nearLamps.Count > 3) _nearLamps.RemoveAt(3);
+                }
+                foreach (var l in _nearLamps) l.Light.ShadowEnabled = true;
+            }
+        }
+        foreach (var l in _lamps)
+        {
+            var on = Mathf.Clamp((0.34f - l.Phase * 0.0013f - day) * 9f, 0f, 1f);
+            if (l.Fault == 1 && on > 0)
+            {
+                // Mostly steady and dim, with bursts of stutter.
+                var burst = Mathf.Sin(_clock * 0.7f + l.Phase) + Mathf.Sin(_clock * 0.31f + l.Phase * 2) > 0.9f;
+                on *= burst ? (Mathf.Sin(_clock * 47f + l.Phase) * Mathf.Sin(_clock * 23f) > 0.05f ? 0.8f : 0.06f) : 0.62f + 0.03f * Mathf.Sin(_clock * 60f);
+            }
+            if (Mathf.Abs(on - l.Level) < 0.004f) continue;
+            l.Level = on;
+            l.Light.Visible = l.Bulb.Visible = on > 0.01f;
+            l.Light.LightEnergy = on * 34f;
+            l.Glass.AlbedoColor = l.Tint * (0.2f + on * 7f);
         }
     }
     GpuParticles3D _rain = null!;
@@ -121,7 +189,11 @@ public partial class Atmosphere : Node3D
             ShadowEnabled = true, LightEnergy = 1.4f, LightColor = new Color(1f, 0.93f, 0.82f),
             DirectionalShadowMaxDistance = 110, DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits, ShadowBlur = 1.5f, DirectionalShadowBlendSplits = true,
         };
-        _moon = new DirectionalLight3D { ShadowEnabled = false, LightEnergy = 0.08f, LightColor = new Color(0.55f, 0.62f, 0.85f) };
+        _moon = new DirectionalLight3D
+        {
+            ShadowEnabled = true, LightEnergy = 0.3f, LightColor = new Color(0.6f, 0.7f, 0.95f), LightVolumetricFogEnergy = 0.35f, LightAngularDistance = 0, SkyMode = DirectionalLight3D.SkyModeEnum.LightOnly,
+            DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits, DirectionalShadowMaxDistance = 90, ShadowBlur = 1.8f, DirectionalShadowBlendSplits = true,
+        };
         AddChild(_sun);
         AddChild(_moon);
 
@@ -306,6 +378,8 @@ public partial class Atmosphere : Node3D
         _env.GlowEnabled = Core.Graphics.Glow;
         _env.VolumetricFogEnabled = Core.Graphics.Volumetric;
         _sun.DirectionalShadowMaxDistance = Core.Graphics.ShadowDistance;
+        _moon.DirectionalShadowMaxDistance = Core.Graphics.ShadowDistance * 0.7f;
+        _moon.ShadowEnabled = q >= Core.Quality.Medium;
         _sun.DirectionalShadowMode = q >= Core.Quality.High ? DirectionalLight3D.ShadowMode.Parallel4Splits : DirectionalLight3D.ShadowMode.Parallel2Splits;
         _sun.ShadowBlur = q == Core.Quality.Low ? 0.5f : 1.5f;
         // Ultra realista: a sun with a real angular size, so shadows are sharp at the contact and soften with
@@ -323,18 +397,23 @@ public partial class Atmosphere : Node3D
         var elevation = Mathf.Sin(t);
         var sunDir = new Vector3(Mathf.Cos(t), Mathf.Sin(t), 0.35f).Normalized();
         _sun.LookAtFromPosition(Vector3.Zero, -sunDir, Vector3.Forward);
-        _moon.LookAtFromPosition(Vector3.Zero, new Vector3(0.35f, -1f, 0.45f), Vector3.Forward);
+        // The moon crosses the sky from dusk to dawn, never too low so its shadows stay readable.
+        var mt = Mathf.Clamp((Mathf.PosMod(Hour - 17f, 24f)) / 14f, 0f, 1f) * Mathf.Pi;
+        var moonDir = new Vector3(Mathf.Cos(mt) * 0.9f, 0.42f + 0.5f * Mathf.Sin(mt), -0.55f).Normalized();
+        _moon.LookAtFromPosition(Vector3.Zero, -moonDir, Vector3.Up);
 
         var day = Mathf.SmoothStep(-0.12f, 0.25f, elevation);
         var dusk = Mathf.Clamp(1f - Mathf.Abs(elevation) * 4f, 0f, 1f);
         // How cloudy the sky is: clear weather has a bright sun and crisp shadows, rain/fog/storm a flat grey light.
         _overcastSmooth = Mathf.Max(Mathf.Max(_rainAmount, _storm), _fog);
         var sunny = 1f - _overcastSmooth;
-        _sun.LightEnergy = (_pano is null ? 1.5f : Mathf.Lerp(0.55f, 1.75f, sunny)) * day * (1f - _rainAmount * 0.3f - _storm * 0.3f);
+        _sun.LightEnergy = (_pano is null ? 1.5f : Mathf.Lerp(0.55f, 2.1f, sunny)) * day * (1f - _rainAmount * 0.3f - _storm * 0.3f);
         _sun.ShadowOpacity = Mathf.Lerp(0.55f, 1f, sunny);
         _sun.Visible = day > 0.01f;
         _sun.LightColor = new Color(1f, 0.93f, 0.82f).Lerp(new Color(1f, 0.55f, 0.3f), dusk);
-        _moon.Visible = day < 0.6f;
+        var night = 1f - Mathf.SmoothStep(0f, 0.22f, day);
+        _moon.Visible = night > 0.01f;
+        _moon.LightEnergy = 1.15f * night * (1f - 0.8f * _overcastSmooth) * (NightVision ? 0.1f : 1f);
 
         var nightTop = new Color(0.015f, 0.02f, 0.035f);
         var nightHorizon = new Color(0.04f, 0.05f, 0.07f);
@@ -343,7 +422,10 @@ public partial class Atmosphere : Node3D
         _sky.SkyTopColor = nightTop.Lerp(dayTop, day);
         _sky.SkyHorizonColor = nightHorizon.Lerp(dayHorizon, day).Lerp(new Color(0.75f, 0.45f, 0.28f), dusk * 0.5f * day);
         _sky.GroundHorizonColor = _sky.SkyHorizonColor * 0.7f;
-        _env.AmbientLightEnergy = Mathf.Lerp(0.08f, _pano is null ? 0.75f : 0.45f, day) * (1f - _storm * 0.35f) * (NightVision ? 5f : 1f);
+        // At night the sky photo is black: a faint cool light stands for the starlight and the glow of the air.
+        _env.AmbientLightColor = new Color(0.34f, 0.46f, 0.72f);
+        _env.AmbientLightSkyContribution = Mathf.Lerp(0.25f, 1f, day);
+        _env.AmbientLightEnergy = Mathf.Lerp(NightVision ? 0.08f : 0.42f, _pano is null ? 0.75f : 0.5f, day) * (1f - _storm * 0.35f) * (NightVision ? 5f : 1f);
         // Through the goggles: a plain linear image (the post-process does the amplifying and keeps the warm
         // bodies' colour), no fog or glow smearing it.
         if (NightVision != _nvApplied)
@@ -362,22 +444,31 @@ public partial class Atmosphere : Node3D
             _skyShader.SetShaderParameter("w_overcast", _overcastSmooth);
             // Sunset photo around dawn and dusk.
             _skyShader.SetShaderParameter("w_dusk", Mathf.Clamp(1f - Mathf.Abs(elevation) * 3.2f, 0f, 1f));
+            _skyShader.SetShaderParameter("moon_dir", moonDir);
             _skyShader.SetShaderParameter("stars", Mathf.Clamp(1f - day * 3f, 0f, 1f));
             var sunAz = Mathf.Atan2(sunDir.X, -sunDir.Z);
             _skyShader.SetShaderParameter("rot_clear", _clearSunAz - sunAz);
             _skyShader.SetShaderParameter("rot_dusk", _duskSunAz - sunAz);
-            _env.FogLightColor = new Color(0.62f, 0.66f, 0.72f).Lerp(new Color(0.62f, 0.64f, 0.66f), _overcastSmooth).Lerp(new Color(0.85f, 0.6f, 0.42f), dusk * sunny * 0.6f) * Mathf.Lerp(0.05f, 1f, day) * (1f - _storm * 0.4f);
+            _env.FogLightColor = new Color(0.62f, 0.66f, 0.72f).Lerp(new Color(0.62f, 0.64f, 0.66f), _overcastSmooth).Lerp(new Color(0.85f, 0.6f, 0.42f), dusk * sunny * 0.6f) * Mathf.Lerp(0.045f, 1f, day) * (1f - _storm * 0.4f);
+            // Cold haze under the moon.
+            _env.FogLightColor = _env.FogLightColor.Lerp(new Color(0.014f, 0.02f, 0.034f), night);
         }
         else if (_pano is not null)
         {
             _pano.EnergyMultiplier = Mathf.Lerp(0.012f, 1.0f, day) * (1f - _rainAmount * 0.35f - _storm * 0.35f);
             _env.FogLightColor = new Color(0.62f, 0.64f, 0.66f) * Mathf.Lerp(0.05f, 1f, day) * (1f - _storm * 0.4f);
         }
-        var lampEnergy = day < 0.35f ? Mathf.Lerp(3.0f, 0f, day / 0.35f) : 0f;
-        foreach (var l in _lamps) l.LightEnergy = lampEnergy;
+        LampTick(day, (float)delta);
         if (_pano is null) _env.FogLightColor = _sky.SkyHorizonColor;
+        _env.FogSkyAffect = Mathf.Lerp(1f, 0.25f, night * sunny);   // stars and moon through the haze
+        _env.VolumetricFogSkyAffect = Mathf.Lerp(1f, 0.2f, night * sunny);
         _env.FogDensity = Mathf.Lerp(0.0008f, 0.008f, _rainAmount) + _storm * 0.004f + _fog * 0.02f;
-        _env.VolumetricFogDensity = Mathf.Lerp(0.0022f, 0.02f, _rainAmount) + _fog * 0.04f;
+        // Mist hangs in the air at night and burns off in the morning; it is what the lamps and the moon light up.
+        var mist = Mathf.Max(night, dusk * 0.7f) * (1f - _rainAmount);
+        _env.VolumetricFogDensity = Mathf.Lerp(0.0022f + 0.005f * mist, 0.02f, _rainAmount) + _fog * 0.04f;
+        // Thick mist is lit by the whole sky, not only by the sun: without this, rain and fog painted the sky dark brown.
+        var lit = new Color(0.5f, 0.525f, 0.55f) * (Mathf.Lerp(0.02f, 1f, day) * (1f - _storm * 0.62f) * _overcastSmooth);
+        _env.VolumetricFogEmission = new Color(lit.R, lit.G, lit.B);
 
         // Weather comes from the server (it rolls clear / rain / storm / fog spells); changes fade in over ~20 s.
         var dt = (float)delta;

@@ -27,7 +27,7 @@ public partial class Chest : StaticBody3D
         StandardMaterial3D Flat(Color c, float rough, float metal = 0) => new() { AlbedoColor = c, Roughness = rough, Metallic = metal };
         StandardMaterial3D Tex(string tex, float tile, Color tint, Color fallback, float metal = 0, float rough = -1)
         {
-            var s = AssetLib.Surface(tex, tile, tint, metal);
+            var s = AssetLib.PlainSurface(tex, tile, tint, metal);
             if (s is null) return Flat(fallback, 0.8f, metal);
             if (rough >= 0) s.Roughness = rough;
             return s;

@@ -19,11 +19,19 @@ public static class VehicleModels
     static Material Mat(string key, Func<Material> make) => Mats.TryGetValue(key, out var m) ? m : Mats[key] = make();
 
     /// <summary>Automotive paint: metallic base under a glossy clear coat.</summary>
-    public static Material Paint(Color c, bool matte = false) => Mat($"paint{c.ToHtml()}{matte}", () => new StandardMaterial3D
+    public static Material Paint(Color c, bool matte = false) => Mat($"paint{c.ToHtml()}{matte}", () => matte
+        ? new StandardMaterial3D { AlbedoColor = c, Metallic = 0.05f, Roughness = 0.78f }
+        : Weathered(c, 0.26f, 0.7f));   // even the ones that still run have stood outside for years
+
+    static ShaderMaterial Weathered(Color c, float rust, float dust)
     {
-        AlbedoColor = c, Metallic = matte ? 0.05f : 0.55f, Roughness = matte ? 0.78f : 0.32f,
-        ClearcoatEnabled = !matte, Clearcoat = 1f, ClearcoatRoughness = 0.08f,
-    });
+        var m = new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/weathered_paint.gdshader") };
+        m.SetShaderParameter("paint", c);
+        m.SetShaderParameter("rust", rust);
+        m.SetShaderParameter("dust", dust);
+        m.SetShaderParameter("noise_tex", Decay.Noise);
+        return m;
+    }
 
     static Material Glass => Mat("glass", () => new StandardMaterial3D
     {
@@ -41,11 +49,11 @@ public static class VehicleModels
     static Material Caliper => Mat("caliper", () => new StandardMaterial3D { AlbedoColor = new Color(0.7f, 0.08f, 0.06f), Roughness = 0.4f });
     static Material Headlight => Mat("headlight", () => new StandardMaterial3D
     {
-        AlbedoColor = new Color(0.95f, 0.96f, 1f), Metallic = 0.6f, Roughness = 0.05f, EmissionEnabled = true, Emission = new Color(0.9f, 0.92f, 1f), EmissionEnergyMultiplier = 0.6f,
+        AlbedoColor = new Color(0.95f, 0.96f, 1f), Metallic = 0.6f, Roughness = 0.05f, EmissionEnabled = true, Emission = new Color(0.9f, 0.92f, 1f), EmissionEnergyMultiplier = 0.08f,
     });
     static Material Taillight => Mat("taillight", () => new StandardMaterial3D
     {
-        AlbedoColor = new Color(0.55f, 0.02f, 0.02f), Metallic = 0.3f, Roughness = 0.1f, EmissionEnabled = true, Emission = new Color(0.8f, 0.03f, 0.02f), EmissionEnergyMultiplier = 0.8f,
+        AlbedoColor = new Color(0.55f, 0.02f, 0.02f), Metallic = 0.3f, Roughness = 0.1f, EmissionEnabled = true, Emission = new Color(0.8f, 0.03f, 0.02f), EmissionEnergyMultiplier = 0.12f,
     });
     static Material Amber => Mat("amber", () => new StandardMaterial3D { AlbedoColor = new Color(0.95f, 0.5f, 0.05f), Roughness = 0.15f, EmissionEnabled = true, Emission = new Color(0.6f, 0.3f, 0f) });
     static Material Plate => Mat("plate", () => new StandardMaterial3D { AlbedoColor = new Color(0.9f, 0.9f, 0.88f), Roughness = 0.5f });
@@ -292,16 +300,15 @@ public static class VehicleModels
         if (WreckCache.TryGetValue(key, out var w)) return w;
         var src = Body(type, paint);
         var shiny = Paint(paint);
-        var faded = new StandardMaterial3D
-        {
-            AlbedoColor = paint, Metallic = 0.15f, Roughness = 0.82f,
-        };
+        var faded = Weathered(paint, 0.85f, 1f);
+        var deadLamp = Mat("deadlamp", () => new StandardMaterial3D { AlbedoColor = new Color(0.3f, 0.29f, 0.26f), Roughness = 0.6f });
+        var deadTail = Mat("deadtail", () => new StandardMaterial3D { AlbedoColor = new Color(0.2f, 0.03f, 0.025f), Roughness = 0.6f });
         var m = new ArrayMesh();
         for (var i = 0; i < src.GetSurfaceCount(); i++)
         {
             m.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, src.SurfaceGetArrays(i));
             var mat = src.SurfaceGetMaterial(i);
-            m.SurfaceSetMaterial(i, mat == shiny ? faded : mat == Glass ? DustyGlass : mat);
+            m.SurfaceSetMaterial(i, mat == shiny ? faded : mat == Glass ? DustyGlass : mat == Headlight ? deadLamp : mat == Taillight ? deadTail : mat);
         }
         return WreckCache[key] = m;
     }

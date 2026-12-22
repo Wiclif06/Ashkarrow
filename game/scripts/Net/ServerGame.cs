@@ -906,8 +906,8 @@ public partial class ServerGame : Node3D
         if (loaded == 0) { p.ReloadUntil = 0; return; }
         p.PendingMag = current + loaded;
         var id = w.ItemId;
-        var kind = id.StartsWith("smg_") ? 1 : id.StartsWith("shotgun_") ? 3
-            : id is "rifle_mosin" or "rifle_mosin_pu" or "rifle_enfield" or "sniper_harrow" or "sniper_longwatch" ? 4
+        var kind = id.StartsWith("smg_") ? 1 : id.StartsWith("shotgun_") || id == "rifle_lever" ? 3
+            : id is "rifle_mosin" or "rifle_mosin_pu" or "rifle_enfield" or "sniper_harrow" or "sniper_longwatch" or "sniper_chassis" ? 4
             : id.StartsWith("rifle_") || id.StartsWith("lmg_") ? 2 : 0;
         _net.Rpc(GameNet.MethodName.Effect, 7, p.Pos + Vector3.Up * 1.4f, new Vector3(kind, 0, 0));
         await RefreshInventory(p);

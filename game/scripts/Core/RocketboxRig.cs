@@ -216,7 +216,7 @@ public static class RocketboxRig
                 // Skin: warm, moderately saturated texels. It turns a waxy grey-green with purple bruising and dark veins.
                 float sat = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
                 float skin = smoothstep(0.03, 0.1, col.r - col.b) * step(col.b, col.g + 0.02) * smoothstep(0.05, 0.14, sat) * (1.0 - smoothstep(0.55, 0.75, sat)) * is_skin_part;
-                vec3 dead = vec3(0.5, 0.53, 0.44) * (lum * 0.9 + 0.22);
+                vec3 dead = vec3(0.38, 0.4, 0.31) * (lum * 0.9 + 0.16);
                 float bruise = smoothstep(0.5, 0.78, fbm(UV * 7.0 + 21.0));
                 dead = mix(dead, vec3(0.28, 0.2, 0.26) * (0.6 + lum), bruise * 0.6);
                 float vein = 1.0 - smoothstep(0.0, 0.035, abs(fbm(UV * 22.0 + 4.0) - 0.5));
@@ -224,13 +224,16 @@ public static class RocketboxRig
                 // Cloth: faded, filthy and blotchy (white clothes most of all).
                 float dirt = fbm(UV * 3.5 + 7.0);
                 vec3 cloth = mix(col, decay_tint * (lum * 1.1 + 0.05), 0.45);
-                cloth *= 0.48 + 0.34 * dirt - 0.14 * smoothstep(0.6, 1.0, lum);
-                cloth = mix(cloth, vec3(0.22, 0.18, 0.12) * (0.6 + dirt * 0.6), smoothstep(0.52, 0.72, fbm(UV * 5.0 + 1.3)) * 0.6);
+                cloth /= 1.0 + 2.2 * lum * lum;   // nothing stays white after a year outdoors
+                cloth *= 0.42 + 0.4 * dirt;
+                float grime = smoothstep(0.4, 0.66, fbm(UV * 17.0 + 9.0));
+                cloth = mix(cloth, vec3(0.13, 0.1, 0.065), grime * 0.62);
+                cloth = mix(cloth, vec3(0.22, 0.18, 0.12) * (0.6 + dirt * 0.6), smoothstep(0.42, 0.7, fbm(UV * 11.0 + 1.3)) * 0.6);
                 col = mix(src, mix(cloth, dead, skin), decay);
                 float rot = smoothstep(0.58, 0.82, fbm(UV * 9.0 + 3.1));
                 col = mix(col, col * vec3(0.3, 0.26, 0.2), rot * decay * 0.8);
                 // Blood: dried brown-red stains, fresher drips running down; wet where fresh.
-                float b = smoothstep(0.6, 0.72, fbm(UV * 6.0 + 11.7)) * blood;
+                float b = smoothstep(0.55, 0.62, fbm(UV * 13.0 + 11.7)) * blood;
                 float drip = smoothstep(0.6, 0.68, fbm(vec2(UV.x * 34.0, UV.y * 3.0) + 5.0)) * smoothstep(0.4, 0.6, fbm(UV * 4.0 + 2.0)) * blood;
                 col = mix(col, vec3(0.09, 0.02, 0.015), b * 0.75);
                 col = mix(col, vec3(0.16, 0.01, 0.008), drip * 0.8);

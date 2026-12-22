@@ -67,7 +67,7 @@ public static class WeaponModels
         Look? look;
         if (optic is not null && Specs.TryGetValue(id, out var spec))
         {
-            var exclude = spec.Src == "ext:m4a1" ? [.. spec.Exclude ?? [], .. CarrySight] : spec.Exclude;
+            var exclude = spec.Src == "ext:m4a1" ? [.. spec.Exclude ?? [], .. CarrySight] : spec.Src.StartsWith("own:") ? ["Sight"] : spec.Exclude;
             look = Build(id, spec with { Exclude = exclude, Extra = optic });
         }
         else look = For(id);
@@ -234,6 +234,15 @@ public static class WeaponModels
         ["rifle_mosin_pu"] = new("ph:bolt_action_rifle_7_62", Up, 1.23f, new(0.3f, 0.5f, 0.5f), Exclude: ["bullet", "bolt_b"], Extra: "pu"),
         ["rifle_enfield"] = new("w2:w2_enfield", Up, 1.13f, new(0.3f, 0.5f, 0.5f)),
         ["rifle_hunting"] = new("w2:w2_hunting", Up, 1.07f, new(0.3f, 0.5f, 0.5f)),
+        // the game's own rifles (tools/build-rifles.py): authored at real size with the grip at the origin
+        ["rifle_fal"] = new("own:fal", Up, 0, Up),
+        ["rifle_sks"] = new("own:sks", Up, 0, Up),
+        ["rifle_garand"] = new("own:garand", Up, 0, Up),
+        ["rifle_bullpup"] = new("own:bullpup", Up, 0, Up),
+        ["rifle_t17"] = new("own:t17", Up, 0, Up),
+        ["rifle_lever"] = new("own:lever", Up, 0, Up),
+        ["rifle_svd"] = new("own:svd", Up, 0, Up, Extra: "scope"),
+        ["sniper_chassis"] = new("own:chassis", Up, 0, Up, Extra: "scope"),
         // shotguns
         ["shotgun_double"] = new("w2:w2_dbarrel", Up, 0.98f, new(0.3f, 0.5f, 0.5f)),
         ["shotgun_brakk"] = new("ext:shotgun", GunRot, 1.0f, new(0.34f, 0.55f, 0.5f)),
@@ -297,16 +306,18 @@ public static class WeaponModels
         mag = default;
         Mesh? raw;
         var melee = s.Src.StartsWith("ext:") && !IsGunModel(s.Src) || s.Src == "ph:hatchet";
-        if (s.Src.StartsWith("w2:"))
+        var own = s.Src.StartsWith("own:");
+        if (own || s.Src.StartsWith("w2:"))
         {
             // OpenGameArt CC0 guns rebuilt as glTF (tools/build-weapons2.py): barrel +X, top +Y, own PBR materials,
             // the magazine (when there is one) as its own "Magazine" node, appended last so a reload can hide it.
-            var path = W2Dir + s.Src[3..] + ".glb";
+            var path = own ? OwnDir + s.Src[4..] + ".glb" : W2Dir + s.Src[3..] + ".glb";
             var magPart = (s.Exclude ?? []).Contains("Magazine") ? null : AssetLib.ModelPart(path, "Magazine");
             if (AssetLib.Model(path, [.. s.Exclude ?? [], "Magazine"]) is not { } body) return null;
             var parts = magPart is null ? new[] { body } : new[] { body, magPart };
             var m = Combine(parts.Select(p => s.Tint is { } t ? (Mesh)Tinted(p, t) : p).ToArray());
             if (magPart is not null) mag = (body.GetSurfaceCount(), magPart.GetSurfaceCount());
+            if (own) Dress(m);
             raw = m;
         }
         else if (s.Src.StartsWith("ext:"))
@@ -348,6 +359,31 @@ public static class WeaponModels
             "brake" => WithBrake(mesh),
             _ => mesh,
         };
+    }
+
+    static readonly Dictionary<string, StandardMaterial3D> OwnMats = new();
+
+    /// <summary>Puts the shared, painted textures on the game's own guns: their files only carry the material names.</summary>
+    static void Dress(ArrayMesh mesh)
+    {
+        for (var i = 0; i < mesh.GetSurfaceCount(); i++)
+        {
+            var name = mesh.SurfaceGetMaterial(i)?.ResourceName ?? "";
+            if (!OwnMats.TryGetValue(name, out var m))
+            {
+                var t = OwnDir + "tex/" + name;
+                m = new StandardMaterial3D { ResourceName = name, Metallic = 1, Roughness = 1, TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic, AlbedoTexture = AssetLib.Texture(t + "_a.png") };
+                if (AssetLib.Texture(t + "_n.png") is { } n) { m.NormalEnabled = true; m.NormalTexture = n; }
+                if (AssetLib.Texture(t + "_m.png") is { } r)
+                {
+                    m.RoughnessTexture = r; m.RoughnessTextureChannel = BaseMaterial3D.TextureChannel.Green;
+                    m.MetallicTexture = r; m.MetallicTextureChannel = BaseMaterial3D.TextureChannel.Blue;
+                }
+                else m.Metallic = 0;
+                OwnMats[name] = m;
+            }
+            mesh.SurfaceSetMaterial(i, m);
+        }
     }
 
     static bool IsGunModel(string src) => src is "ext:ak47" or "ext:m4a1" or "ext:luger" or "ext:makarov" or "ext:greasegun"
@@ -520,7 +556,7 @@ public static class WeaponModels
         if ((with ?? (Specs.TryGetValue(id, out var sp0) ? sp0 : null)) is { } spec && SpecMesh(spec) is { } built)
         {
             var magR = MagRanges.GetValueOrDefault(built);
-            var w2 = spec.Src.StartsWith("w2:");
+            var w2 = spec.Src.StartsWith("w2:") || spec.Src.StartsWith("own:");
             var size = built.GetAabb().Size.X;
             if (ItemRules.Weapons.TryGetValue(id, out var w) && w.Mode == FireMode.Melee)
             {
@@ -580,7 +616,7 @@ public static class WeaponModels
     static string? BaseOptic(string id) => id switch
     {
         _ when id.StartsWith("sniper_") => "scope",
-        "rifle_m4dmr" or "rifle_mosin_pu" => "scope",
+        "rifle_m4dmr" or "rifle_mosin_pu" or "rifle_svd" => "scope",
         _ => Specs.TryGetValue(id, out var s) && s.Extra == "reddot" ? "reddot" : null,
     };
 
@@ -591,6 +627,7 @@ public static class WeaponModels
     {
         "sniper_longwatch" => 5f,     // 15x (the wheel takes it to 60x)
         "sniper_harrow" => 9.4f,      // 8x
+        "sniper_chassis" => 7.5f,     // 10x
         "rifle_mosin_pu" => 21f,      // 3.5x PU
         _ => 18.7f,                   // 4x
     };
@@ -637,6 +674,7 @@ public static class WeaponModels
     // ------------------------------------------------------------------ scanned/modelled packs (tools/build-weapons.mjs)
 
     public const string ExtDir = "res://assets/ext/weapons/";
+    public const string OwnDir = "res://assets/guns/";
     public const string W2Dir = "res://assets/ext/weapons2/";
     static readonly Dictionary<string, StandardMaterial3D> ExtMats = new();
 

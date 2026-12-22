@@ -43,6 +43,14 @@ public static class ItemRules
         ["rifle_mosin_pu"] = new("rifle_mosin_pu", "ammo_308", 80, 5, 1.3f, FireMode.Semi, 1, 0.0015f, 3.5f, 1000, 3.4f),
         ["rifle_enfield"] = new("rifle_enfield", "ammo_308", 78, 10, 1.15f, FireMode.Semi, 1, 0.003f, 3.4f, 850, 3.8f),
         ["rifle_hunting"] = new("rifle_hunting", "ammo_308", 62, 5, 0.35f, FireMode.Semi, 1, 0.004f, 3f, 700, 2.8f),
+        // battle rifles, carbines and marksman rifles of the second batch
+        ["rifle_fal"] = new("rifle_fal", "ammo_308", 56, 20, 0.092f, FireMode.Auto, 1, 0.011f, 2.3f, 750, 2.8f),
+        ["rifle_t17"] = new("rifle_t17", "ammo_308", 54, 20, 0.1f, FireMode.Auto, 1, 0.009f, 1.9f, 750, 2.6f),
+        ["rifle_bullpup"] = new("rifle_bullpup", "ammo_556", 34, 30, 0.08f, FireMode.Auto, 1, 0.011f, 1.05f, 500, 2.9f),
+        ["rifle_sks"] = new("rifle_sks", "ammo_762", 44, 10, 0.22f, FireMode.Semi, 1, 0.007f, 1.7f, 550, 2.6f),
+        ["rifle_garand"] = new("rifle_garand", "ammo_308", 66, 8, 0.27f, FireMode.Semi, 1, 0.004f, 2.7f, 800, 2.3f),
+        ["rifle_lever"] = new("rifle_lever", "ammo_357", 58, 10, 0.75f, FireMode.Semi, 1, 0.005f, 2.2f, 300, 4.2f),
+        ["rifle_svd"] = new("rifle_svd", "ammo_308", 72, 10, 0.32f, FireMode.Semi, 1, 0.002f, 2.9f, 1100, 2.9f),
         // shotguns (pump action; the double barrel fires both barrels quickly, then breaks open to reload)
         ["shotgun_double"] = new("shotgun_double", "ammo_12g", 15, 2, 0.25f, FireMode.Semi, 8, 0.065f, 4.8f, 45, 2.6f),
         ["shotgun_brakk"] = new("shotgun_brakk", "ammo_12g", 14, 6, 0.85f, FireMode.Semi, 8, 0.06f, 4.5f, 50, 3.2f),
@@ -50,6 +58,7 @@ public static class ItemRules
         // sniper rifles
         ["sniper_harrow"] = new("sniper_harrow", "ammo_308", 88, 5, 1.1f, FireMode.Semi, 1, 0.002f, 5f, 1300, 3f),
         ["sniper_longwatch"] = new("sniper_longwatch", "ammo_50", 160, 5, 1.6f, FireMode.Semi, 1, 0.001f, 8f, 1800, 3.6f),
+        ["sniper_chassis"] = new("sniper_chassis", "ammo_308", 94, 10, 1.25f, FireMode.Semi, 1, 0.0012f, 4.4f, 1500, 3.2f),
         // blades
         ["melee_knife"] = new("melee_knife", "", 32, 0, 0.42f, FireMode.Melee, 1, 0f, 0.6f, 2.3f, 0f),
         ["melee_dagger"] = new("melee_dagger", "", 34, 0, 0.44f, FireMode.Melee, 1, 0f, 0.6f, 2.3f, 0f),
@@ -93,8 +102,8 @@ public static class ItemRules
     public static readonly Dictionary<string, AttachmentDef> Attachments = new()
     {
         ["att_suppressor"] = new("att_suppressor", "suppressor", "muzzle", "Silenciador 9mm/.45", "pistolas e submetralhadoras"),
-        ["att_suppressor_556"] = new("att_suppressor_556", "suppressor_556", "muzzle", "Silenciador 5,56", "fuzis 5,56 (Ranger, M4 DMR)"),
-        ["att_suppressor_762"] = new("att_suppressor_762", "suppressor_762", "muzzle", "Silenciador 7,62", "fuzis 7,62 e .308 (AK, Mosin, Lee-Enfield, rifle de caça, M24)"),
+        ["att_suppressor_556"] = new("att_suppressor_556", "suppressor_556", "muzzle", "Silenciador 5,56", "fuzis 5,56 (M4A1, M4 DMR, bullpup)"),
+        ["att_suppressor_762"] = new("att_suppressor_762", "suppressor_762", "muzzle", "Silenciador 7,62", "fuzis 7,62 e .308 (AK, FAL, T-17, SKS, SVD, Mosin, Lee-Enfield, rifle de caça, M24)"),
         ["att_reddot"] = new("att_reddot", "reddot", "optic", "Mira red dot", "fuzis, submetralhadoras e escopetas"),
         ["att_holo"] = new("att_holo", "holo", "optic", "Mira holográfica", "fuzis, submetralhadoras e escopetas"),
         ["att_acog"] = new("att_acog", "acog", "optic", "Luneta 4x", "fuzis de assalto"),
@@ -107,18 +116,18 @@ public static class ItemRules
 
     static bool Pistol(string w) => w.StartsWith("pistol_");
     static bool Smg(string w) => w.StartsWith("smg_");
-    static bool Assault(string w) => w is "rifle_ranger" or "rifle_kestrel" or "rifle_akm" or "rifle_akwood" or "lmg_rpk" or "rifle_m4dmr";
+    static bool Assault(string w) => w is "rifle_ranger" or "rifle_kestrel" or "rifle_akm" or "rifle_akwood" or "lmg_rpk" or "rifle_m4dmr" or "rifle_fal" or "rifle_t17" or "rifle_bullpup";
     static bool Shotgun(string w) => w.StartsWith("shotgun_");
-    static bool Bolt(string w) => w is "rifle_mosin" or "rifle_enfield" or "rifle_mosin_pu" or "sniper_harrow" or "sniper_longwatch";
+    static bool Bolt(string w) => w is "rifle_mosin" or "rifle_enfield" or "rifle_mosin_pu" or "sniper_harrow" or "sniper_longwatch" or "sniper_chassis";
     /// <summary>Guns that come with an optic from the factory (no rail free for another).</summary>
-    static bool BuiltInOptic(string w) => w is "rifle_m4dmr" or "rifle_mosin_pu" or "rifle_akm" or "shotgun_tactical" or "sniper_harrow" or "sniper_longwatch";
+    static bool BuiltInOptic(string w) => w is "rifle_m4dmr" or "rifle_mosin_pu" or "rifle_akm" or "shotgun_tactical" or "sniper_harrow" or "sniper_longwatch" or "rifle_svd" or "sniper_chassis";
 
     /// <summary>Does accessory <paramref name="att"/> fit weapon <paramref name="w"/>?</summary>
     public static bool Fits(string w, string att) => att switch
     {
         "att_suppressor" => Pistol(w) && w is not ("pistol_luger" or "pistol_magnum" or "pistol_nagant") || Smg(w),
         "att_suppressor_556" => Weapons.TryGetValue(w, out var a) && a.Ammo == "ammo_556",
-        "att_suppressor_762" => w is "rifle_kestrel" or "rifle_akm" or "rifle_akwood" or "lmg_rpk" or "rifle_mosin" or "rifle_mosin_pu" or "rifle_enfield" or "rifle_hunting" or "sniper_harrow",
+        "att_suppressor_762" => w is "rifle_kestrel" or "rifle_akm" or "rifle_akwood" or "lmg_rpk" or "rifle_mosin" or "rifle_mosin_pu" or "rifle_enfield" or "rifle_hunting" or "sniper_harrow" or "rifle_fal" or "rifle_t17" or "rifle_sks" or "rifle_svd" or "sniper_chassis",
         "att_reddot" or "att_holo" => (Assault(w) || Smg(w) || Shotgun(w) && w != "shotgun_double") && !BuiltInOptic(w),
         "att_acog" => Assault(w) && !BuiltInOptic(w),
         "att_scope8" => (Assault(w) || w is "rifle_mosin" or "rifle_enfield" or "rifle_hunting") && !BuiltInOptic(w),
@@ -159,7 +168,7 @@ public static class ItemRules
         "rifle_mosin" or "rifle_mosin_pu" => 7, "shotgun_brakk" => 5, "shotgun_tactical" => 11,
         "sniper_harrow" => 6, "sniper_longwatch" => 12,
         "pistol_m1911" => 1, "pistol_magnum" or "pistol_nagant" => 9, "rifle_akwood" => 4,
-        "rifle_enfield" => 7, "rifle_hunting" => 12, "shotgun_double" => 5,
+        "rifle_enfield" => 7, "rifle_hunting" => 12, "rifle_fal" or "rifle_t17" => 4, "rifle_bullpup" => 3, "rifle_sks" => 13, "rifle_garand" => 12, "rifle_lever" => 9, "rifle_svd" or "sniper_chassis" => 6, "shotgun_double" => 5,
         _ => weaponId.StartsWith("pistol") ? 0 : weaponId.StartsWith("shotgun") ? 5 : weaponId.StartsWith("sniper") ? 6 : 3,
     };
 

@@ -1480,7 +1480,7 @@ public class WorldGen
     static readonly Color[] BarradoTints = [new(0.45f, 0.42f, 0.38f), new(0.55f, 0.3f, 0.22f), new(0.3f, 0.38f, 0.32f), new(0.62f, 0.55f, 0.42f), new(0.35f, 0.38f, 0.46f)];
     static readonly Color[] CurtainTints = [new(0.92f, 0.9f, 0.84f), new(0.85f, 0.78f, 0.62f), new(0.55f, 0.18f, 0.16f), new(0.3f, 0.42f, 0.6f), new(0.88f, 0.86f, 0.8f), new(0.4f, 0.5f, 0.32f)];
     readonly Dictionary<Color, Material> _fabric = new();
-    Material Cloth(Color c) => _fabric.TryGetValue(c, out var m) ? m : _fabric[c] = new StandardMaterial3D { AlbedoColor = c, Roughness = 0.95f };
+    Material Cloth(Color c) => _fabric.TryGetValue(c, out var m) ? m : _fabric[c] = new StandardMaterial3D { AlbedoColor = Decay.Fade(c, 0.55f) * new Color(0.72f, 0.7f, 0.64f), Roughness = 0.95f };
 
     /// <summary>
     /// Glazing on an unfurnished upper floor, flush with the facade (local +Z = outside): a proud frame and mullion and,
@@ -1506,9 +1506,21 @@ public class WorldGen
         }
         else if (hash < 10) BoxT(L(0, h * 0.2f, 0.018f), new Vector3(w - 0.04f, h * 0.58f, 0.01f), Cloth(new Color(0.8f, 0.79f, 0.75f)), collide: false);
         else if (hash < 12) BoxT(L(0, -0.02f, 0.018f), new Vector3(w - 0.04f, h - 0.06f, 0.01f), cloth, collide: false);
+        else if (hash is 12 or 13 or 14 or 15)
+        {
+            // Smashed long ago: a black hole with a jagged row of glass still in the frame.
+            BoxT(L(0, 0, 0.017f), new Vector3(w - 0.02f, h - 0.02f, 0.006f), Void, collide: false);
+            for (var i = 0; i < 4; i++)
+            {
+                var sx = -w / 2 + w * (i + 0.5f) / 4;
+                var tall = h * (0.08f + 0.06f * ((hash * 7 + i * 5) % 4));
+                BoxT(new Transform3D(at.Basis * new Basis(Vector3.Back, 0.5f - 0.33f * ((hash + i) % 4)), at * new Vector3(sx, -h / 2 + tall * 0.4f, 0.022f)), new Vector3(w * 0.13f, tall, 0.004f), GlassMirror, collide: false);
+            }
+        }
         else if (hash == 19) BoxT(L(0, 0, 0.04f), new Vector3(w * 0.9f, 0.08f, 0.01f), Planks, collide: false);   // a boarded-up one
     }
-    Material? _glassMirror;
+    Material? _glassMirror, _void;
+    Material Void => _void ??= new StandardMaterial3D { AlbedoColor = new Color(0.012f, 0.012f, 0.013f), Roughness = 1f, MetallicSpecular = 0.1f };
     Material Trim => Tex("plastered_wall", 1.5f, new Color(0.78f, 0.76f, 0.72f));
 
     /// <summary>Generator for purely visual details, seeded by a position (never touches the shared sequence).</summary>
@@ -1517,7 +1529,19 @@ public class WorldGen
         Seed = (ulong)(uint)(Mathf.RoundToInt(p.X * 10) * 73856093 ^ Mathf.RoundToInt(p.Z * 10) * 19349663 ^ 0x5bd1e995),
     };
 
-    static Material Flat(Color c, float rough = 0.8f, float metal = 0f) => new StandardMaterial3D { AlbedoColor = c, Roughness = rough, Metallic = metal };
+    static readonly Dictionary<(Color, float, float), Material> FlatMats = new();
+    /// <summary>Plain painted surface, bleached and stained like everything else left outside.</summary>
+    static Material Flat(Color c, float rough = 0.8f, float metal = 0f)
+    {
+        if (FlatMats.TryGetValue((c, rough, metal), out var known)) return known;
+        var m = new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/aged.gdshader") };
+        m.SetShaderParameter("tint", Decay.Fade(c, 0.35f));
+        m.SetShaderParameter("noise_tex", Decay.Noise);
+        m.SetShaderParameter("roughness", Mathf.Max(rough, 0.5f));
+        m.SetShaderParameter("metallic", metal * 0.6f);
+        m.SetShaderParameter("streaks", 1.4f);
+        return FlatMats[(c, rough, metal)] = m;
+    }
     Material? _metal, _bulb, _shade, _cabinet, _worktop, _fridge, _number, _ac, _dish;
     Material Metal => _metal ??= Flat(new Color(0.55f, 0.56f, 0.57f), 0.45f, 0.6f);
     Material Bulb => _bulb ??= new StandardMaterial3D { AlbedoColor = new Color(1f, 0.93f, 0.78f), EmissionEnabled = true, Emission = new Color(1f, 0.85f, 0.6f), EmissionEnergyMultiplier = 0.6f };
@@ -2529,7 +2553,7 @@ public class WorldGen
     void PoliceSuv(Transform3D at, bool marked)
     {
         var l = VehicleModels.Layouts["Pickup4x4"];
-        Instance(VehicleModels.Body("Pickup4x4", marked ? new Color(0.92f, 0.92f, 0.9f) : new Color(0.06f, 0.06f, 0.07f)), at, 260);
+        Instance(VehicleModels.WreckBody("Pickup4x4", marked ? new Color(0.92f, 0.92f, 0.9f) : new Color(0.06f, 0.06f, 0.07f)), at, 260);
         foreach (var (x, z) in new[] { (l.Track, l.FrontAxleZ), (-l.Track, l.FrontAxleZ), (l.Track, l.RearAxleZ), (-l.Track, l.RearAxleZ) })
             Instance(VehicleModels.Wheel("Pickup4x4", x < 0), at * new Transform3D(Basis.Identity, new Vector3(x, l.WheelRadius, z)), 200);
         if (marked)
@@ -2669,12 +2693,14 @@ public class WorldGen
                 img.SetPixel(x, y, c);
             }
         img.GenerateMipmaps();
-        var tiles = new StandardMaterial3D
-        {
-            AlbedoTexture = ImageTexture.CreateFromImage(img), Roughness = 0.25f, Uv1Triplanar = true, Uv1WorldTriplanar = true,
-            Uv1Scale = new Vector3(scale, scale, scale), TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
-        };
-        Ashkarrow.Core.Decay.Apply(tiles);   // grimy grout and dull, dusty glaze
+        // Years of dust, dried mud and boot marks over a glaze that no longer shines.
+        var tiles = new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/aged.gdshader") };
+        tiles.SetShaderParameter("albedo_tex", ImageTexture.CreateFromImage(img));
+        tiles.SetShaderParameter("noise_tex", Decay.Noise);
+        tiles.SetShaderParameter("metres", 1f / scale);
+        tiles.SetShaderParameter("tint", new Color(0.8f, 0.77f, 0.69f));
+        tiles.SetShaderParameter("roughness", 0.55f);
+        tiles.SetShaderParameter("filth", 1f);
         return tiles;
     }
 
@@ -3306,7 +3332,8 @@ public class WorldGen
         // Road paint: dashed centre lines and zebra crossings at every junction.
         if (_visuals)
         {
-            var paint = new StandardMaterial3D { AlbedoColor = new Color(0.84f, 0.83f, 0.78f), Roughness = 0.85f };
+            var paint = new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/road_paint.gdshader") };
+            paint.SetShaderParameter("noise_tex", Decay.Noise);
             var y = g + 0.048f;
             for (var k = -n; k <= n; k++)
             {
@@ -3766,7 +3793,16 @@ public class WorldGen
     }
 
     readonly System.Collections.Generic.Dictionary<Color, Material> _signBoards = new();
-    Material SignBoard(Color c) => _signBoards.TryGetValue(c, out var m) ? m : _signBoards[c] = new StandardMaterial3D { AlbedoColor = c, Roughness = 0.5f };
+    Material SignBoard(Color c) => _signBoards.TryGetValue(c, out var m) ? m : _signBoards[c] = AgedBoard(c);
+    /// <summary>Sun-bleached, stained sign panel.</summary>
+    static Material AgedBoard(Color c)
+    {
+        var m = new ShaderMaterial { Shader = GD.Load<Shader>("res://shaders/aged.gdshader") };
+        m.SetShaderParameter("tint", Decay.Fade(c, 0.4f));
+        m.SetShaderParameter("noise_tex", Decay.Noise);
+        m.SetShaderParameter("streaks", 1.6f);
+        return m;
+    }
 
     /// <summary>Shop/institution sign over the entrance: a coloured board with white lettering.</summary>
     void Sign(Transform3D at, string text, Color color, float width)
@@ -3778,7 +3814,7 @@ public class WorldGen
         var fit = Mathf.Min(1f, (width - 0.5f) / Mathf.Max(1f, text.Length * 0.56f));
         _root.AddChild(new Label3D
         {
-            Text = text, FontSize = 110, PixelSize = 0.0075f * fit, Modulate = new Color(0.97f, 0.97f, 0.94f), OutlineSize = 0,
+            Text = text, FontSize = 110, PixelSize = 0.0075f * fit, Modulate = new Color(0.7f, 0.68f, 0.61f), OutlineSize = 0,
             Transform = at * new Transform3D(Basis.Identity, new Vector3(0, 0, 0.07f)), VisibilityRangeEnd = 160, Shaded = true,
             DoubleSided = false,
         });
@@ -4062,8 +4098,8 @@ public class WorldGen
                 Box(cc + new Vector3(sx * 10.03f, 5.95f, 0), new Vector3(0.06f, 0.3f, 13.1f), 0, white, collide: false);
                 Box(cc + new Vector3(sx * 10.06f, 6.12f, 0), new Vector3(0.08f, 0.05f, 13.2f), 0, steelM, collide: false);
             }
-            // Recessed LED floodlights in the soffit (lit panels in a dark housing).
-            var lit = new StandardMaterial3D { AlbedoColor = new Color(1, 1, 0.97f), EmissionEnabled = true, Emission = new Color(1, 0.98f, 0.93f), EmissionEnergyMultiplier = 1.6f };
+            // Recessed LED floodlights in the soffit (dead panels in a dark housing).
+            var lit = Flat(new Color(0.55f, 0.55f, 0.5f), 0.6f);   // dead: no power for years
             var housing = Flat(new Color(0.25f, 0.26f, 0.27f), 0.5f, 0.6f);
             for (var lx = -7.5f; lx <= 7.6f; lx += 2.5f)
                 foreach (var lz in new[] { -4.2f, -1.4f, 1.4f, 4.2f })

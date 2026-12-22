@@ -101,7 +101,7 @@ public partial class Main : Node
         Key("jump", Godot.Key.Space); Key("sprint", Godot.Key.Shift); Key("crouch", Godot.Key.Ctrl); Key("crouch", Godot.Key.C); Key("interact", Godot.Key.E);
         Key("inventory", Godot.Key.Tab); Key("reload", Godot.Key.R); Key("toggle_view", Godot.Key.V); Key("chat", Godot.Key.Enter);
         Key("weapon_1", Godot.Key.Key1); Key("weapon_2", Godot.Key.Key2); Key("weapon_3", Godot.Key.Key3); Key("holster", Godot.Key.X); Key("map", Godot.Key.M); Key("vehicle", Godot.Key.F); Key("light", Godot.Key.L); Key("nvg", Godot.Key.N);
-        Key("ignition", Godot.Key.G); Key("gear_up", Godot.Key.E); Key("gear_down", Godot.Key.Q);
+        Key("inspect", Godot.Key.Y); Key("ignition", Godot.Key.G); Key("gear_up", Godot.Key.E); Key("gear_down", Godot.Key.Q);
         Mouse("fire", MouseButton.Left); Mouse("aim", MouseButton.Right);
     }
 
@@ -1020,6 +1020,44 @@ public partial class Main : Node
             cam.MakeCurrent();
             Track();
             _server.DebugClearZombies(me.GlobalPosition, 80);
+            // The everyday gait with a rifle, all four ways; the legs must follow the travel, the trunk the aim.
+            cq.DebugDrop("pistol_vk9");
+            await Wait(0.5);
+            if (await _server.DebugGive(1, "rifle_fal")) { await Wait(0.6); cq.DebugEquip("rifle_fal"); await Wait(1.2); }
+            var body = me.GetChildren().OfType<Humanoid>().First();
+            Shot("anda_parado.png");
+            foreach (var (tag, keys) in new[] { ("frente", new[] { "move_forward" }), ("direita", ["move_right"]), ("re", ["move_back"]), ("diagonal", ["move_forward", "move_left"]) })
+            {
+                cq.DebugServerTeleport?.Invoke(p0);
+                me.Teleport(p0);
+                await Wait(0.6);
+                foreach (var k in keys) Input.ActionPress(k);
+                await Wait(0.9);
+                for (var k = 1; k <= 3; k++) { Shot($"anda_{tag}_{k}.png"); await Wait(0.13); }
+                Log($"gait {tag}: legs turned {Mathf.RadToDeg(body.DebugTravel.Yaw):0}° backwards={body.DebugTravel.Backwards}");
+                if (tag == "direita" && Mathf.Abs(body.DebugTravel.Yaw) < 0.7f) Log("FAIL: legs do not follow the strafe");
+                if (tag == "re" && !body.DebugTravel.Backwards) Log("FAIL: walks backwards with forward steps");
+                // Slide of the planted foot: its slowest ground speed over a stride should be near zero.
+                // Over windows of a tenth of a second: the body moves in physics steps, single frames are only noise.
+                var path = new System.Collections.Generic.List<(double T, Vector3 P)>();
+                for (var i = 0; i < 110; i++)
+                {
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    if (body.DebugFoot is { } f) path.Add((Time.GetTicksUsec() / 1e6, f));
+                }
+                var speeds = new System.Collections.Generic.List<float>();
+                for (int i = 0, j = 0; i < path.Count; i++)
+                {
+                    while (j < path.Count && path[j].T - path[i].T < 0.1) j++;
+                    if (j >= path.Count) break;
+                    var step = path[j].P - path[i].P;
+                    speeds.Add(new Vector2(step.X, step.Z).Length() / (float)(path[j].T - path[i].T));
+                }
+                speeds.Sort();
+                Log(speeds.Count < 10 ? "FAIL: foot not measured" : $"gait {tag}: planted foot {speeds[speeds.Count / 10]:0.00} m/s, swinging {speeds[^(speeds.Count / 10)]:0.0}, body {body.Speed:0.0} m/s");
+                foreach (var k in keys) Input.ActionRelease(k);
+                await Wait(0.5);
+            }
             Input.ActionPress("move_forward");
             Input.ActionPress("sprint");
             await Wait(1.2);
@@ -1547,7 +1585,7 @@ public partial class Main : Node
             me.Rotation = new Vector3(0, Mathf.Atan2(flat.X, flat.Z), 0);
             if (me.ThirdPerson) me.ToggleView();
             var only = OS.GetEnvironment("ASH_WEAPONS");
-            var thirdPerson = new[] { "pistol_luger", "smg_suomi", "rifle_kestrel", "sniper_harrow", "melee_axe", "melee_katana", "pistol_magnum", "rifle_enfield", "shotgun_double" };
+            var thirdPerson = new[] { "rifle_fal", "rifle_lever", "pistol_luger", "smg_suomi", "rifle_kestrel", "sniper_harrow", "melee_axe", "melee_katana", "pistol_magnum", "rifle_enfield", "shotgun_double" };
             var failures = 0;
             // The starting pistol sits in the holster; drop it so every pistol in the list can take that slot.
             cq.DebugDrop("pistol_vk9");
@@ -1574,6 +1612,14 @@ public partial class Main : Node
                     Shot($"arma_{id}_tiro.png");
                     await Wait(0.5);
                     Shot($"arma_{id}_fumaca.png");
+                    // The action worked by hand (half way through the stroke) and the brass thrown.
+                    var brass = me.DebugShells;
+                    me.Kick(spec.Recoil);
+                    for (var i = 0; i < 90 && me.DebugCycle is > 0 and < 0.5f; i++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+                    Shot($"arma_{id}_ciclo.png");
+                    await Wait(0.3);
+                    if (me.DebugShells == brass && id is not ("pistol_magnum" or "pistol_nagant" or "shotgun_double")) Log($"FAIL: {id} threw no case");
+                    await Wait(0.5);
                 }
                 if (thirdPerson.Contains(id))
                 {
@@ -2369,6 +2415,49 @@ public partial class Main : Node
             if (!atmo.DebugAmbient.Contains("birds=off") || atmo.DebugAmbient.Contains("crickets=off")) { Log("FAIL: night ambience"); fails++; }
             _server!.DebugSetHour(11);
             Log(fails == 0 ? "sounds ok" : $"FAIL: {fails}");
+            Log("DONE");
+            return;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "noite")
+        {
+            // The same places by day, at dusk and at night (moon, stars, lamps, torch), in clear weather.
+            var cq = _client!;
+            var me = cq.Me!;
+            var w = cq.World!;
+            _server!.DebugInvincible(1, true);
+            _server.DebugWeather("Clear");
+            if (me.ThirdPerson) me.ToggleView();
+            var lamp = cq.DebugAtmo.DebugLitLamp(w.Landmarks.Find(l => l.Text == "MERCADO").Item2);
+            var wood = new Vector3(600, 0, 600);
+            var places = new (string Tag, Vector3 At, float Yaw, float Pitch)[]
+            {
+                ("rua", lamp + new Vector3(1.5f, 0, 13), 0.1f, 0f), ("rua2", lamp + new Vector3(-13, 0, 1.5f), -1.45f, 0f), ("mata", wood, 0.6f, 0.05f), ("ceu", wood + new Vector3(30, 0, 0), -0.3f, 0.65f),
+            };
+            me.LookDown(0);
+            foreach (var hour in new[] { 10f, 18.1f, 23f })
+            {
+                _server.DebugSetHour(hour);
+                foreach (var (tag, at, yaw, pitch) in places)
+                {
+                    var p = new Vector3(at.X, w.Height(at.X, at.Z) + 0.3f, at.Z);
+                    cq.DebugServerTeleport?.Invoke(p);
+                    me.Teleport(p);
+                    me.Rotation = new Vector3(0, yaw, 0);
+                    me.LookDown(-pitch);
+                    await Wait(2.2);
+                    cq.DebugAtmo.DebugSnap();
+                    await Wait(0.6);
+                    Shot($"noite_{hour:0}_{tag}.png");
+                    Log($"noite {hour:0} {tag}: {Engine.GetFramesPerSecond()} fps");
+                    if (hour == 23f && tag is "rua2" or "mata")
+                    {
+                        me.ToggleTorch();
+                        await Wait(0.6);
+                        Shot($"noite_{hour:0}_{tag}_lanterna.png");
+                        me.ToggleTorch();
+                    }
+                }
+            }
             Log("DONE");
             return;
         }
@@ -3809,6 +3898,26 @@ public partial class Main : Node
             Ashkarrow.Ai.Zombie.DebugFrozen = true;
             var me = cq.Me;
             var fwd = -me.GlobalBasis.Z with { Y = 0 };
+            // A few side by side: each must stand its own way; then let loose for a moment.
+            _server.DebugInvincible(1, true);
+            var row = fwd.Normalized().Cross(Vector3.Up);
+            for (var k = 0; k < 5; k++)
+            {
+                var zp = me.GlobalPosition + fwd.Normalized() * 5.5f + row * (k - 2) * 1.3f;
+                _server.DebugZombieAt(zp with { Y = cq.World!.Height(zp.X, zp.Z) });
+            }
+            me.LookDown(0.08f);
+            await Wait(2.5);
+            Shot("zumbi_grupo.png");
+            Ashkarrow.Ai.Zombie.DebugFrozen = false;
+            await Wait(0.8);
+            Shot("zumbi_grupo_vindo1.png");
+            await Wait(0.5);
+            Shot("zumbi_grupo_vindo2.png");
+            Ashkarrow.Ai.Zombie.DebugFrozen = true;
+            _server.DebugClearZombies(me.GlobalPosition, 80);
+            _server.DebugInvincible(1, false);
+            await Wait(1.5);
             var spot = me.GlobalPosition + fwd.Normalized() * 9;
             _server.DebugZombieAt(spot);
             await Wait(2.5);

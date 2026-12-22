@@ -15,13 +15,27 @@ public static class Decay
     public static Texture2D Dirt => _dirt ??= new NoiseTexture2D
     {
         Width = 512, Height = 512, Seamless = true,
-        Noise = new FastNoiseLite { NoiseType = FastNoiseLite.NoiseTypeEnum.SimplexSmooth, Frequency = 0.032f, FractalOctaves = 5, FractalGain = 0.5f },
+        Noise = new FastNoiseLite { NoiseType = FastNoiseLite.NoiseTypeEnum.SimplexSmooth, Frequency = 0.011f, FractalOctaves = 7, FractalGain = 0.62f },
         ColorRamp = new Gradient
         {
             Offsets = [0f, 0.3f, 0.45f, 0.62f, 1f],
-            Colors = [new Color(0.74f, 0.7f, 0.62f), new Color(0.86f, 0.83f, 0.78f), new Color(0.93f, 0.92f, 0.89f), new Color(0.98f, 0.97f, 0.96f), new Color(1f, 1f, 1f)],
+            Colors = [new Color(0.76f, 0.72f, 0.65f), new Color(0.85f, 0.825f, 0.775f), new Color(0.9f, 0.885f, 0.85f), new Color(0.94f, 0.93f, 0.905f), new Color(0.99f, 0.985f, 0.97f)],
         },
     };
+
+    static Texture2D? _noise;
+    /// <summary>Plain cloudy noise (0..1) the aged-material shader builds its stains, streaks and holes from. Made at
+    /// once rather than in the background, so the first frames are not blank.</summary>
+    public static Texture2D Noise
+    {
+        get
+        {
+            if (_noise is not null) return _noise;
+            var img = new FastNoiseLite { NoiseType = FastNoiseLite.NoiseTypeEnum.SimplexSmooth, Frequency = 0.012f, FractalOctaves = 6, FractalGain = 0.5f, Seed = 11 }.GetSeamlessImage(512, 512);
+            img.GenerateMipmaps();
+            return _noise = ImageTexture.CreateFromImage(img);
+        }
+    }
 
     static readonly System.Collections.Generic.Dictionary<int, Texture2D> Masks = new();
 

@@ -46,6 +46,8 @@ public partial class Humanoid : Node3D
             if (_skeleton.GetBoneName(i).EndsWith(suffix)) return _skeleton.GlobalTransform * _skeleton.GetBoneGlobalPose(i).Origin;
         return null;
     }
+    /// <summary>Left foot as drawn, after the pose corrections (tests).</summary>
+    public Vector3? DebugFoot { get; private set; }
     int[]? _hitBones;
 
     /// <summary>
@@ -221,8 +223,13 @@ public partial class Humanoid : Node3D
         if (skeleton is not null && style == HumanoidStyle.Survivor) NormaliseHeight(skeleton, female);
         if (_anim is null || skeleton is null) return true;   // static model is still better than the placeholder
         _zombie = style != HumanoidStyle.Survivor;
-        if (!Libraries.TryGetValue(file, out var lib)) Libraries[file] = lib = Retarget(skeleton, _zombie ? ZombieClips : PlayerClips);
+        if (!Libraries.TryGetValue(file, out var lib))
+        {
+            Libraries[file] = lib = Retarget(skeleton, _zombie ? ZombieClips : PlayerClips);
+            if (lib is not null) Gaits[file] = MeasureGaits(skeleton, lib, _zombie);
+        }
         if (lib is null) return true;
+        _gaits = Gaits[file];
         _anim.Stop();   // the character files carry the clip they were downloaded with
         _anim.AddAnimationLibrary("rig", lib);
         Play("idle");
@@ -238,8 +245,124 @@ public partial class Humanoid : Node3D
             skeleton.AddChild(_pose);
             _pose.Bind(skeleton);
         }
+        else
+        {
+            _shamble = new ShamblePose { Owner = this };
+            skeleton.AddChild(_shamble);
+            _shamble.Bind(skeleton);
+        }
         return true;
     }
+
+    // ------------------------------------------------------------------ gaits
+
+    /// <summary>A walking or running clip as measured on this skeleton: the ground speed at which its planted foot does
+    /// not slide, and where in the clip the left foot is furthest forward (0..1), used to change gait in step.</summary>
+    record struct Gait(float Speed, float Phase);
+    static readonly Dictionary<string, Dictionary<string, Gait>> Gaits = new();
+    Dictionary<string, Gait>? _gaits;
+
+    static Dictionary<string, Gait> MeasureGaits(Skeleton3D sk, AnimationLibrary lib, bool zombie)
+    {
+        var res = new Dictionary<string, Gait>();
+        foreach (var name in new[] { "walk", "run", "crouch" })
+            if (lib.HasAnimation(name) && Measure(sk, lib.GetAnimation(name)) is { } g) res[name] = g;
+        // Between a stroll and a run people jog: a blend of both clips, matched foot by foot.
+        if (!zombie && res.TryGetValue("walk", out var w) && res.TryGetValue("run", out var r))
+        {
+            lib.AddAnimation("jog", Blend(lib.GetAnimation("walk"), w.Phase, lib.GetAnimation("run"), r.Phase, 0.55f));
+            if (Measure(sk, lib.GetAnimation("jog")) is { } j) res["jog"] = j;
+        }
+        if (OS.GetEnvironment("ASH_AUTOTEST_ONLY") == "andar")
+            GD.Print($"[autotest] gaits {(zombie ? "infected" : "survivor")}: " + string.Join("  ", res.Select(g => $"{g.Key} {g.Value.Speed:0.00} m/s phase {g.Value.Phase:0.00} len {lib.GetAnimation(g.Key).Length:0.00}")));
+        return res;
+    }
+
+    static int Track(Animation a, string boneSuffix, Animation.TrackType type)
+    {
+        for (var t = 0; t < a.GetTrackCount(); t++)
+            if (a.TrackGetType(t) == type && a.TrackGetPath(t).ToString() is var p && p[(p.IndexOf(':') + 1)..].EndsWith(boneSuffix)) return t;
+        return -1;
+    }
+
+    /// <summary>Plays the legs of a clip through (forward kinematics) and measures them.</summary>
+    static Gait? Measure(Skeleton3D sk, Animation a)
+    {
+        int Bone(string s) { for (var i = 0; i < sk.GetBoneCount(); i++) if (sk.GetBoneName(i).EndsWith(s)) return i; return -1; }
+        int hips = Bone("Hips"), toe = Bone("LeftToeBase"), ankle = Bone("LeftFoot"), head = Bone("Head");
+        if (hips < 0 || toe < 0 || ankle < 0 || head < 0) return null;
+        var up = (sk.GetBoneGlobalRest(head).Origin - sk.GetBoneGlobalRest(hips).Origin).Normalized();
+        var fwd = sk.GetBoneGlobalRest(toe).Origin - sk.GetBoneGlobalRest(ankle).Origin;
+        fwd = (fwd - up * fwd.Dot(up)).Normalized();
+        var metre = sk.GetBoneGlobalRest(hips).Origin.Dot(up) / 0.95f;
+        var root = sk.GetBoneParent(hips) is >= 0 and var hp ? sk.GetBoneGlobalRest(hp) : Transform3D.Identity;
+        Transform3D Local(string s, float t)
+        {
+            var rest = sk.GetBoneRest(Bone(s));
+            var tr = Track(a, s, Animation.TrackType.Rotation3D);
+            var tp = Track(a, s, Animation.TrackType.Position3D);
+            return new Transform3D(tr >= 0 ? new Basis(a.RotationTrackInterpolate(tr, t)) : rest.Basis, tp >= 0 ? a.PositionTrackInterpolate(tp, t) : rest.Origin);
+        }
+        const int n = 48;
+        var f = new float[2, n];
+        var h = new float[2, n];
+        for (var i = 0; i < n; i++)
+        {
+            var t = (float)a.Length * i / n;
+            var g = root * Local("Hips", t);
+            for (var s = 0; s < 2; s++)
+            {
+                var side = s == 0 ? "Left" : "Right";
+                var foot = (g * Local(side + "UpLeg", t) * Local(side + "Leg", t) * Local(side + "Foot", t)).Origin;
+                f[s, i] = foot.Dot(fwd) / metre;
+                h[s, i] = foot.Dot(up) / metre;
+            }
+        }
+        float sum = 0, cs = 0, sn = 0; var count = 0;
+        var step = (float)a.Length / n;
+        for (var s = 0; s < 2; s++)
+        {
+            var low = float.MaxValue;
+            for (var i = 0; i < n; i++) low = Mathf.Min(low, h[s, i]);
+            for (var i = 0; i < n; i++)
+            {
+                var v = -(f[s, (i + 1) % n] - f[s, (i + n - 1) % n]) / (2 * step);
+                if (h[s, i] < low + 0.035f && v > 0.05f) { sum += v; count++; }
+            }
+        }
+        for (var i = 0; i < n; i++)
+        {
+            var d = f[0, i] - f[1, i];
+            cs += d * Mathf.Cos(Mathf.Tau * i / n); sn += d * Mathf.Sin(Mathf.Tau * i / n);
+        }
+        return count == 0 ? null : new Gait(sum / count, Mathf.PosMod(Mathf.Atan2(sn, cs) / Mathf.Tau, 1f));
+    }
+
+    static Animation Blend(Animation a, float phaseA, Animation b, float phaseB, float k)
+    {
+        var res = new Animation { Length = Mathf.Lerp((float)a.Length, (float)b.Length, k), LoopMode = Animation.LoopModeEnum.Linear };
+        const int n = 32;
+        for (var t = 0; t < a.GetTrackCount(); t++)
+        {
+            var type = a.TrackGetType(t);
+            var o = b.FindTrack(a.TrackGetPath(t), type);
+            if (o < 0 || type is not (Animation.TrackType.Rotation3D or Animation.TrackType.Position3D)) continue;
+            var to = res.AddTrack(type);
+            res.TrackSetPath(to, a.TrackGetPath(t));
+            for (var i = 0; i <= n; i++)
+            {
+                var u = i / (float)n;
+                double ta = Mathf.PosMod(u + phaseA, 1f) * a.Length, tb = Mathf.PosMod(u + phaseB, 1f) * b.Length;
+                if (type == Animation.TrackType.Rotation3D) res.RotationTrackInsertKey(to, u * res.Length, a.RotationTrackInterpolate(t, ta).Normalized().Slerp(b.RotationTrackInterpolate(o, tb).Normalized(), k));
+                else res.PositionTrackInsertKey(to, u * res.Length, a.PositionTrackInterpolate(t, ta).Lerp(b.PositionTrackInterpolate(o, tb), k));
+            }
+        }
+        return res;
+    }
+
+    /// <summary>Where in its stride the body is (0 = left foot furthest forward), whatever the clip.</summary>
+    float Stride => _anim is { CurrentAnimationLength: > 0 } && _gaits is not null && _gaits.TryGetValue(_current, out var g)
+        ? Mathf.PosMod((float)(_anim.CurrentAnimationPosition / _anim.CurrentAnimationLength) - g.Phase, 1f) : 0;
 
     /// <summary>
     /// Mixamo clips downloaded "without skin" use their own bone prefix and proportions. Rename bones to this
@@ -443,8 +566,11 @@ public partial class Humanoid : Node3D
     void Play(string clip, float blend = 0.25f)
     {
         if (_anim is null || _current == clip || !_anim.HasAnimation($"rig/{clip}")) return;
+        // From one gait to another the feet keep their place in the stride.
+        var stride = _gaits is not null && _gaits.ContainsKey(_current) && _gaits.TryGetValue(clip, out var next) ? Mathf.PosMod(Stride + next.Phase, 1f) : -1;
         _current = clip;
         _anim.Play($"rig/{clip}", blend);
+        if (stride >= 0) _anim.Seek(stride * _anim.CurrentAnimationLength);
     }
 
     /// <summary>Lying on the ground (survivors).</summary>
@@ -493,6 +619,8 @@ public partial class Humanoid : Node3D
     void UpdateRig(float d)
     {
         _slashT = Mathf.MoveToward(_slashT, 0, d * 2.3f);
+        _reloadT = Mathf.MoveToward(_reloadT, 0, d);
+        _recoilKick = Mathf.MoveToward(_recoilKick, 0, d * 9f);
         _vaultW = Mathf.MoveToward(_vaultW, Vaulting && !Dead ? 1f : 0f, d * (Vaulting ? 9f : 5f));
         _vaultT = Vaulting ? Mathf.Min(1, _vaultT + d / 0.6f) : _vaultW < 0.01f ? 0 : _vaultT;
         if (_anim is null) return;
@@ -503,17 +631,22 @@ public partial class Humanoid : Node3D
         else if (Attacking && _zombie) clip = "attack";
         else if (Prone && !_zombie) clip = "idle";
         else if (crouchMoving && !_zombie) clip = "crouch";
-        else if (Speed > (_zombie ? 2.6f : 3.6f)) clip = "run";
+        else if (Speed > (_zombie ? 2.6f : _current == "run" ? 4.2f : 4.8f)) clip = "run";
+        else if (!_zombie && _anim.HasAnimation("rig/jog") && !(Limp && Speed < 2.4f) && Speed > (_current == "jog" ? 2f : 2.4f)) clip = "jog";
         else if (Speed > 0.25f) clip = "walk";
         else clip = "idle";
         Play(clip, clip == "death" ? 0.15f : 0.25f);
         // Feet follow the actual movement speed.
         var nominal = clips.TryGetValue(clip, out var c) ? c.Speed : 0;
+        if (!_zombie && _gaits is not null && _gaits.TryGetValue(clip, out var gait)) nominal = gait.Speed * (clip == "jog" ? StancePose.JogStride : 1f);
+        Travel(d);
         // The infected shamble: their walk clip is hurried into a lurch instead of a sprint.
         _anim.SpeedScale = nominal > 0 ? Mathf.Clamp(Speed / nominal, 0.5f, _zombie && clip == "walk" ? 2.4f : 1.8f) : 1f;
         // A limp hurries off the bad leg: that half of the stride plays faster.
         if (_limpW > 0.01f && clip == "walk" && _anim.CurrentAnimationLength > 0)
             _anim.SpeedScale *= 1f + 0.8f * _limpW * Mathf.Max(0, Mathf.Sin((float)(_anim.CurrentAnimationPosition / _anim.CurrentAnimationLength) * Mathf.Tau));
+        // Walking backwards the same steps are taken in reverse.
+        if (_backwards && nominal > 0 && !_zombie) _anim.SpeedScale = -_anim.SpeedScale;
         // Procedural stances on top of the clips: crouched at rest (hips down, knees bent, feet planted), legs tucked
         // in the air; lying flat on the belly when prone.
         if (_stance is not null)
@@ -537,6 +670,24 @@ public partial class Humanoid : Node3D
             _stance.Limp = _limpW * Mathf.Clamp(Speed / 0.8f, 0, 1);
             _stance.Run = alive && !Crouching && !Seated ? Mathf.SmoothStep(3.8f, 5.6f, Speed) : 0;
             _stance.Phase = _anim.CurrentAnimationLength > 0 ? (float)(_anim.CurrentAnimationPosition / _anim.CurrentAnimationLength) : 0;
+            _stance.Life = alive && !_firstPerson && !Seated && _near;
+            _stance.Stride = Stride * Mathf.Tau;
+            _stance.Step = d;
+            _stance.MoveW = Mathf.MoveToward(_stance.MoveW, Mathf.Clamp(Speed / 1.4f, 0, 1), d * 5f);
+            _stance.MoveYaw = _moveYaw;
+            _stance.Short = Mathf.MoveToward(_stance.Short, _current == "jog" ? 1 : 0, d * 6f);
+            _stance.LeanSide = _leanSide;
+            _stance.LeanFwd = _leanFwd;
+            _stance.Time += d;
+        }
+        if (_shamble is not null)
+        {
+            _shamble.Near = _near && !Dead;
+            _shamble.Time += d;
+            _shamble.Hunting = Mathf.MoveToward(_shamble.Hunting, Speed > 1.6f || Attacking ? 1 : 0, d * 2f);
+            _shamble.MoveW = Mathf.Clamp(Speed, 0, 1);
+            _shamble.Stride = Stride * Mathf.Tau;
+            _shamble.Hit = Mathf.MoveToward(_shamble.Hit, Staggering && !Dead ? 1 : 0, d * (Staggering ? 12f : 3f));
         }
         _proneW = Mathf.MoveToward(_proneW, Prone && !Dead && !_zombie ? 1f : 0f, d * 3f);
         var p = Mathf.SmoothStep(0, 1, _proneW);
@@ -556,6 +707,129 @@ public partial class Humanoid : Node3D
 
     float _proneTilt;
 
+    // ------------------------------------------------------------------ travel: which way the body is really going
+
+    ShamblePose? _shamble;
+    Vector3 _lastAt, _vel, _lastVel;
+    float _moveYaw, _leanSide, _leanFwd, _lastYaw, _yawRate, _nearCheck;
+    bool _backwards, _near = true, _hasLast;
+    /// <summary>Direction the legs walk in relative to the body (radians, right positive) and whether they step backwards (tests).</summary>
+    public (float Yaw, bool Backwards) DebugTravel => (_moveYaw, _backwards);
+
+    /// <summary>Velocity from the actual motion (works the same for the player, other players and test puppets): the
+    /// hips turn towards it when strafing, the steps reverse when backing off, and the body leans into turns and starts.</summary>
+    void Travel(float d)
+    {
+        _nearCheck -= d;
+        if (_nearCheck <= 0 && IsInsideTree())
+        {
+            _nearCheck = 0.3f + GD.Randf() * 0.1f;
+            _near = GetViewport().GetCamera3D() is not { } cam || cam.GlobalPosition.DistanceSquaredTo(GlobalPosition) < (_zombie ? 38f * 38f : 70f * 70f);
+        }
+        if (_zombie || _firstPerson || d <= 0) return;
+        var at = GlobalPosition;
+        var v = _hasLast ? (at - _lastAt) / d : Vector3.Zero;
+        _lastAt = at; _hasLast = true;
+        v.Y = 0;
+        if (v.LengthSquared() > 400) v = Vector3.Zero;   // teleported
+        _vel = _vel.Lerp(v, 1 - Mathf.Exp(-d * 9f));
+        var local = GlobalBasis.Orthonormalized().Inverse() * _vel;
+        var acc = GlobalBasis.Orthonormalized().Inverse() * ((_vel - _lastVel) / d);
+        _lastVel = _vel;
+        var target = 0f;
+        if (_vel.Length() > 0.35f && !Prone && !Airborne)
+        {
+            var ang = Mathf.Atan2(local.X, -local.Z);
+            // Past the side the legs go backwards (with some slack, so a pure strafe does not flicker between the two).
+            if (Mathf.Abs(ang) > (_backwards ? 1.5f : 1.85f)) { _backwards = true; ang -= Mathf.Sign(ang) * Mathf.Pi; }
+            else _backwards = false;
+            target = Mathf.Clamp(ang, -1.2f, 1.2f);
+        }
+        else if (_vel.Length() <= 0.35f) _backwards = false;
+        _moveYaw = Mathf.Lerp(_moveYaw, target, 1 - Mathf.Exp(-d * 9f));
+        var yaw = GlobalRotation.Y;
+        _yawRate = Mathf.Lerp(_yawRate, Mathf.Clamp(Mathf.AngleDifference(_lastYaw, yaw) / d, -8, 8), 1 - Mathf.Exp(-d * 8f));
+        _lastYaw = yaw;
+        // Turning at speed leans inwards (positive yaw rate = turning left); starting off leans forward, stopping back.
+        _leanSide = Mathf.Lerp(_leanSide, Mathf.Clamp(-_yawRate * _vel.Length() * 0.012f + acc.X * 0.012f, -0.16f, 0.16f), 1 - Mathf.Exp(-d * 6f));
+        _leanFwd = Mathf.Lerp(_leanFwd, Mathf.Clamp(-acc.Z * 0.014f, -0.12f, 0.14f), 1 - Mathf.Exp(-d * 6f));
+    }
+
+    float _reloadT, _reloadDur = 2;
+    /// <summary>Reload in progress as others see it: 0 → 1 (0 when idle).</summary>
+    public float ReloadPhase => _reloadT > 0 ? 1 - _reloadT / _reloadDur : 0;
+    public void TriggerReload(float seconds) { _reloadDur = Mathf.Max(0.4f, seconds); _reloadT = _reloadDur; }
+
+    float _recoilKick;
+    /// <summary>Shot recoil on the body (0..1): the gun punches back into the shoulder.</summary>
+    public float RecoilKick => _recoilKick;
+    public void TriggerRecoil() => _recoilKick = 1;
+
+    /// <summary>
+    /// Makes the infected individuals instead of copies of one clip: each has its own hunch, a head hanging to a side,
+    /// one dead arm, a dragging gait and the odd spasm; hunting, the good arm reaches out.
+    /// </summary>
+    public partial class ShamblePose : SkeletonModifier3D
+    {
+        public Humanoid Owner = null!;
+        public bool Near = true;
+        public float Time, Hunting, MoveW, Stride, Hit;
+        int _spine = -1, _spine2 = -1, _neck = -1, _head = -1, _hips = -1;
+        readonly int[] _arm = [-1, -1], _fore = [-1, -1], _hand = [-1, -1];
+        float _tilt, _hunch, _twist, _drag, _rate; int _good;
+
+        public void Bind(Skeleton3D sk)
+        {
+            int Find(string s) { for (var i = 0; i < sk.GetBoneCount(); i++) if (sk.GetBoneName(i).EndsWith(s)) return i; return -1; }
+            _hips = Find("Hips"); _spine = Find("Spine"); _spine2 = Find("Spine2"); _neck = Find("Neck"); _head = Find("Head");
+            for (var s = 0; s < 2; s++)
+            {
+                var side = s == 0 ? "Left" : "Right";
+                _arm[s] = Find(side + "Arm"); _fore[s] = Find(side + "ForeArm"); _hand[s] = Find(side + "Hand");
+            }
+            _tilt = (float)GD.RandRange(-0.42, 0.42);
+            _hunch = (float)GD.RandRange(0.04, 0.3);
+            _twist = (float)GD.RandRange(-0.22, 0.22);
+            _drag = GD.Randf() < 0.5f ? (float)GD.RandRange(0.05, 0.13) : 0.02f;
+            _rate = (float)GD.RandRange(0.7, 1.4);
+            _good = GD.RandRange(0, 1);
+            Time = GD.Randf() * 50;
+        }
+
+        public override void _ProcessModificationWithDelta(double delta)
+        {
+            if (!Near || _hips < 0 || _spine < 0 || _head < 0) return;
+            var sk = GetSkeleton();
+            if (sk is null) return;
+            var toSkel = sk.GlobalTransform.AffineInverse() * Owner.GlobalTransform;
+            var metre = (toSkel.Basis * Vector3.Up).Length();
+            var up = (toSkel.Basis * Vector3.Up).Normalized();
+            var fwd = (toSkel.Basis * Vector3.Forward).Normalized();
+            var right = (toSkel.Basis * Vector3.Right).Normalized();
+            var t = Time * _rate;
+            var calm = 1 - Hunting * 0.6f;
+            // Lurch: the trunk falls over the bad leg at every other step.
+            var lurch = Mathf.Sin(Stride) * _drag * MoveW;
+            StancePose.Bend(sk, _spine, right, -_hunch * (1 - 0.35f * Hunting) - 0.05f * Mathf.Sin(t * 0.8f) + Hit * 0.45f);
+            StancePose.Bend(sk, _spine, fwd, lurch + 0.05f * Mathf.Sin(t * 0.53f) * calm);
+            StancePose.Bend(sk, _spine2, up, _twist * calm + 0.06f * Mathf.Sin(t * 0.41f) + Hit * _twist * 2);
+            // Head hangs, rolls slowly and jerks now and then.
+            var spasm = Mathf.Max(0, Mathf.Sin(t * 1.7f) * Mathf.Sin(t * 0.61f + 1) - 0.82f) * 5.5f * Mathf.Sin(t * 34f);
+            StancePose.Bend(sk, _neck, right, _hunch * 0.6f * Hunting - 0.12f * calm);
+            StancePose.Bend(sk, _head, fwd, _tilt * calm + 0.08f * Mathf.Sin(t * 0.7f) + spasm * 0.16f);
+            StancePose.Bend(sk, _head, up, 0.14f * Mathf.Sin(t * 0.37f) * calm + spasm * 0.1f);
+            if (Hunting < 0.01f || Owner.Attacking) return;
+            // Reaching for the prey with the good arm; the other trails.
+            var a = _good;
+            if (_arm[a] < 0 || _fore[a] < 0 || _hand[a] < 0) return;
+            var sh = sk.GetBoneGlobalPose(_arm[a]).Origin;
+            var sg = a == 0 ? -1f : 1f;
+            var now = sk.GetBoneGlobalPose(_hand[a]).Origin;
+            var reach = sh + (fwd * (0.44f + 0.04f * Mathf.Sin(t * 3.1f)) + up * (0.02f + 0.07f * Mathf.Sin(t * 2.3f)) - right * sg * 0.08f) * metre;
+            ArmPose.Solve(sk, _arm[a], _fore[a], _hand[a], now.Lerp(reach, Hunting * 0.8f), sh + (right * sg * 0.4f - up * 0.4f) * metre);
+        }
+    }
+
     /// <summary>
     /// Crouch at rest and jump poses: the hips drop (crouch) or the feet lift (air), and two-bone IK keeps the feet
     /// where the stance wants them with the knees forward. Runs before the weapon pose.
@@ -565,6 +839,16 @@ public partial class Humanoid : Node3D
         public Humanoid Owner = null!;
         public float Crouch, Air, Prone, Crawl, Moving, Vault, VaultPhase, Seat, Steer, Key, Limp, Run, Land, Phase;
         public bool Bike, NoHead;
+        /// <summary>Everything that makes a standing body look alive: strafing hips, feet on the real ground, breathing,
+        /// leaning, looking where it aims. Off for far bodies and the first-person arms.</summary>
+        public bool Life;
+        /// <summary>The blended jog reaches as far as a run; people jog in shorter, quicker steps.</summary>
+        public const float JogStride = 0.7f;
+        public float Short;
+        public float Stride, MoveW, MoveYaw, LeanSide, LeanFwd, Time, Step;
+        float _gl, _gr;
+        Vector3 _nl = Vector3.Up, _nr = Vector3.Up;
+        int _spine2 = -1;
         int _hips = -1, _spine = -1, _neck = -1, _head = -1, _lu = -1, _ll = -1, _lf = -1, _ru = -1, _rl = -1, _rf = -1;
         int _la = -1, _lfa = -1, _lh = -1, _ra = -1, _rfa = -1, _rh = -1;
 
@@ -576,7 +860,7 @@ public partial class Humanoid : Node3D
                     if (sk.GetBoneName(i).EndsWith(suffix)) return i;
                 return -1;
             }
-            _hips = Find("Hips"); _spine = Find("Spine"); _neck = Find("Neck"); _head = Find("Head");
+            _hips = Find("Hips"); _spine = Find("Spine"); _spine2 = Find("Spine2"); _neck = Find("Neck"); _head = Find("Head");
             _lu = Find("LeftUpLeg"); _ll = Find("LeftLeg"); _lf = Find("LeftFoot");
             _ru = Find("RightUpLeg"); _rl = Find("RightLeg"); _rf = Find("RightFoot");
             _la = Find("LeftArm"); _lfa = Find("LeftForeArm"); _lh = Find("LeftHand");
@@ -585,7 +869,7 @@ public partial class Humanoid : Node3D
 
         public override void _ProcessModificationWithDelta(double delta)
         {
-            if (Crouch < 0.005f && Air < 0.005f && Prone < 0.005f && Vault < 0.005f && Seat < 0.005f && Limp < 0.005f && Run < 0.005f && Land < 0.005f) return;
+            if (!Life && Crouch < 0.005f && Air < 0.005f && Prone < 0.005f && Vault < 0.005f && Seat < 0.005f && Limp < 0.005f && Run < 0.005f && Land < 0.005f) return;
             var sk = GetSkeleton();
             if (sk is null || _hips < 0 || _lu < 0 || _ll < 0 || _lf < 0 || _ru < 0 || _rl < 0 || _rf < 0) return;
             var toSkel = sk.GlobalTransform.AffineInverse() * Owner.GlobalTransform;
@@ -716,6 +1000,64 @@ public partial class Humanoid : Node3D
                 return;
             }
 
+            if (Life)
+            {
+                var metre = (toSkel.Basis * Vector3.Up).Length();
+                var grounded = 1 - a;
+                // Strafing: the hips and legs turn to where the body goes, the trunk keeps facing the aim.
+                if (Mathf.Abs(MoveYaw) > 0.01f)
+                {
+                    Bend(sk, _hips, up, -MoveYaw);
+                    Bend(sk, _spine, up, MoveYaw * 0.5f);
+                    Bend(sk, _spine2, up, MoveYaw * 0.5f);
+                    lFoot = sk.GetBoneGlobalPose(_lf);
+                    rFoot = sk.GetBoneGlobalPose(_rf);
+                }
+                if (Short > 0.01f)
+                {
+                    var going = new Basis(new Quaternion(up, -MoveYaw)) * fwd;
+                    var mid = (sk.GetBoneGlobalPose(_lu).Origin + sk.GetBoneGlobalPose(_ru).Origin) * 0.5f;
+                    var pull = (1 - JogStride) * Short;
+                    lFoot.Origin -= going * (lFoot.Origin - mid).Dot(going) * pull;
+                    rFoot.Origin -= going * (rFoot.Origin - mid).Dot(going) * pull;
+                }
+                // Feet on the real ground: slopes, kerbs and steps under each foot.
+                var gt = sk.GlobalTransform;
+                var baseY = Owner.GlobalPosition.Y;
+                var space = Owner.GetWorld3D().DirectSpaceState;
+                var ease = 1 - Mathf.Exp(-Step * 13f);
+                void Under(Vector3 foot, ref float g, ref Vector3 n)
+                {
+                    var w = gt * foot;
+                    var hit = space.IntersectRay(PhysicsRayQueryParameters3D.Create(w with { Y = baseY + 0.5f }, w with { Y = baseY - 0.42f }, Ashkarrow.World.WorldGen.LayerWorld));
+                    var (h, m) = hit.Count > 0 ? ((Vector3)hit["position"], (Vector3)hit["normal"]) : (w with { Y = baseY }, Vector3.Up);
+                    if (m.Y < 0.6f) m = Vector3.Up;
+                    g = Mathf.Lerp(g, Mathf.Clamp(h.Y - baseY, -0.34f, 0.34f), ease);
+                    n = n.Lerp(m, ease).Normalized();
+                }
+                Under(lFoot.Origin, ref _gl, ref _nl);
+                Under(rFoot.Origin, ref _gr, ref _nr);
+                Basis Sole(Vector3 n) => new(new Quaternion(up, (toSkel.Basis * (Owner.GlobalBasis.Inverse() * n)).Normalized()));
+                lFoot = new Transform3D(Sole(_nl) * lFoot.Basis, lFoot.Origin + up * _gl * metre * grounded);
+                rFoot = new Transform3D(Sole(_nr) * rFoot.Basis, rFoot.Origin + up * _gr * metre * grounded);
+                // The pelvis goes down to the lower foot, and shifts its weight from leg to leg when standing about.
+                var body = sk.GetBoneGlobalPose(_hips);
+                body.Origin += up * Mathf.Min(0, Mathf.Min(_gl, _gr)) * metre * grounded
+                    + right * (Mathf.Sin(Time * 0.43f) * 0.016f * (1 - MoveW) + LeanSide * 0.12f) * metre + up * (Mathf.Sin(Time * 1.5f) - 1) * 0.003f * metre * (1 - MoveW);
+                sk.SetBoneGlobalPose(_hips, body);
+                // Leaning into turns and starts, breathing, and the trunk and head following the aim.
+                var breath = Mathf.Sin(Time * 1.5f) * 0.014f * (1 - 0.6f * MoveW);
+                var look = Mathf.Clamp(Owner.AimPitch, -0.9f, 0.9f);
+                Bend(sk, _spine, fwd, LeanSide + Mathf.Sin(Time * 0.43f) * 0.012f * (1 - MoveW));
+                Bend(sk, _spine, right, -LeanFwd - 0.03f * MoveW + look * (0.12f + 0.16f * Owner.Aiming));
+                Bend(sk, _spine2, right, breath + look * 0.1f);
+                Bend(sk, _spine2, up, Mathf.Sin(Stride) * 0.05f * MoveW);
+                Bend(sk, _neck, right, LeanFwd * 0.6f - breath + look * 0.22f);
+                Bend(sk, _head, right, look * 0.24f);
+                Bend(sk, _head, up, Mathf.Sin(Time * 0.31f) * Mathf.Sin(Time * 0.17f + 2) * 0.22f * (1 - MoveW) * (1 - Owner.Aiming));   // glancing around
+                Bend(sk, _head, fwd, -LeanSide * 0.6f);
+            }
+
             // Gait on top of the clips. Sprint: the body leans into the run, head up. Landing: the knees soak up the
             // drop (hips sink, torso folds forward, feet stay planted). Limp: the body drops and lurches over the
             // bad leg while it carries the weight, and shifts towards the good one.
@@ -753,6 +1095,7 @@ public partial class Humanoid : Node3D
                 var rAir = rHip - up * legLen * 0.88f - fwd * legLen * 0.2f;    // trailing leg back, slightly bent
                 Leg(sk, _lu, _ll, _lf, lFoot, lFoot.Origin.Lerp(lAir, a), fwd, legLen);
                 Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin.Lerp(rAir, a), fwd, legLen);
+                Owner.DebugFoot = sk.GlobalTransform * sk.GetBoneGlobalPose(_lf).Origin;
                 return;
             }
             var tuck = up * legLen * 0.1f * a;
@@ -769,9 +1112,10 @@ public partial class Humanoid : Node3D
                 sk.SetBoneGlobalPose(_rf, g);
             }
             else Leg(sk, _ru, _rl, _rf, rFoot, rFoot.Origin + tuck + trail, fwd, legLen);
+            Owner.DebugFoot = sk.GlobalTransform * sk.GetBoneGlobalPose(_lf).Origin;
         }
 
-        static void Bend(Skeleton3D sk, int bone, Vector3 axis, float angle)
+        internal static void Bend(Skeleton3D sk, int bone, Vector3 axis, float angle)
         {
             if (bone < 0) return;
             var g = sk.GetBoneGlobalPose(bone);
@@ -1119,21 +1463,41 @@ public partial class Humanoid : Node3D
             var aimPitch = Mathf.Clamp(Owner.AimPitch, Mathf.Lerp(-1.2f, -0.3f, prone), Mathf.Lerp(1.2f, 0.45f, prone));
             var pitch = Mathf.Lerp(rest, aimPitch, a);
             var dir = new Vector3(0, Mathf.Sin(pitch), -Mathf.Cos(pitch));
-            var right = Vector3.Right;
-            var up = dir.Cross(right).Normalized() * -1;   // perpendicular to the aim, pointing up
-            if (up.Y < 0) up = -up;
+            // Running: a long gun is carried across the chest, muzzle up to the left; walking it rides with the steps.
+            var run = Owner._stance is { } st ? Mathf.Clamp(st.Run * 1.4f, 0, 1) * (1 - a) * (1 - prone) : 0;
+            var stride = Owner._stance?.Stride ?? 0;
+            var moving = (Owner._stance?.MoveW ?? 0) * (1 - 0.75f * a) * (1 - prone);
+            var rl = Owner.ReloadPhase;
+            var rlW = rl > 0 ? Mathf.SmoothStep(0, 0.12f, rl) * (1 - Mathf.SmoothStep(0.86f, 1, rl)) : 0;
+            if (Look.TwoHanded && run > 0) dir = dir.Lerp(new Vector3(-0.72f, 0.42f, -0.42f), run).Normalized();
+            dir = (dir + new Vector3(Mathf.Sin(stride) * 0.05f, Mathf.Cos(stride * 2) * 0.03f, 0) * moving + new Vector3(-0.12f, 0.38f, 0) * rlW * (1 - run) + new Vector3(0, 0.05f, 0) * Owner.RecoilKick).Normalized();
+            var right = dir.Cross(Vector3.Up).Normalized();
+            var up = right.Cross(dir).Normalized();   // perpendicular to the aim, pointing up
             Vector3 grip, support;
             if (Look.TwoHanded)
             {
                 // Stock in the shoulder: the grip sits a forearm's length ahead of the right shoulder.
                 grip = rs + dir * Mathf.Lerp(0.22f, 0.26f, a) - right * Mathf.Lerp(0.0f, 0.06f, a) - up * Mathf.Lerp(0.12f, 0.07f, a);
-                support = grip + dir * Mathf.Min(0.34f, Look.Length * 0.38f) + up * 0.01f - right * 0.02f;
+                if (run > 0) grip = grip.Lerp(rs + new Vector3(-0.05f, -0.3f, -0.24f), run);
+                support = grip + dir * Mathf.Min(0.34f, Look.Support.X) + up * 0.01f - right * 0.02f;
             }
             else
             {
                 var chest = (rs + ls) / 2;
                 grip = chest + dir * Mathf.Lerp(0.36f, 0.5f, a) + right * 0.03f - up * Mathf.Lerp(0.1f, 0.06f, a);
                 support = grip - right * 0.045f - up * 0.025f + dir * 0.01f;
+            }
+            grip += new Vector3(Mathf.Sin(stride) * 0.014f, -Mathf.Cos(stride * 2) * 0.012f, 0) * moving * (1 + run) - dir * 0.045f * Owner.RecoilKick;
+            support += new Vector3(Mathf.Sin(stride) * 0.014f, -Mathf.Cos(stride * 2) * 0.012f, 0) * moving * (1 + run) - dir * 0.045f * Owner.RecoilKick;
+            if (rlW > 0)
+            {
+                // Magazine change: down to the well, to the pouch on the belt, back up with a fresh one, seat it.
+                static float Seg(float t, float from, float to) => Mathf.SmoothStep(0, 1, Mathf.Clamp((t - from) / (to - from), 0, 1));
+                var well = grip + dir * (Look.TwoHanded ? 0.12f : 0.01f) - up * 0.13f;
+                var pouch = ls + new Vector3(0.02f, -0.46f, -0.12f);
+                var hold = support.Lerp(well, Seg(rl, 0.08f, 0.2f));
+                hold = hold.Lerp(pouch, Seg(rl, 0.25f, 0.42f)).Lerp(well - up * 0.07f, Seg(rl, 0.46f, 0.6f)).Lerp(well, Seg(rl, 0.6f, 0.65f));
+                support = hold.Lerp(support, Seg(rl, 0.74f, 0.9f));
             }
             if (prone > 0.01f)
             {

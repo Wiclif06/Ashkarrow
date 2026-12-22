@@ -410,7 +410,7 @@ public partial class ClientGame : Node3D
         {
             o.Body.GlobalPosition = o.Body.GlobalPosition.Lerp(o.Target, t);
             o.Body.Rotation = o.Body.Rotation with { Y = Mathf.LerpAngle(o.Body.Rotation.Y, o.Yaw, t) };
-            o.Body.Speed = o.Body.GlobalPosition.DistanceTo(o.Target) * 12;
+            o.Body.Speed = Mathf.Lerp(o.Body.Speed, o.Body.GlobalPosition.DistanceTo(o.Target) * 12, Mathf.Min(1, (float)delta * 10));
         }
         var eye = GetViewport().GetCamera3D()?.GlobalPosition ?? Vector3.Zero;
         foreach (var (_, z) in _zombies)
@@ -523,6 +523,7 @@ public partial class ClientGame : Node3D
             }
         }
         if (Input.IsActionJustPressed("light") && CanAct()) _me.ToggleTorch();
+        if (Input.IsActionJustPressed("inspect") && CanAct()) _me.Inspect();
         if (Input.IsActionJustPressed("nvg") && CanAct()) ToggleThermal();
         if (_thermal) ThermalTick();
         Underwater();
@@ -1156,6 +1157,8 @@ public partial class ClientGame : Node3D
             else Sfx.PlayGun(this, ItemRules.GunSounds[kind - (quiet ? 40 : 20)], a, GetViewport().GetCamera3D()?.GlobalPosition ?? a, quiet);
             var gun = ItemRules.GunSounds[kind - (quiet ? 40 : 20)];
             Tracer(a, b, quiet, gun.StartsWith("pistol") || gun.StartsWith("smg") ? "pistol" : gun.StartsWith("shotgun") ? "shotgun" : "rifle");
+            foreach (var o in _others.Values)
+                if (o.Body.GlobalPosition.DistanceSquaredTo(a - Vector3.Up * 1.4f) < 1.4f) { o.Body.TriggerRecoil(); break; }
             if (!quiet) Flash(a);   // a suppressor also hides most of the muzzle flash
             return;
         }
@@ -1177,7 +1180,11 @@ public partial class ClientGame : Node3D
                 Ashkarrow.World.Explosion.Impact(this, a, b);
                 Sfx.PlayAt(this, ImpactSound(a), a, -12, (float)GD.RandRange(0.85, 1.2), 45);
                 break;
-            case 7: Sfx.PlayAt(this, ReloadSound((int)b.X), a, -4, 1, 25); break;
+            case 7:
+                Sfx.PlayAt(this, ReloadSound((int)b.X), a, -4, 1, 25);
+                foreach (var o in _others.Values)
+                    if (o.Body.GlobalPosition.DistanceSquaredTo(a - Vector3.Up * 1.4f) < 1.4f) { o.Body.TriggerReload(b.X is 0 or 1 ? 2f : 2.8f); break; }
+                break;
             case 12: Sfx.Play2D(this, "reload", -10, 0.7f); break;   // screwing a suppressor on/off
             case 13:
                 // Someone with a fever coughs (the local player: the view jerks with it).

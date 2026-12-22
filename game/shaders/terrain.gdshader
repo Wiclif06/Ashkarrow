@@ -150,6 +150,14 @@ void fragment() {
 	nrm = mix(nrm, texture(road_normal, wpos.xz * 0.25).rgb, smoothstep(0.35, 0.7, road));
 	rgh = mix(rgh, 0.82, road);
 	rock *= 1.0 - road;
+	// The verge creeps over roads nobody drives: soil and moss in drifts, thicker towards the edges, and long cracks.
+	if (road > 0.05) {
+		float drift = fbm(wpos.xz * 0.09 + 3.0) * 0.6 + fbm(wpos.xz * 0.55) * 0.4 + (1.0 - smoothstep(0.45, 1.0, road)) * 0.3;
+		vec3 earth = mix(vec3(0.13, 0.105, 0.07), vec3(0.08, 0.1, 0.035), smoothstep(0.4, 0.6, fbm(wpos.xz * 0.35 + 9.0)));
+		alb = mix(alb, earth * (0.75 + 0.5 * fbm(wpos.xz * 2.5)), smoothstep(0.54, 0.7, drift) * 0.85);
+		float line = abs(fbm(wpos.xz * 0.5 + 17.0) - 0.5);
+		alb *= 1.0 - 0.55 * (1.0 - smoothstep(0.0, 0.012, line)) * smoothstep(0.5, 0.8, road) * (1.0 - smoothstep(20.0, 60.0, cam_dist));
+	}
 
 	// Large-scale tonal variation so fields are not uniformly coloured.
 	alb *= 0.80 + 0.26 * fbm(wpos.xz * 0.012 + 20.0);

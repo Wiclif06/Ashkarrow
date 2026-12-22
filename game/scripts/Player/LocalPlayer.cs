@@ -30,7 +30,7 @@ public partial class LocalPlayer : CharacterBody3D
     public string Model { get; set; } = Survivors.Default;
     Node3D _viewModel = null!;
     OmniLight3D _muzzle = null!;
-    float _pitch, _recoil, _sendTimer, _stepDist, _muzzleT, _shake;
+    float _pitch, _recoil, _sendTimer, _muzzleT, _shake;
     Vector3 _lastStepPos;
 
     public bool ThirdPerson { get; private set; }
@@ -171,6 +171,7 @@ public partial class LocalPlayer : CharacterBody3D
             _adsPos = look.AdsOffset;
             _canAds = !melee;
             _draw = 1f;   // raise the weapon into view
+            _cycleT = 0; _inspectT = 0; _idleT = 0; _kickPos = _kickVel = Vector3.Zero;
             Sfx.Play2D(this, "click", -10, 0.8f);
         }
         _viewModel.Visible = !ThirdPerson && !_noclip && _viewMesh.Mesh is not null;
@@ -389,6 +390,140 @@ public partial class LocalPlayer : CharacterBody3D
         RotateY((float)GD.RandRange(-1, 1) * recoil * 0.0045f * steady);
         _gunKick = Mathf.Min(1.4f, _gunKick + 0.6f + recoil * 0.12f);
         _muzzleT = 0.05f;
+        if (_weaponId == "" || _melee) return;
+        // The gun jumps on a spring: back into the shoulder, muzzle up, a twist to a random side, then settles.
+        var punch = Mathf.Min(recoil, 6f) * steady;
+        _kickVel += new Vector3((float)GD.RandRange(-0.35, 0.6) * punch, 1.5f * punch, (float)GD.RandRange(-1.0, 1.0) * punch);
+        _body.TriggerRecoil();
+        _inspectT = 0; _idleT = 0;
+        var b = WeaponModels.Base(_weaponId);
+        _cycle = CycleOf(b);
+        if (_cycle != Cycle.None)
+        {
+            _cycleT = 1;
+            _cycleDur = Mathf.Clamp((ItemRules.Weapons.TryGetValue(b, out var w) ? w.SecondsPerShot : 1f) * 0.82f, 0.45f, 1.1f);
+            _cycleShell = true;
+        }
+        else if (b is not ("pistol_magnum" or "pistol_nagant" or "shotgun_double")) EjectShell(b);
+    }
+
+    // ------------------------------------------------------------------ working the action, brass, springs
+
+    enum Cycle { None, Bolt, Pump, Lever }
+    static Cycle CycleOf(string b) => b switch
+    {
+        "rifle_mosin" or "rifle_mosin_pu" or "rifle_enfield" or "sniper_harrow" or "sniper_longwatch" or "sniper_chassis" => Cycle.Bolt,
+        "shotgun_brakk" or "shotgun_tactical" => Cycle.Pump,
+        "rifle_lever" => Cycle.Lever,
+        _ => Cycle.None,
+    };
+    Cycle _cycle;
+    float _cycleT, _cycleDur = 0.8f;
+    bool _cycleShell;
+    /// <summary>Test hook: how far the bolt / pump / lever stroke is (0..1, 0 when idle) and the brass thrown so far.</summary>
+    public float DebugCycle => _cycleT > 0 ? Mathf.Max(0.001f, 1 - _cycleT) : 0;
+    public int DebugShells { get; private set; }
+    Vector3 _kickPos, _kickVel;       // x = twist, y = climb, z = roll
+    Vector2 _lag, _lagVel;            // the gun trails behind the view when it turns
+    float _lastPitch, _lastYaw, _breath, _idleT, _inspectT, _air, _strafe;
+    const float InspectTime = 3.6f;
+
+    /// <summary>Look the gun over: tilts it to one side, then the other, checks the action (Y, or after standing still for long).</summary>
+    public void Inspect()
+    {
+        if (_inspectT > 0 || _reloadT < 1 || Aiming || _melee || !_viewModel.Visible || _cycleT > 0) return;
+        _inspectT = InspectTime;
+    }
+    public bool Inspecting => _inspectT > 0;
+
+    static (Vector3 Pos, Vector3 Rot) InspectPose(float t)
+    {
+        // Keys: rest, left side shown, held, right side shown, held, rest.
+        (float T, Vector3 P, Vector3 R)[] k =
+        [
+            (0f, Vector3.Zero, Vector3.Zero), (0.2f, new(-0.05f, 0.03f, 0.03f), new(0.28f, 0.5f, -0.5f)), (0.42f, new(-0.055f, 0.035f, 0.025f), new(0.32f, 0.56f, -0.58f)),
+            (0.6f, new(-0.02f, 0.03f, 0.02f), new(0.18f, -0.3f, 0.75f)), (0.82f, new(-0.02f, 0.035f, 0.02f), new(0.22f, -0.34f, 0.82f)), (1f, Vector3.Zero, Vector3.Zero),
+        ];
+        for (var i = 1; i < k.Length; i++)
+            if (t <= k[i].T)
+            {
+                var u = Mathf.SmoothStep(0, 1, (t - k[i - 1].T) / (k[i].T - k[i - 1].T));
+                return (k[i - 1].P.Lerp(k[i].P, u), k[i - 1].R.Lerp(k[i].R, u));
+            }
+        return (Vector3.Zero, Vector3.Zero);
+    }
+
+    sealed class Shell { public MeshInstance3D Node = null!; public Vector3 Vel, Spin; public float Age; public int Bounces; }
+    readonly System.Collections.Generic.List<Shell> _shells = new();
+    static readonly System.Collections.Generic.Dictionary<string, Mesh> ShellMeshes = new();
+
+    /// <summary>An empty case thrown out of the port: tumbles, tinkles on the floor and stays there a while.</summary>
+    void EjectShell(string gun)
+    {
+        if (ThirdPerson && !_body.Visible) return;
+        var ammo = ItemRules.Weapons.TryGetValue(gun, out var w) ? w.Ammo : "";
+        if (!ShellMeshes.TryGetValue(ammo, out var mesh))
+        {
+            var brass = _brassMat ??= new StandardMaterial3D { AlbedoColor = new Color(0.78f, 0.6f, 0.28f), Roughness = 0.35f, Metallic = 0.85f };
+            var red = _shellMat ??= new StandardMaterial3D { AlbedoColor = new Color(0.62f, 0.08f, 0.06f), Roughness = 0.5f };
+            var (r, l) = ammo switch { "ammo_9mm" => (0.005f, 0.019f), "ammo_45" => (0.006f, 0.023f), "ammo_357" => (0.0048f, 0.033f), "ammo_556" => (0.0048f, 0.045f), "ammo_762" => (0.0057f, 0.039f), "ammo_12g" => (0.0105f, 0.07f), "ammo_50" => (0.0102f, 0.099f), _ => (0.006f, 0.051f) };
+            ShellMeshes[ammo] = mesh = new CylinderMesh { TopRadius = ammo is "ammo_556" or "ammo_308" or "ammo_50" or "ammo_762" ? r * 0.72f : r, BottomRadius = r, Height = l, RadialSegments = 10, Rings = 1, Material = ammo == "ammo_12g" ? red : brass };
+        }
+        Shell s;
+        if (_shells.Count >= 28) { s = _shells[0]; _shells.RemoveAt(0); }
+        else
+        {
+            s = new Shell { Node = new MeshInstance3D { TopLevel = true, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off, VisibilityRangeEnd = 25 } };
+            AddChild(s.Node);
+        }
+        s.Node.Mesh = mesh;
+        var cam = Camera.GlobalTransform.Basis.Orthonormalized();
+        Vector3 at;
+        if (ThirdPerson) at = GlobalPosition + Vector3.Up * (EyeHeight - 0.25f) + GlobalBasis * new Vector3(0.2f, 0, -0.35f);
+        else
+        {
+            var gunT = Camera.GlobalTransform * _viewModel.Transform * _viewMesh.Transform;
+            at = gunT * new Vector3(gun.StartsWith("pistol") ? 0.06f : gun == "rifle_bullpup" ? -0.12f : 0.09f, 0.055f, 0.03f);
+        }
+        var q = (float)GD.RandRange(0.8, 1.25);
+        s.Vel = Velocity + cam * new Vector3(1.9f * q, 1.5f * (float)GD.RandRange(0.7, 1.3), (float)GD.RandRange(-0.1, 0.6));
+        s.Spin = new Vector3((float)GD.RandRange(-25, 25), (float)GD.RandRange(-12, 12), (float)GD.RandRange(-25, 25));
+        s.Age = 0; s.Bounces = 0;
+        s.Node.GlobalTransform = new Transform3D(cam * new Basis(Vector3.Right, Mathf.Pi / 2), at);
+        s.Node.Visible = true;
+        _shells.Add(s);
+        DebugShells++;
+    }
+
+    void ShellTick(float dt)
+    {
+        if (_shells.Count == 0) return;
+        var space = GetWorld3D().DirectSpaceState;
+        foreach (var s in _shells)
+        {
+            s.Age += dt;
+            if (s.Age > 25) { s.Node.Visible = false; continue; }
+            if (s.Vel == Vector3.Zero) continue;
+            s.Vel += Vector3.Down * 9.8f * dt;
+            var g = s.Node.GlobalTransform;
+            var next = g.Origin + s.Vel * dt;
+            var hit = space.IntersectRay(PhysicsRayQueryParameters3D.Create(g.Origin, next + s.Vel.Normalized() * 0.008f, 1, [GetRid()]));
+            if (hit.Count > 0)
+            {
+                var n = (Vector3)hit["normal"];
+                next = (Vector3)hit["position"] + n * 0.006f;
+                if (s.Bounces++ == 0) Sfx.PlayAt(this, "click", next, -20, (float)GD.RandRange(2.1, 2.7), 12);
+                if (s.Bounces > 2 || s.Vel.Length() < 0.7f && n.Y > 0.6f)
+                {
+                    s.Vel = Vector3.Zero;   // lies on its side
+                    g.Basis = new Basis(Vector3.Up, GD.Randf() * Mathf.Tau) * new Basis(Vector3.Right, Mathf.Pi / 2);
+                }
+                else { s.Vel = s.Vel.Bounce(n) * 0.35f; s.Spin *= 0.6f; }
+            }
+            else g.Basis = (new Basis(Quaternion.FromEuler(s.Spin * dt)) * g.Basis).Orthonormalized();
+            g.Origin = next;
+            s.Node.GlobalTransform = g;
+        }
     }
 
     public float DebugPitch => _pitch;
@@ -407,7 +542,9 @@ public partial class LocalPlayer : CharacterBody3D
             if (value && !_reloading)
             {
                 _reloadT = 0;
-                _reloadDur = ItemRules.Weapons.TryGetValue(_weaponId.Replace(WeaponModels.SuppressedSuffix, ""), out var ws) ? ws.ReloadSeconds : 2f;
+                _reloadDur = ItemRules.Weapons.TryGetValue(WeaponModels.Base(_weaponId), out var ws) ? ws.ReloadSeconds : 2f;
+                _body.TriggerReload(_reloadDur);
+                _inspectT = 0; _cycleT = 0;
             }
             _reloading = value;
         }
@@ -427,7 +564,7 @@ public partial class LocalPlayer : CharacterBody3D
     static int ReloadStyleOf(string weapon)
     {
         var b = WeaponModels.Base(weapon);
-        return b.StartsWith("shotgun") ? 1 : b is "rifle_mosin" or "rifle_mosin_pu" ? 2 : 0;
+        return b.StartsWith("shotgun") || b == "rifle_lever" ? 1 : b is "rifle_mosin" or "rifle_mosin_pu" or "rifle_sks" or "rifle_garand" ? 2 : 0;
     }
 
     static StandardMaterial3D? _magMat, _shellMat, _brassMat;
@@ -439,6 +576,7 @@ public partial class LocalPlayer : CharacterBody3D
         _brassMat ??= new StandardMaterial3D { AlbedoColor = new Color(0.78f, 0.6f, 0.28f), Roughness = 0.35f, Metallic = 0.85f };
         return ReloadStyleOf(b) switch
         {
+            1 when b == "rifle_lever" => new CylinderMesh { TopRadius = 0.004f, BottomRadius = 0.0052f, Height = 0.04f, RadialSegments = 10, Rings = 1, Material = _brassMat },
             1 => new CylinderMesh { TopRadius = 0.0105f, BottomRadius = 0.0105f, Height = 0.068f, RadialSegments = 10, Rings = 1, Material = _shellMat },
             2 => new BoxMesh { Size = new Vector3(0.012f, 0.055f, 0.06f), Material = _brassMat },
             _ => b.StartsWith("pistol") ? new BoxMesh { Size = new Vector3(0.03f, 0.11f, 0.022f), Material = _magMat }
@@ -494,7 +632,7 @@ public partial class LocalPlayer : CharacterBody3D
             {
                 var side = _gunUp.Cross(_gunDir).Normalized();
                 // Held in the fingers ahead of the wrist; a magazine stands up along the gun's "up", a shell lies along it.
-                var at = _reloadHand + _gunDir * 0.05f + _gunUp * (style == 1 ? 0.035f : 0.075f) - side * 0.01f;
+                var at = style == 2 ? _reloadHand - side * 0.105f - _gunUp * 0.035f + _gunDir * 0.035f : _reloadHand + _gunDir * 0.05f + _gunUp * 0.035f - side * 0.01f;
                 var basis = style == 1 ? new Basis(side, _gunDir, -_gunUp) : new Basis(_gunDir, _gunUp, side);
                 _magHand.Transform = new Transform3D(basis.Orthonormalized(), at);
             }
@@ -564,7 +702,7 @@ public partial class LocalPlayer : CharacterBody3D
         _head.Rotation = new Vector3(_pitch + _recoil - _mantleTilt, 0, 0) + shake;
         _landDip = Mathf.MoveToward(_landDip, 0, dt * 0.6f);
         var eye = (Pose switch { Stance.Prone => ProneEye, Stance.Crouch => CrouchEye, _ => EyeHeight }) - _landDip - (Mantling ? 0.08f + _mantleDrop : 0);
-        _head.Position = _head.Position with { Y = Mathf.Lerp(_head.Position.Y, eye, dt * (Pose == Stance.Prone || _head.Position.Y < CrouchEye - 0.05f ? 4.5f : 10f)) };
+        _head.Position = _head.Position with { Y = -_bobY + Mathf.Lerp(_head.Position.Y + _bobY, eye, dt * (Pose == Stance.Prone || _head.Position.Y < CrouchEye - 0.05f ? 4.5f : 10f)) };
         var horizontal = new Vector2(Velocity.X, Velocity.Z).Length();
         _body.Speed = horizontal;
         _body.Limp = LegFracture || LowHealth;
@@ -573,10 +711,52 @@ public partial class LocalPlayer : CharacterBody3D
         _body.Airborne = !IsOnFloor() && Velocity.Y > -12 || Mantling;
         _body.Vaulting = Mantling;
         _mantleHands = Mathf.MoveToward(_mantleHands, Mantling ? 1f : 0f, dt * (Mantling ? 10f : 4f));
-        _stepPhase += dt * (horizontal < 0.2f ? 0 : Sprinting ? 13.5f : Prone ? 5f : 9.5f);
-        var moveK = Mathf.Clamp(horizontal / (Sprinting ? 6f : 3.3f), 0, 1);
-        var bob = IsOnFloor() ? Mathf.Abs(Mathf.Sin(_stepPhase)) * moveK * (Sprinting ? 0.03f : 0.016f) : 0;
-        var sway = IsOnFloor() ? Mathf.Sin(_stepPhase) * moveK * (Sprinting ? 0.028f : 0.012f) : 0;
+        // One step is half a turn of the phase, and it advances with the ground covered: the bob, the sound of the
+        // step and the feet all agree, at any speed.
+        var stepLength = Prone ? 0.55f : Crouching ? 0.78f : Sprinting ? 1.95f : LegFracture ? 0.7f : 1.18f;
+        var stepBefore = Mathf.FloorToInt(_stepPhase / Mathf.Pi);
+        if (IsOnFloor() && horizontal > 0.2f) _stepPhase += horizontal * dt / stepLength * Mathf.Pi;
+        var stepped = Mathf.FloorToInt(_stepPhase / Mathf.Pi) != stepBefore;
+        _gait = Mathf.MoveToward(_gait, IsOnFloor() ? Mathf.Clamp(horizontal / (Sprinting ? 6f : 3.3f), 0, 1) : 0, dt * 5f);
+        var moveK = _gait;
+        // Figure of eight: side to side once per two steps, down at every footfall.
+        var bob = (0.5f + 0.5f * Mathf.Cos(_stepPhase * 2)) * moveK * (Sprinting ? 0.026f : 0.013f);
+        var sway = Mathf.Sin(_stepPhase) * moveK * (Sprinting ? 0.026f : 0.011f);
+        // The eyes ride the same steps, a little (none of it when looking through the sights).
+        var ride = (ThirdPerson ? 0.35f : 1f) * (1 - 0.85f * Mathf.SmoothStep(0, 1, _ads)) * moveK * (Sprinting ? 1.9f : Prone ? 0.5f : 1f);
+        var bobY = (0.5f + 0.5f * Mathf.Cos(_stepPhase * 2)) * 0.014f * ride;
+        _head.Position = new Vector3(Mathf.Sin(_stepPhase) * 0.008f * ride, _head.Position.Y + _bobY - bobY, 0);
+        _bobY = bobY;
+        var sideSpeed = GlobalBasis.X.Dot(Velocity);
+        _strafe = Mathf.Lerp(_strafe, Mathf.Clamp(sideSpeed / 3.3f, -1, 1), 1 - Mathf.Exp(-dt * 7f));
+        _head.Rotation += new Vector3(0, 0, Mathf.Sin(_stepPhase) * 0.0035f * ride - _strafe * 0.011f * (1 - _ads));
+        // The gun has weight: it trails behind when the view turns and swings past before settling.
+        var turn = new Vector2(Mathf.AngleDifference(_lastYaw, Rotation.Y), _pitch - _lastPitch) / Mathf.Max(dt, 0.001f);
+        _lastYaw = Rotation.Y; _lastPitch = _pitch;
+        var want = new Vector2(Mathf.Clamp(-turn.X * 0.016f, -0.085f, 0.085f), Mathf.Clamp(-turn.Y * 0.014f, -0.07f, 0.07f));
+        _lagVel += ((want - _lag) * 130f - _lagVel * 15f) * dt;
+        _lag += _lagVel * dt;
+        _kickVel += (-_kickPos * 420f - _kickVel * 26f) * dt;
+        _kickPos += _kickVel * dt;
+        _breath += dt * (1.35f + (1 - Mathf.Clamp(Stamina / 60f, 0, 1)) * 2.6f);
+        _air = Mathf.Lerp(_air, IsOnFloor() || Mantling ? -_landDip * 0.5f : Mathf.Clamp(-Velocity.Y * 0.008f, -0.05f, 0.06f), 1 - Mathf.Exp(-dt * 9f));
+        // Bolt, pump or lever worked after the shot; the case flies out half way.
+        if (_cycleT > 0)
+        {
+            var was = 1 - _cycleT;
+            _cycleT = Mathf.MoveToward(_cycleT, 0, dt / _cycleDur);
+            var now = 1 - _cycleT;
+            if (_cycleShell && now > 0.42f) { _cycleShell = false; EjectShell(WeaponModels.Base(_weaponId)); }
+            if (was < 0.34f && now >= 0.34f) Sfx.Play2D(this, "click", -9, 0.75f);
+            if (was < 0.66f && now >= 0.66f) Sfx.Play2D(this, "click", -8, 1.05f);
+        }
+        ShellTick(dt);
+        // Standing about with a gun: every so often the character looks it over.
+        var still = horizontal < 0.1f && turn.Length() < 0.05f && !Aiming && _reloadT >= 1 && _viewModel.Visible && !Consuming && !_melee;
+        _idleT = still ? _idleT + dt : 0;
+        if (_idleT > 22f) { _idleT = -20f; Inspect(); }
+        if (_inspectT > 0 && (Aiming || Sprinting || Consuming || !_viewModel.Visible)) _inspectT = Mathf.Min(_inspectT, InspectTime * 0.12f);
+        _inspectT = Mathf.MoveToward(_inspectT, 0, dt);
         // Running with a weapon: it swings down and across the chest; back up when the run ends or to aim.
         _sprintPose = Mathf.MoveToward(_sprintPose, Sprinting && !Aiming && moveK > 0.5f ? 1f : 0f, dt * 5f);
         var sp = Mathf.SmoothStep(0, 1, _sprintPose);
@@ -606,6 +786,22 @@ public partial class LocalPlayer : CharacterBody3D
         var rlRot = pistolRl ? new Vector3(0.35f, 0.25f, -0.35f) : new Vector3(0.16f, 0.22f, -0.6f);
         _viewModel.Position = basePos + slashPos + rlPos * rl + new Vector3(0.05f * d + sway - 0.07f * sp, -bob - 0.28f * d - 0.04f * sp - 0.45f * lowered + jolt + 0.006f * kick, _recoil * (0.6f - 0.35f * a) + 0.05f * d + 0.05f * sp + 0.04f * kick);
         _viewModel.Rotation = slashRot + rlRot * rl + new Vector3(_recoil * (2f - 1.2f * a) - 0.9f * d - 0.45f * sp - 0.6f * lowered + 0.07f * kick + jolt * 3f, 0.85f * sp + sway * 2f, 0.5f * d + 0.35f * sp);
+        // On top of the pose: springs, breath, weight, air time, the action being worked and the inspection.
+        var hipK = 1 - 0.88f * a;
+        var br = Mathf.Sin(_breath);
+        var br2 = Mathf.Sin(_breath * 0.53f + 1);
+        var cyc = _cycleT > 0 ? Mathf.Sin(Mathf.Clamp((1 - _cycleT - 0.08f) / 0.84f, 0, 1) * Mathf.Pi) * (1 - 0.55f * a) : 0;
+        var (cycPos, cycRot) = _cycle switch
+        {
+            Cycle.Bolt => (new Vector3(-0.02f, -0.012f, 0.02f), new Vector3(0.05f, 0.05f, 0.26f)),
+            Cycle.Pump => (new Vector3(-0.012f, -0.01f, 0.03f), new Vector3(0.09f, 0.03f, 0.1f)),
+            _ => (new Vector3(-0.01f, 0.012f, 0.02f), new Vector3(0.14f, 0.04f, 0.12f)),
+        };
+        var (inPos, inRot) = _inspectT > 0 ? InspectPose(1 - _inspectT / InspectTime) : (Vector3.Zero, Vector3.Zero);
+        _viewModel.Position += new Vector3(_lag.X * 0.22f * hipK + br2 * 0.0016f * hipK - _strafe * 0.012f * hipK, _lag.Y * 0.16f * hipK + br * 0.0022f * hipK + _air * hipK, 0)
+            + cycPos * cyc + inPos + new Vector3(0, 0.0012f * _kickPos.Y * hipK, 0.011f * _kickPos.Y * (1 - 0.5f * a));
+        _viewModel.Rotation += new Vector3(_lag.Y * 0.9f * hipK + br * 0.0035f * hipK + _air * 1.2f * hipK + 0.02f * _kickPos.Y * (1 - 0.8f * a), _lag.X * 1.1f * hipK + br2 * 0.003f * hipK + 0.02f * _kickPos.X * hipK,
+            _lag.X * 0.7f * hipK - _strafe * 0.045f * hipK + 0.045f * _kickPos.Z * hipK + Mathf.Sin(_stepPhase) * 0.018f * moveK * hipK) + cycRot * cyc + inRot;
         ReloadProps(dt);
         // Third person: over-the-shoulder close-up while aiming.
         if (ThirdPerson)
@@ -621,10 +817,8 @@ public partial class LocalPlayer : CharacterBody3D
         // Footsteps.
         if (IsOnFloor())
         {
-            _stepDist += GlobalPosition.DistanceTo(_lastStepPos);
-            if (_stepDist > (Sprinting ? 2.4f : 1.7f))
+            if (stepped)
             {
-                _stepDist = 0;
                 Sfx.PlayAt(GetParent(), StepSound(), GlobalPosition, Prone ? -30 : Crouching ? -27 : Sprinting ? -17 : -22, (float)GD.RandRange(0.85, 1.15), 25);
             }
         }
@@ -904,7 +1098,7 @@ public partial class LocalPlayer : CharacterBody3D
         _fallSpeed = 0;
     }
 
-    float _stepPhase, _sprintPose;
+    float _stepPhase, _sprintPose, _gait, _bobY;
 
     /// <summary>Distance to the nearest road centre line (set by the client once the world exists).</summary>
     public System.Func<float, float, float>? RoadDistance;
@@ -1064,9 +1258,10 @@ public partial class LocalPlayer : CharacterBody3D
             else if (style == 2)
             {
                 // Bolt-action: bolt open, a stripper clip from the pouch pressed down into the top of the action.
-                var top = grip + dir * 0.05f + up * 0.065f - side * 0.03f;
+                // The wrist stays to the left and above; the fingers reach over the receiver, palm down.
+                var top = grip + dir * 0.03f + up * 0.085f - side * 0.105f;
                 p = rest.Lerp(pouch, Seg(t, 0.12f, 0.3f));
-                p = p.Lerp(top + up * 0.06f, Seg(t, 0.34f, 0.5f));
+                p = p.Lerp(top + up * 0.05f, Seg(t, 0.34f, 0.48f));
                 p = p.Lerp(top, Seg(t, 0.52f, 0.66f));
                 p = p.Lerp(rest, Seg(t, 0.72f, 0.88f));
             }
@@ -1097,9 +1292,20 @@ public partial class LocalPlayer : CharacterBody3D
         {
             // Rifles: wrist behind the pistol grip, the other hand under the handguard.
             var w = grip - dir * 0.075f - up * 0.035f + side * 0.01f;
+            var stroke = 1 - _cycleT;
+            var pull = _cycleT > 0 ? Mathf.SmoothStep(0.26f, 0.44f, stroke) * (1 - Mathf.SmoothStep(0.56f, 0.72f, stroke)) : 0;
+            if (_cycleT > 0 && _cycle == Cycle.Bolt)
+            {
+                // Hand off the grip to the bolt handle, up, back, forward, down, and home.
+                var on = Mathf.SmoothStep(0.04f, 0.2f, stroke) * (1 - Mathf.SmoothStep(0.8f, 0.97f, stroke));
+                var knob = grip - dir * 0.035f - up * 0.012f + side * 0.05f;
+                w = w.Lerp(knob + up * 0.02f * Mathf.SmoothStep(0.16f, 0.28f, stroke) * (1 - Mathf.SmoothStep(0.7f, 0.82f, stroke)) - dir * 0.085f * pull, on);
+            }
+            else if (_cycleT > 0 && _cycle == Cycle.Lever) w += dir * 0.05f * pull - up * 0.075f * pull;
             // Support hand: the wrist under the left edge of the handguard, fingers across under it towards the right
             // and slightly forward, palm up, so they curl up round its far side (thumb along the near side).
             var s = gun * new Vector3(look.Support.X, look.Support.Y, 0) - side * SupportSide - up * SupportDrop;
+            if (_cycleT > 0 && _cycle == Cycle.Pump) s -= dir * 0.085f * pull;
             s = ReloadHand(s, grip + dir * 0.11f - up * 0.13f);
             var across = (side * SupportAcross + dir * (1 - SupportAcross) + up * 0.15f).Normalized();
             var lxR = up.Cross(across).Normalized() * SupportSign;
@@ -1107,8 +1313,19 @@ public partial class LocalPlayer : CharacterBody3D
             {
                 // Holding a magazine: fingers up its front edge, palm against its left side.
                 var k = Mathf.SmoothStep(0, 1, Mathf.Clamp(_reloadT / 0.1f, 0, 1)) * (1 - Mathf.SmoothStep(0, 1, Mathf.Clamp((_reloadT - 0.7f) / 0.15f, 0, 1)));
-                across = across.Lerp((up * 0.85f + dir * 0.35f).Normalized(), k).Normalized();
-                lxR = lxR.Lerp(side * SupportSign, k).Normalized();
+                if (ReloadStyleOf(_weaponId) == 2)
+                {
+                    // Pressing a clip down from above: fingers over the action, palm down.
+                    var over = (side * 0.72f + dir * 0.45f - up * 0.42f).Normalized();
+                    across = across.Lerp(over, k).Normalized();
+                    var flat = -up.Cross(over).Normalized() * SupportSign;
+                    lxR = (k < 0.5f ? lxR : flat).Normalized();
+                }
+                else
+                {
+                    across = across.Lerp((up * 0.85f + dir * 0.35f).Normalized(), k).Normalized();
+                    lxR = lxR.Lerp(side * SupportSign, k).Normalized();
+                }
             }
             return (toArms * w, toArms * s, toArms.Basis * dir, toArms.Basis * -up, toArms.Basis * lxR, twoHands, toArms.Basis * across);
         }
